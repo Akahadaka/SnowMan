@@ -21,7 +21,8 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 | Change which mod wins | Move it down the list. Later mods win |
 | See what mods do to each other | **Installed mods** > **Check conflicts** |
 | Play with mods | **Start modded** |
-| Play without mods | **Start vanilla** |
+| Play without mods | **Start vanilla**. Mods you switched on in the game itself are off for that session too |
+| Keep mods up to date | **Installed mods** > **Update all**. SnowMan refreshes its list of online mods once a day |
 | Share your setup | **Manage profiles**, export the profile and send the code |
 
 Keep SnowMan open while you play. It restores the game when the game closes. If SnowMan or the PC
@@ -42,6 +43,7 @@ Mods that cannot be installed (tools, save games, 3D sources) stay in the list w
 | A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version |
 | The game does not start | Start vanilla. If that works, switch off half of the mods at a time to find the cause |
 | **Restore game files** is offered | Something kept a game file open. Close the game and click it |
+| Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let Steam verify the game |
 | Files still look wrong | Steam: Properties > Installed Files > Verify. SnowMan notices the new files |
 | Asking for help | **Help** shows the log. Include it |
 

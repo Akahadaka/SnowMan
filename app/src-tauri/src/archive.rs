@@ -504,6 +504,20 @@ mod tests {
     }
 
     #[test]
+    fn unpacks_rar_and_7z() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        for (archive, file) in [
+            ("one-file.rar", "VERSION"),
+            ("one-truck.7z", "T/[media]/classes/trucks/x.xml"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            unpack(&fixtures.join(archive), dir.path()).unwrap();
+            assert_eq!(names(dir.path()), [file]);
+            assert!(fs::metadata(dir.path().join(file)).unwrap().len() > 0);
+        }
+    }
+
+    #[test]
     fn rejects_other_files() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("page.zip");

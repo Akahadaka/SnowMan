@@ -66,12 +66,15 @@ testing Windows Defender reported malware in one published mod's `.asi` file.
 - **Analyser:** scored against 439 hand-labelled manual mods, 403 of them readable. The strategy
   matches for all but 24, and most of those are correct refusals. Of 226 overlay mods, 194 resolve to
   exactly the labelled files and 23 nearly.
-- **End to end:** 15 real mods of every strategy were installed, deployed and restored by the release
+- **End to end:** 20 real mods of every strategy were installed, deployed and restored by the release
   build, on a sandbox copy of the game with a stand-in `SnowRunner.exe`. Every game file was
-  byte-identical afterwards, also when the app was killed in mid-session.
+  byte-identical afterwards, also when the app was killed in mid-session or a file was locked at
+  the end. Online install, import, profile sharing and closing the window were driven through the UI.
+- **Automated:** 96 Rust tests and 72 UI tests.
 
 ## Not verified yet
 
 - A session with the real game: that it accepts patched paks, and that it loads and keeps mod.io paks
   that the account is not subscribed to.
+- The native file dialogs (importing itself is tested, with zip, rar and 7z).
 - Catalogue download and email sign-in against the live mod.io API (both need an API key).
