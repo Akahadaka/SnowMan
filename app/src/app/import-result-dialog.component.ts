@@ -1,0 +1,60 @@
+import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import type { ImportResult } from './backend.types';
+import { DecodeEntitiesPipe } from './decode-entities.pipe';
+import { pluralise } from './display-format';
+import { IconComponent } from './icon.component';
+import { ModalDialogComponent } from './modal-dialog.component';
+
+/** Lists what an import or a bulk update did, failures first. */
+@Component({
+  selector: 'app-import-result-dialog',
+  imports: [DecodeEntitiesPipe, IconComponent, ModalDialogComponent],
+  template: `
+    <app-modal-dialog [title]="title()" (closed)="closed.emit()">
+      <p>{{ summary() }}</p>
+      @if (result().failed.length) {
+        <h3 class="mt-4 font-semibold">Failed</h3>
+        <ul class="mt-1 grid gap-2">
+          @for (failure of result().failed; track $index) {
+            <li class="flex items-start gap-2 text-sm">
+              <app-icon class="mt-0.5 text-error" name="alert" />
+              <span class="min-w-0 break-words">
+                <strong>{{ failure.name | decodeEntities }}</strong
+                >: {{ failure.error }}
+              </span>
+            </li>
+          }
+        </ul>
+      }
+      @if (result().installed.length) {
+        <h3 class="mt-4 font-semibold">Done</h3>
+        <ul class="mt-1 grid gap-1">
+          @for (name of result().installed; track $index) {
+            <li class="flex items-start gap-2 text-sm">
+              <app-icon class="mt-0.5 text-success" name="check" />
+              <span class="min-w-0 break-words">{{ name | decodeEntities }}</span>
+            </li>
+          }
+        </ul>
+      }
+      <button dialogActions type="button" class="btn btn-primary btn-sm" (click)="closed.emit()">
+        Close
+      </button>
+    </app-modal-dialog>
+  `,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class ImportResultDialogComponent {
+  readonly title = input.required<string>();
+  readonly result = input.required<ImportResult>();
+  readonly closed = output<void>();
+
+  protected readonly summary = computed(() => {
+    const { installed, failed } = this.result();
+    if (!installed.length && !failed.length) {
+      return 'There was nothing to do.';
+    }
+    const done = `${pluralise(installed.length, 'mod')} succeeded`;
+    return failed.length ? `${done}, ${failed.length} failed.` : `${done}.`;
+  });
+}

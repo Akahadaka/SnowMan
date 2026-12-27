@@ -1,0 +1,177 @@
+<header class="border-b border-base-300 px-6 pb-4 pt-5">
+  <h1 class="text-2xl font-bold">Settings</h1>
+  <p class="text-sm text-base-content/70">Changes are saved as you make them.</p>
+</header>
+
+@if (settings(); as current) {
+  <div class="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+    <div class="grid max-w-3xl gap-8">
+      <section class="grid gap-5" aria-labelledby="settings-game">
+        <div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="settings-game" class="text-lg font-bold">Game</h2>
+            <button
+              type="button"
+              class="btn btn-outline btn-sm"
+              [disabled]="store.isLocked() || store.isPending('detect_games')"
+              (click)="finder.find()"
+            >
+              <app-icon name="search" /> Find the game for me
+            </button>
+          </div>
+          <app-game-finder #finder />
+        </div>
+        @if (store.isLocked()) {
+          <p class="text-sm">These settings are locked until the game session ends.</p>
+        }
+
+        <app-path-field
+          label="Game folder"
+          hint="Where SnowRunner is installed. Mods are placed here only while you play."
+          [value]="current.installPath"
+          [problem]="gameProblem()"
+          [disabled]="store.isLocked()"
+          (changed)="setInstallPath($event)"
+          (browse)="browseInstallPath()"
+        />
+        <app-path-field
+          label="Mods folder"
+          hint="The game’s own Mods folder in your documents, used for mods packed as .pak files."
+          [value]="current.modsPath"
+          [disabled]="store.isLocked()"
+          (changed)="save({ modsPath: $event })"
+          (browse)="browseModsPath()"
+        />
+        <app-path-field
+          label="Profile config file"
+          hint="user_profile.cfg on Steam or user_profile.dat on Epic. SnowMan switches .pak mods on in it."
+          [value]="current.profileConfigPath"
+          [disabled]="store.isLocked()"
+          (changed)="save({ profileConfigPath: $event })"
+          (browse)="browseProfileConfig()"
+        />
+        <div>
+          <label class="font-semibold" for="game-store">Store</label>
+          <p id="game-store-hint" class="text-sm text-base-content/70">
+            Where you bought the game. It decides how the game is started.
+          </p>
+          <select
+            #gameStore
+            id="game-store"
+            class="select select-bordered select-sm mt-1 w-60"
+            aria-describedby="game-store-hint"
+            [disabled]="store.isLocked()"
+            (change)="setStore(gameStore)"
+          >
+            <option value="steam" [selected]="current.store === 'steam'">Steam</option>
+            <option value="epic" [selected]="current.store === 'epic'">Epic Games Store</option>
+            <option value="other" [selected]="current.store === 'other'">Other</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="grid gap-5" aria-labelledby="settings-launch">
+        <h2 id="settings-launch" class="text-lg font-bold">Starting the game</h2>
+        <fieldset #launchModes class="grid gap-2" [disabled]="store.isLocked()">
+          <legend class="sr-only">How to start the game</legend>
+          <label class="flex cursor-pointer items-start gap-3">
+            <input
+              type="radio"
+              name="launch-mode"
+              value="store"
+              class="radio-primary radio radio-sm mt-0.5"
+              [checked]="current.launchMode === 'store'"
+              (change)="setLaunchMode('store', launchModes)"
+            />
+            <span>
+              <span class="font-semibold">Through the store</span>
+              <span class="block text-sm text-base-content/70">
+                Asks Steam or Epic to start the game, so the overlay, cloud saves and co-op work.
+              </span>
+            </span>
+          </label>
+          <label class="flex cursor-pointer items-start gap-3">
+            <input
+              type="radio"
+              name="launch-mode"
+              value="direct"
+              class="radio-primary radio radio-sm mt-0.5"
+              [checked]="current.launchMode === 'direct'"
+              (change)="setLaunchMode('direct', launchModes)"
+            />
+            <span>
+              <span class="font-semibold">Directly</span>
+              <span class="block text-sm text-base-content/70">
+                Runs SnowRunner.exe itself. Try this if the store does not start the game.
+              </span>
+            </span>
+          </label>
+        </fieldset>
+        <label class="flex cursor-pointer items-start gap-3">
+          <input
+            #smartMerge
+            type="checkbox"
+            role="switch"
+            class="toggle toggle-primary toggle-sm mt-0.5 shrink-0"
+            [checked]="current.smartMerge"
+            [disabled]="store.isLocked()"
+            (change)="toggle('smartMerge', smartMerge)"
+          />
+          <span>
+            <span class="font-semibold">Smart merge</span>
+            <span class="block text-sm text-base-content/70">
+              When two mods edit different parts of the same file, keep both edits instead of only
+              the lower mod’s.
+            </span>
+          </span>
+        </label>
+        <label class="flex cursor-pointer items-start gap-3">
+          <input
+            #backupSaves
+            type="checkbox"
+            role="switch"
+            class="toggle toggle-primary toggle-sm mt-0.5 shrink-0"
+            [checked]="current.backupSaves"
+            [disabled]="store.isLocked()"
+            (change)="toggle('backupSaves', backupSaves)"
+          />
+          <span>
+            <span class="font-semibold">Back up saves before playing with mods</span>
+            <span class="block text-sm text-base-content/70">
+              Copies your saved games each time you press Start modded.
+            </span>
+          </span>
+        </label>
+      </section>
+
+      <section class="grid gap-5" aria-labelledby="settings-account">
+        <div>
+          <h2 id="settings-account" class="text-lg font-bold">mod.io account</h2>
+          <p class="text-sm text-base-content/70">
+            Needed to refresh the catalogue and download mods. Either one of these is enough.
+          </p>
+        </div>
+        <app-modio-account-panel />
+      </section>
+
+      <section class="grid gap-3" aria-labelledby="settings-data">
+        <div>
+          <h2 id="settings-data" class="text-lg font-bold">Files</h2>
+          <p class="break-all text-sm text-base-content/70">{{ store.state()?.dataPath }}</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn btn-outline btn-sm" (click)="store.openFolder('data')">
+            <app-icon name="folder" /> Open data folder
+          </button>
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            (click)="store.openFolder('saveBackups')"
+          >
+            <app-icon name="folder" /> Open save backups
+          </button>
+        </div>
+      </section>
+    </div>
+  </div>
+}

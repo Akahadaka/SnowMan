@@ -1,3 +1,5 @@
+@import '@angular/cdk/overlay-prebuilt.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -10,13 +12,50 @@
     overflow: hidden;
   }
 
+  /* DaisyUI reserves room for a scroll bar while a dialog is open; this app never scrolls the page. */
+  :root {
+    scrollbar-gutter: auto !important;
+  }
+
   body {
-    @apply bg-base-100 text-base-content font-sans antialiased;
+    @apply bg-base-100 font-sans text-base-content antialiased;
+  }
+
+  app-icon {
+    @apply inline-block size-4 shrink-0;
   }
 
   app-root {
     display: block;
     height: 100%;
     overflow: hidden;
+  }
+
+  :focus-visible {
+    outline: 2px solid theme('colors.primary');
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .btn-ghost.btn-square[disabled] {
+    @apply bg-transparent;
+  }
+
+  .menu-action {
+    @apply flex items-center gap-2 rounded px-3 py-2 text-left hover:bg-base-200 focus-visible:bg-base-200;
+  }
+
+  .cdk-drag-preview {
+    @apply list-none rounded-lg shadow-xl;
+  }
+
+  .cdk-drag-placeholder {
+    @apply opacity-30;
+  }
+
+  .cdk-drag-animating,
+  .cdk-drop-list-dragging li:not(.cdk-drag-placeholder) {
+    transition: transform 180ms ease;
   }
 }

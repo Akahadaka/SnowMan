@@ -1,0 +1,73 @@
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { AppStateStore } from './app-state.store';
+import { describePhase } from './launch-readiness';
+import { PromptDialogService } from './prompt-dialog.service';
+
+/** Says what the open game session is doing, and offers a way out if it gets stuck. */
+@Component({
+  selector: 'app-session-panel',
+  template: `
+    <section
+      class="grid gap-2 rounded-lg border border-primary bg-base-100 p-3"
+      role="status"
+      aria-label="Game session"
+    >
+      <p class="flex items-center gap-2 text-sm font-semibold">
+        <span
+          class="loading loading-xs shrink-0 text-primary"
+          [class.loading-ring]="phase() === 'running'"
+          [class.loading-spinner]="phase() !== 'running'"
+          aria-hidden="true"
+        ></span>
+        {{ title() }}
+      </p>
+      <p class="break-words text-xs opacity-80">{{ message() }}</p>
+      @if (canRestore()) {
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          [disabled]="store.isPending('restore_game')"
+          (click)="restore()"
+        >
+          Restore now
+        </button>
+      }
+    </section>
+  `,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class SessionPanelComponent {
+  protected readonly store = inject(AppStateStore);
+  private readonly prompts = inject(PromptDialogService);
+
+  protected readonly phase = this.store.sessionPhase;
+  protected readonly title = computed(() => describePhase(this.phase()));
+  protected readonly canRestore = computed(
+    () => this.phase() === 'running' || this.phase() === 'starting',
+  );
+  protected readonly message = computed(() => {
+    const session = this.store.state()?.session;
+    if (session?.message) {
+      return session.message;
+    }
+    if (this.phase() !== 'running') {
+      return 'This can take a moment.';
+    }
+    return session?.modded
+      ? 'Mods are active. Your game files are restored when you quit the game.'
+      : 'Playing without mods.';
+  });
+
+  protected async restore(): Promise<void> {
+    const isConfirmed = await this.prompts.confirm({
+      title: 'Restore game files now?',
+      message:
+        'SnowMan normally does this when you quit the game. Quit SnowRunner first: taking the mods away while it runs can crash it.',
+      confirmLabel: 'Restore now',
+      isDangerous: true,
+    });
+    if (isConfirmed) {
+      await this.store.restoreGame();
+    }
+  }
+}

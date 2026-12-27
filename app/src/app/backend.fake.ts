@@ -1,0 +1,415 @@
+import type { AppBridges } from './app.config';
+import type { BackendBridge, CommandName, CommandResult } from './backend.bridge';
+import { createFakeCatalog, createFakeState, planFor } from './backend.fake-data';
+import type {
+  AppState,
+  BackendEvents,
+  CatalogMod,
+  Commands,
+  ImportResult,
+  Profile,
+  Session,
+  TaskProgress,
+} from './backend.types';
+import type { DialogBridge } from './dialog.bridge';
+import { moveProfileMod } from './load-order';
+
+type FakeCommands = {
+  [N in CommandName]: (args: Commands[N][0]) => CommandResult<N> | Promise<CommandResult<N>>;
+};
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * An in-memory backend for trying the UI in a browser. Never part of a production build.
+ *
+ * Open the app with `?fake=<scenario>` to start somewhere else:
+ * `setup` (game not found), `empty` (nothing installed, no catalogue, no credentials),
+ * `broken` (the game folder is wrong) or `running` (a modded session is open).
+ */
+export function createFakeBridges(scenario: string): AppBridges {
+  const backend = new FakeBackend(scenario);
+  return { backend, dialogs: fakeDialogs };
+}
+
+const fakeDialogs: DialogBridge = {
+  pickFolder: async () => 'D:\\Games\\SnowRunner',
+  pickModArchive: async () => 'C:\\Users\\driver\\Downloads\\Heavy Winch.zip',
+  pickProfileConfig: async () => 'C:\\Users\\driver\\Documents\\user_profile.cfg',
+};
+
+class FakeBackend implements BackendBridge {
+  private state: AppState;
+  private catalog: CatalogMod[];
+  private syncedAt: number;
+  private readonly listeners = new Map<string, Set<(payload: never) => void>>();
+
+  constructor(scenario: string) {
+    this.state = createFakeState(scenario);
+    this.catalog = scenario === 'empty' ? [] : createFakeCatalog();
+    this.syncedAt = scenario === 'empty' ? 0 : Math.floor(Date.now() / 1000) - 7300;
+  }
+
+  readonly invokeCommand: BackendBridge['invokeCommand'] = async (name, ...params) => {
+    await wait(60);
+    const command = this.commands[name] as (args: unknown) => unknown;
+    return structuredClone(await command(params[0])) as never;
+  };
+
+  readonly listenTo: BackendBridge['listenTo'] = async (name, handler) => {
+    const handlers = this.listeners.get(name) ?? new Set();
+    handlers.add(handler);
+    this.listeners.set(name, handlers);
+    return () => handlers.delete(handler);
+  };
+
+  private readonly commands: FakeCommands = {
+    get_state: () => this.state,
+
+    detect_games: async () => {
+      await wait(700);
+      return [
+        {
+          store: 'steam',
+          installPath: 'D:\\SteamLibrary\\steamapps\\common\\SnowRunner',
+          modsPath: 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\Mods',
+          profileConfigPath:
+            'C:\\Program Files (x86)\\Steam\\userdata\\1234567\\1465360\\remote\\user_profile.cfg',
+        },
+        {
+          store: 'epic',
+          installPath: 'C:\\Program Files\\Epic Games\\SnowRunner',
+          modsPath: 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\Mods',
+          profileConfigPath:
+            'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\storage\\user_profile.dat',
+        },
+      ];
+    },
+
+    update_settings: ({ settings }) => {
+      const isReady = settings.installPath.toLowerCase().includes('snowrunner');
+      return this.patch({
+        settings,
+        gameReady: isReady,
+        gameProblem: isReady ? '' : `initial.pak was not found in ${settings.installPath}.`,
+      });
+    },
+
+    create_profile: ({ name }) => this.addProfile(name, []),
+    rename_profile: ({ id, name }) => this.patchProfile(id, { name: name.trim() }),
+    duplicate_profile: ({ id, name }) =>
+      this.addProfile(name, structuredClone(this.findProfile(id).mods)),
+    delete_profile: ({ id }) => {
+      if (this.state.profiles.length === 1) {
+        throw 'You need at least one profile.';
+      }
+      const profiles = this.state.profiles.filter((profile) => profile.id !== id);
+      return this.patch({
+        profiles,
+        activeProfileId:
+          this.state.activeProfileId === id ? profiles[0].id : this.state.activeProfileId,
+      });
+    },
+    select_profile: ({ id }) => this.patch({ activeProfileId: this.findProfile(id).id }),
+    export_profile: ({ id }) =>
+      `SNOWMAN1:${btoa(JSON.stringify(this.findProfile(id).mods.map((mod) => mod.key)))}`,
+    import_profile: async ({ code, name }): Promise<ImportResult> => {
+      if (!code.startsWith('SNOWMAN1:')) {
+        throw 'That is not a SnowMan profile code.';
+      }
+      await wait(900);
+      const mods = this.state.library
+        .slice(0, 3)
+        .map((mod) => ({ key: mod.key, enabled: true, selected: null }));
+      this.addProfile(name, mods);
+      return {
+        installed: this.state.library.slice(0, 3).map((mod) => mod.name),
+        failed: [{ name: 'Frozen Trails', error: 'The author removed this mod from mod.io.' }],
+      };
+    },
+
+    set_mod_enabled: ({ key, enabled }) => this.patchMod(key, { enabled }),
+    set_all_enabled: ({ enabled }) =>
+      this.patchActiveMods((mods) => mods.map((mod) => ({ ...mod, enabled }))),
+    set_mod_selection: ({ key, selected }) => this.patchMod(key, { selected }),
+    move_mod: ({ key, toIndex }) =>
+      this.patchActiveMods((mods) => moveProfileMod(mods, key, toIndex)),
+    remove_mod: ({ key }) => {
+      this.patch({
+        library: this.state.library.filter((mod) => mod.key !== key),
+        profiles: this.state.profiles.map((profile) => ({
+          ...profile,
+          mods: profile.mods.filter((mod) => mod.key !== key),
+        })),
+      });
+      return this.state;
+    },
+
+    install_modio: async ({ modioId }) => {
+      const mod = this.catalog.find((entry) => entry.modioId === modioId);
+      const key = `modio-${modioId}`;
+      if (!mod) {
+        throw 'This mod is no longer on mod.io.';
+      }
+      await this.simulateInstall(key, mod.name, mod.fileSize);
+      if (mod.name.includes('Broken')) {
+        const error = 'The download is damaged. Try again later.';
+        this.emitProgress({ key, label: mod.name, phase: 'failed', error });
+        throw error;
+      }
+      return this.install(mod);
+    },
+    update_all: async () => {
+      const outdated = this.state.library.filter((mod) => mod.updateAvailable);
+      for (const mod of outdated) {
+        await this.simulateInstall(mod.key, mod.name, mod.sizeBytes);
+        this.patch({
+          library: this.state.library.map((other) =>
+            other.key === mod.key ? { ...other, updateAvailable: false, version: '9.0' } : other,
+          ),
+        });
+      }
+      return { installed: outdated.map((mod) => mod.name), failed: [] };
+    },
+    import_local: async ({ path }) => {
+      await wait(800);
+      const name =
+        path
+          .split('\\')
+          .at(-1)
+          ?.replace(/\.\w+$/, '') ?? 'Imported mod';
+      const key = `local-${name.toLowerCase().replace(/\W+/g, '-')}`;
+      return this.install({ ...createFakeCatalog()[2], modioId: 0, name, author: '' }, key);
+    },
+    import_game_mods: async () => {
+      await wait(800);
+      this.install(this.catalog[9] ?? createFakeCatalog()[9]);
+      return { installed: [this.state.library.at(-1)?.name ?? ''], failed: [] };
+    },
+
+    search_catalog: async ({ query }) => {
+      await wait(120);
+      const words = query.text.toLowerCase().split(/\s+/).filter(Boolean);
+      const items = this.catalog
+        .filter((mod) => query.tags.every((tag) => mod.tags.includes(tag)))
+        .filter((mod) =>
+          words.every((word) => `${mod.name} ${mod.author}`.toLowerCase().includes(word)),
+        )
+        .sort((a, b) => {
+          switch (query.sort) {
+            case 'name':
+              return a.name.localeCompare(b.name);
+            case 'updated':
+              return b.dateUpdated - a.dateUpdated;
+            default:
+              return b[query.sort] - a[query.sort];
+          }
+        });
+      return {
+        items: items.slice(query.offset, query.offset + query.limit),
+        total: items.length,
+      };
+    },
+    catalog_status: () => this.describeCatalog(),
+    sync_catalog: async () => {
+      if (!this.state.account.signedIn && !this.state.account.hasApiKey) {
+        throw 'mod.io needs a sign-in or an API key first.';
+      }
+      for (let received = 0; received <= 4300; received += 430) {
+        this.emitProgress({ key: 'catalog', phase: 'syncing', received, total: 4300 });
+        await wait(150);
+      }
+      this.catalog = createFakeCatalog();
+      this.syncedAt = Math.floor(Date.now() / 1000);
+      this.emitProgress({ key: 'catalog', phase: 'done' });
+      return this.describeCatalog();
+    },
+    mod_details: async ({ modioId }) => {
+      await wait(300);
+      const mod = this.catalog.find((entry) => entry.modioId === modioId);
+      if (!mod) {
+        throw 'mod.io did not answer. Check your connection.';
+      }
+      return {
+        modioId,
+        description: `${mod.summary}\n\nWhat it changes:\n- Engine torque &amp; fuel use\n- Suspension height\n- Winch range\n\nTested on the current game version. Works in co-op when every player has it.`,
+        images: [mod.thumbnailUrl, createFakeCatalog()[3].thumbnailUrl],
+        dependencies:
+          modioId % 3 === 0 ? [{ modioId: this.catalog[1].modioId, name: 'Shared Tyre Pack' }] : [],
+      };
+    },
+
+    set_api_key: ({ apiKey }) =>
+      this.patch({ account: { ...this.state.account, hasApiKey: apiKey.trim().length > 0 } }),
+    request_email_code: async () => {
+      await wait(400);
+      return null;
+    },
+    exchange_email_code: ({ email, code }) => {
+      if (code.trim().length !== 5) {
+        throw 'That code is not right. Check the email and try again.';
+      }
+      return this.patch({ account: { ...this.state.account, signedIn: true, email } });
+    },
+    sign_out: () => this.patch({ account: { ...this.state.account, signedIn: false, email: '' } }),
+
+    preview_deploy: async () => {
+      await wait(700);
+      return {
+        files: 214,
+        paks: ['initial.pak', 'shared_textures.pak'],
+        conflicts: [
+          {
+            target: 'initial.pak › [media]\\classes\\trucks\\kamaz_65222.xml',
+            mods: ['Realistic Engines', 'Mud &amp; Tyres Overhaul'],
+            merged: true,
+          },
+          {
+            target: 'initial.pak › [media]\\classes\\winches\\w_default.xml',
+            mods: ['Longer Winch', 'Realistic Engines', 'Truck Tweaks Bundle'],
+            merged: false,
+          },
+        ],
+        warnings: ['“Season 4 Full Pak” was made for an older version of the game.'],
+      };
+    },
+    launch_game: ({ modded }) => {
+      void this.simulateSession(modded);
+      return this.state;
+    },
+    restore_game: async () => {
+      this.patch({ session: { phase: 'restoring', modded: true, message: '' } });
+      await wait(1500);
+      return this.setSession({ phase: 'idle', modded: false, message: 'Game files restored.' });
+    },
+
+    open_folder: () => null,
+    open_url: () => null,
+    read_log: () =>
+      Array.from(
+        { length: 40 },
+        (_, i) =>
+          `2026-01-12T18:${String(i).padStart(2, '0')}:07Z INFO  deploy: patched [media]\\classes\\trucks\\truck_${i}.xml in initial.pak`,
+      ).join('\n'),
+  };
+
+  private emit<N extends keyof BackendEvents>(name: N, payload: BackendEvents[N]): void {
+    for (const handler of this.listeners.get(name) ?? []) {
+      handler(structuredClone(payload) as never);
+    }
+  }
+
+  private emitProgress(task: Partial<TaskProgress> & Pick<TaskProgress, 'key' | 'phase'>): void {
+    this.emit('progress', { label: '', received: 0, total: 0, error: '', ...task });
+  }
+
+  private patch(patch: Partial<AppState>): AppState {
+    this.state = { ...this.state, ...patch };
+    this.emit('state-changed', this.state);
+    return this.state;
+  }
+
+  private setSession(session: Session): AppState {
+    return this.patch({ session });
+  }
+
+  private findProfile(id: string): Profile {
+    const profile = this.state.profiles.find((candidate) => candidate.id === id);
+    if (!profile) {
+      throw 'That profile no longer exists.';
+    }
+    return profile;
+  }
+
+  private addProfile(name: string, mods: Profile['mods']): AppState {
+    const id = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    return this.patch({
+      profiles: [...this.state.profiles, { id, name: name.trim(), createdAt, mods }],
+      activeProfileId: id,
+    });
+  }
+
+  private patchProfile(id: string, patch: Partial<Profile>): AppState {
+    return this.patch({
+      profiles: this.state.profiles.map((profile) =>
+        profile.id === id ? { ...profile, ...patch } : profile,
+      ),
+    });
+  }
+
+  private patchActiveMods(change: (mods: Profile['mods']) => Profile['mods']): AppState {
+    const id = this.state.activeProfileId;
+    return this.patchProfile(id, { mods: change(this.findProfile(id).mods) });
+  }
+
+  private patchMod(key: string, patch: Partial<Profile['mods'][number]>): AppState {
+    return this.patchActiveMods((mods) =>
+      mods.map((mod) => (mod.key === key ? { ...mod, ...patch } : mod)),
+    );
+  }
+
+  private install(mod: CatalogMod, key = `modio-${mod.modioId}`): AppState {
+    this.patch({
+      library: [
+        ...this.state.library.filter((other) => other.key !== key),
+        {
+          key,
+          name: mod.name,
+          summary: mod.summary,
+          author: mod.author,
+          modioId: mod.modioId,
+          fileId: mod.fileId,
+          version: mod.version,
+          thumbnailUrl: mod.thumbnailUrl,
+          profileUrl: mod.profileUrl,
+          tags: mod.tags,
+          installedAt: new Date().toISOString(),
+          sizeBytes: mod.fileSize,
+          plan: planFor(mod.manual ? 'pakOverlay' : 'modioPak'),
+          updateAvailable: false,
+        },
+      ],
+    });
+    return this.patchActiveMods((mods) =>
+      mods.some((other) => other.key === key)
+        ? mods
+        : [...mods, { key, enabled: true, selected: null }],
+    );
+  }
+
+  private async simulateInstall(key: string, label: string, total: number): Promise<void> {
+    for (let step = 0; step <= 10; step++) {
+      const received = Math.round((total * step) / 10);
+      this.emitProgress({ key, label, phase: 'downloading', received, total });
+      await wait(120);
+    }
+    this.emitProgress({ key, label, phase: 'extracting' });
+    await wait(400);
+    this.emitProgress({ key, label, phase: 'analysing' });
+    await wait(400);
+    this.emitProgress({ key, label, phase: 'done' });
+  }
+
+  private async simulateSession(modded: boolean): Promise<void> {
+    if (modded) {
+      this.setSession({ phase: 'deploying', modded, message: 'Patching initial.pak' });
+      await wait(1500);
+    }
+    this.setSession({ phase: 'starting', modded, message: 'Waiting for Steam to start the game' });
+    await wait(1500);
+    this.setSession({ phase: 'running', modded, message: '' });
+  }
+
+  private describeCatalog() {
+    const counts = new Map<string, number>();
+    for (const tag of this.catalog.flatMap((mod) => mod.tags)) {
+      counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return {
+      count: this.catalog.length,
+      syncedAt: this.syncedAt,
+      tags: [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+    };
+  }
+}

@@ -1,0 +1,238 @@
+/** Mirrors the serialised types in `src-tauri/src`. Keep both sides in step. */
+
+export type StoreId = 'steam' | 'epic' | 'other';
+export type LaunchMode = 'store' | 'direct';
+
+export interface Settings {
+  installPath: string;
+  store: StoreId;
+  /** Folder that holds the game's `.modio` directory (`…/SnowRunner/base/Mods`). */
+  modsPath: string;
+  /** The game's `user_profile.cfg` (Steam) or `user_profile.dat` (Epic). */
+  profileConfigPath: string;
+  launchMode: LaunchMode;
+  smartMerge: boolean;
+  backupSaves: boolean;
+}
+
+export type Strategy = 'pakOverlay' | 'modioPak' | 'wholePak' | 'gameDir' | 'unsupported';
+export type ComponentKind = 'base' | 'addon' | 'variant';
+
+/** A separately selectable part of a mod. `base` is always installed. */
+export interface PlanComponent {
+  id: string;
+  label: string;
+  kind: ComponentKind;
+  /** Variants that share a group are mutually exclusive. Empty for base and addon. */
+  group: string;
+  strategy: Strategy;
+  defaultOn: boolean;
+  fileCount: number;
+  /** Paks or folders this component changes, for example `initial.pak`. */
+  targets: string[];
+}
+
+export interface InstallPlan {
+  strategy: Strategy;
+  components: PlanComponent[];
+  /** 0 to 1: how sure the analyser is that it understood the archive. */
+  confidence: number;
+  warnings: string[];
+  /** The mod's own readme, if it ships one. */
+  readme: string;
+}
+
+export interface LibraryMod {
+  key: string;
+  name: string;
+  summary: string;
+  author: string;
+  /** 0 for mods imported from disk. */
+  modioId: number;
+  fileId: number;
+  version: string;
+  thumbnailUrl: string;
+  profileUrl: string;
+  tags: string[];
+  installedAt: string;
+  sizeBytes: number;
+  plan: InstallPlan;
+  /** Set when the catalogue knows a newer file. */
+  updateAvailable: boolean;
+}
+
+export interface ProfileMod {
+  key: string;
+  enabled: boolean;
+  /** Ids of the non-base components that are on. `null` means the plan's defaults. */
+  selected: string[] | null;
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  createdAt: string;
+  /** Load order: later mods win. */
+  mods: ProfileMod[];
+}
+
+export type SessionPhase = 'idle' | 'deploying' | 'starting' | 'running' | 'restoring';
+
+export interface Session {
+  phase: SessionPhase;
+  modded: boolean;
+  message: string;
+}
+
+export interface AccountState {
+  signedIn: boolean;
+  email: string;
+  hasApiKey: boolean;
+  /** An API key was compiled into this build, so email sign-in works without the user's own key. */
+  hasBuiltInKey: boolean;
+}
+
+export interface AppState {
+  settings: Settings;
+  profiles: Profile[];
+  activeProfileId: string;
+  library: LibraryMod[];
+  session: Session;
+  account: AccountState;
+  /** False until the install path has been verified on disk. */
+  gameReady: boolean;
+  gameProblem: string;
+  dataPath: string;
+  appVersion: string;
+}
+
+export interface DetectedGame {
+  store: StoreId;
+  installPath: string;
+  modsPath: string;
+  profileConfigPath: string;
+}
+
+export interface CatalogMod {
+  modioId: number;
+  name: string;
+  summary: string;
+  author: string;
+  profileUrl: string;
+  thumbnailUrl: string;
+  fileId: number;
+  version: string;
+  fileSize: number;
+  tags: string[];
+  /** Unix seconds. */
+  dateUpdated: number;
+  downloads: number;
+  subscribers: number;
+  /** The author tagged it as a manual install, so SnowMan works out the steps. */
+  manual: boolean;
+  installable: boolean;
+}
+
+export type CatalogSort = 'downloads' | 'updated' | 'subscribers' | 'name';
+
+export interface CatalogQuery {
+  text: string;
+  /** Mods must carry every one of these tags. */
+  tags: string[];
+  sort: CatalogSort;
+  offset: number;
+  limit: number;
+}
+
+export interface CatalogPage {
+  items: CatalogMod[];
+  total: number;
+}
+
+export interface CatalogStatus {
+  count: number;
+  /** Unix seconds; 0 if never synced. */
+  syncedAt: number;
+  tags: { name: string; count: number }[];
+}
+
+export interface ModDetails {
+  modioId: number;
+  /** Plain text. */
+  description: string;
+  images: string[];
+  dependencies: { modioId: number; name: string }[];
+}
+
+export interface FileConflict {
+  target: string;
+  /** Mod names in load order. The last one wins if the edits could not be merged. */
+  mods: string[];
+  merged: boolean;
+}
+
+export interface DeployPreview {
+  files: number;
+  paks: string[];
+  conflicts: FileConflict[];
+  warnings: string[];
+}
+
+export interface TaskProgress {
+  /** Library key of the mod (`modio-<id>`, `local-<slug>`) or `catalog`. */
+  key: string;
+  label: string;
+  phase: 'downloading' | 'extracting' | 'analysing' | 'syncing' | 'done' | 'failed';
+  received: number;
+  /** 0 when unknown. */
+  total: number;
+  error: string;
+}
+
+export interface ImportResult {
+  installed: string[];
+  failed: { name: string; error: string }[];
+}
+
+/** Command name → [arguments, result]. Failures reject with a readable string. */
+export interface Commands {
+  get_state: [void, AppState];
+  detect_games: [void, DetectedGame[]];
+  update_settings: [{ settings: Settings }, AppState];
+  create_profile: [{ name: string }, AppState];
+  rename_profile: [{ id: string; name: string }, AppState];
+  duplicate_profile: [{ id: string; name: string }, AppState];
+  delete_profile: [{ id: string }, AppState];
+  select_profile: [{ id: string }, AppState];
+  export_profile: [{ id: string }, string];
+  import_profile: [{ code: string; name: string }, ImportResult];
+  set_mod_enabled: [{ key: string; enabled: boolean }, AppState];
+  set_all_enabled: [{ enabled: boolean }, AppState];
+  set_mod_selection: [{ key: string; selected: string[] | null }, AppState];
+  move_mod: [{ key: string; toIndex: number }, AppState];
+  remove_mod: [{ key: string }, AppState];
+  install_modio: [{ modioId: number }, AppState];
+  update_all: [void, ImportResult];
+  import_local: [{ path: string }, AppState];
+  import_game_mods: [void, ImportResult];
+  search_catalog: [{ query: CatalogQuery }, CatalogPage];
+  catalog_status: [void, CatalogStatus];
+  sync_catalog: [void, CatalogStatus];
+  mod_details: [{ modioId: number }, ModDetails];
+  set_api_key: [{ apiKey: string }, AppState];
+  request_email_code: [{ email: string }, null];
+  exchange_email_code: [{ email: string; code: string }, AppState];
+  sign_out: [void, AppState];
+  preview_deploy: [void, DeployPreview];
+  launch_game: [{ modded: boolean }, AppState];
+  restore_game: [void, AppState];
+  open_folder: [{ which: 'game' | 'data' | 'mods' | 'saveBackups' | 'mod'; key?: string }, null];
+  open_url: [{ url: string }, null];
+  read_log: [void, string];
+}
+
+/** Events the backend emits. */
+export interface BackendEvents {
+  'state-changed': AppState;
+  progress: TaskProgress;
+}

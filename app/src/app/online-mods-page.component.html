@@ -1,0 +1,176 @@
+<header class="border-b border-base-300 px-6 pb-4 pt-5">
+  <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+    <div>
+      <h1 class="text-2xl font-bold">Online mods</h1>
+      <p class="text-sm text-base-content/70" aria-live="polite">{{ syncText() || freshness() }}</p>
+    </div>
+    <button
+      type="button"
+      class="btn btn-outline btn-sm"
+      [disabled]="!!syncText() || !canSync()"
+      (click)="catalog.sync()"
+    >
+      <app-icon [class.animate-spin]="!!syncText()" name="refresh" /> Refresh
+    </button>
+  </div>
+
+  @if (!isCatalogEmpty()) {
+    <div class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+      <input
+        #search
+        type="search"
+        class="input input-sm input-bordered min-w-40 flex-1"
+        placeholder="Search mods"
+        aria-label="Search online mods"
+        [value]="catalog.text()"
+        (input)="catalog.setText(search.value)"
+      />
+      <select
+        #sort
+        class="select select-bordered select-sm"
+        aria-label="Sort by"
+        (change)="setSort(sort.value)"
+      >
+        @for (option of sorts; track option.value) {
+          <option [value]="option.value" [selected]="option.value === catalog.sort()">
+            {{ option.label }}
+          </option>
+        }
+      </select>
+      <label class="flex cursor-pointer items-center gap-2 text-sm">
+        <input
+          #hide
+          type="checkbox"
+          class="toggle toggle-primary toggle-sm"
+          [checked]="isHidingInstalled()"
+          (change)="isHidingInstalled.set(hide.checked)"
+        />
+        Hide installed
+      </label>
+    </div>
+    <div
+      class="mt-3 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto p-0.5"
+      role="group"
+      aria-label="Filter by tag"
+    >
+      @for (tag of tags(); track tag.name) {
+        <button
+          type="button"
+          class="btn btn-xs font-normal"
+          [class.btn-primary]="catalog.tags().includes(tag.name)"
+          [attr.aria-pressed]="catalog.tags().includes(tag.name)"
+          (click)="catalog.toggleTag(tag.name)"
+        >
+          {{ tag.name | decodeEntities }} <span class="opacity-70">{{ tag.count }}</span>
+        </button>
+      }
+      @if (hiddenTagCount() > 0) {
+        <button type="button" class="btn btn-ghost btn-xs" (click)="isShowingAllTags.set(true)">
+          {{ hiddenTagCount() }} more…
+        </button>
+      } @else if (isShowingAllTags()) {
+        <button type="button" class="btn btn-ghost btn-xs" (click)="isShowingAllTags.set(false)">
+          Fewer tags
+        </button>
+      }
+    </div>
+  }
+</header>
+
+<div class="min-h-0 flex-1 overflow-y-auto px-6 py-4" data-scroll-area>
+  @if (isCatalogEmpty()) {
+    <div class="mx-auto grid max-w-xl gap-4 py-8">
+      <h2 class="text-xl font-bold">The catalogue has not been downloaded yet</h2>
+      @if (hasCredential()) {
+        <p>Refresh to get the list of SnowRunner mods from mod.io. It takes about a minute.</p>
+        <button
+          type="button"
+          class="btn btn-primary btn-sm justify-self-start"
+          [disabled]="!!syncText()"
+          (click)="catalog.sync()"
+        >
+          <app-icon name="download" /> Download the catalogue
+        </button>
+      } @else {
+        <p>
+          Mods come from mod.io, which needs to know who is asking.
+          @if (canSync()) {
+            Sign in with your email address, or use a free API key.
+          } @else {
+            Get a free API key there and paste it here.
+          }
+          You only do this once.
+        </p>
+        <app-modio-account-panel (connected)="catalog.sync()" />
+        @if (canSync()) {
+          <p class="text-sm">
+            Or
+            <button
+              type="button"
+              class="link link-primary"
+              [disabled]="!!syncText()"
+              (click)="catalog.sync()"
+            >
+              browse without an account</button
+            >.
+          </p>
+        }
+      }
+    </div>
+  } @else if (catalog.searchError(); as problem) {
+    <div class="grid justify-items-center gap-3 py-16 text-center" role="alert">
+      <p>{{ problem }}</p>
+      <button type="button" class="btn btn-outline btn-sm" (click)="catalog.search()">
+        Try again
+      </button>
+    </div>
+  } @else {
+    <p class="mb-3 text-sm text-base-content/70" aria-live="polite">{{ resultSummary() }}</p>
+    <ul
+      class="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4 transition-opacity"
+      aria-label="Results"
+      [class.opacity-50]="catalog.isSearching()"
+      [attr.aria-busy]="catalog.isSearching()"
+    >
+      @for (mod of visibleMods(); track mod.modioId) {
+        <li>
+          <app-catalog-mod-card [mod]="mod" (opened)="catalog.openDetails(mod)" />
+        </li>
+      }
+    </ul>
+
+    @if (!visibleMods().length && !catalog.isSearching() && !catalog.hasMore()) {
+      <div class="grid justify-items-center gap-3 py-12 text-center">
+        <p>
+          {{
+            catalog.items().length
+              ? 'You have installed every mod that matches.'
+              : 'No mod matches your search.'
+          }}
+        </p>
+        @if (isFiltered()) {
+          <button type="button" class="btn btn-outline btn-sm" (click)="catalog.clearFilters()">
+            Clear search and tags
+          </button>
+        }
+      </div>
+    }
+
+    @if (catalog.hasMore()) {
+      <div #loadMoreMarker class="grid justify-items-center py-6">
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          [disabled]="catalog.isLoadingMore() || catalog.isSearching()"
+          (click)="catalog.loadMore()"
+        >
+          {{ catalog.isLoadingMore() ? 'Loading…' : 'Load more' }}
+        </button>
+      </div>
+    }
+  }
+</div>
+
+@if (catalog.selectedMod(); as mod) {
+  <app-catalog-mod-dialog [mod]="mod" (closed)="catalog.closeDetails()" />
+}

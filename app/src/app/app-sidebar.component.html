@@ -1,0 +1,97 @@
+<div
+  class="flex h-full flex-col gap-4 overflow-y-auto bg-base-300 px-4 py-4 text-base-content"
+  data-theme="dark"
+>
+  <div class="flex items-center gap-3">
+    <img src="assets/snowman-logo.svg" alt="" class="size-9" />
+    <div class="leading-tight">
+      <p class="text-xl font-bold">SnowMan</p>
+      <p class="text-xs opacity-80">SnowRunner mods</p>
+    </div>
+  </div>
+
+  <div>
+    <div class="mb-1 flex items-baseline justify-between text-xs">
+      <label class="font-semibold" for="active-profile">Profile</label>
+      <a class="link link-hover text-sky-300" routerLink="/profiles">Manage profiles</a>
+    </div>
+    <select
+      #profile
+      id="active-profile"
+      class="select select-bordered select-sm w-full"
+      [disabled]="store.isLocked()"
+      (change)="selectProfile(profile)"
+    >
+      @for (option of profiles(); track option.id) {
+        <option [value]="option.id" [selected]="option.id === activeProfileId()">
+          {{ option.name }}
+        </option>
+      }
+    </select>
+  </div>
+
+  @if (store.isLocked()) {
+    <app-session-panel />
+  } @else if (store.launchReadiness(); as readiness) {
+    <div class="grid gap-2">
+      <button
+        type="button"
+        class="btn btn-primary"
+        aria-describedby="launch-message"
+        [disabled]="!readiness.canStartModded || isLaunching()"
+        (click)="store.launch(true)"
+      >
+        <app-icon name="play" />
+        Start modded
+      </button>
+      <button
+        type="button"
+        class="btn btn-outline btn-sm"
+        aria-describedby="launch-message"
+        [disabled]="!readiness.canStartVanilla || isLaunching()"
+        (click)="store.launch(false)"
+      >
+        Start vanilla
+      </button>
+      <p
+        id="launch-message"
+        class="break-words text-xs"
+        [class.text-warning]="readiness.needsSettings"
+        [class.opacity-80]="!readiness.needsSettings"
+      >
+        {{ readiness.message }}
+        @if (readiness.needsSettings) {
+          <a class="link font-semibold" routerLink="/settings">Open Settings</a>
+        }
+      </p>
+    </div>
+  }
+
+  <nav class="mt-1" aria-label="Main">
+    <ul class="grid gap-0.5">
+      @for (item of navigation; track item.path) {
+        <li>
+          <a
+            class="flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-base-100"
+            routerLinkActive="bg-base-100 font-semibold"
+            ariaCurrentWhenActive="page"
+            [routerLink]="item.path"
+          >
+            <app-icon [name]="item.icon" />
+            <span class="flex-1">{{ item.label }}</span>
+            @if (item.path === '/installed') {
+              @if (store.updateCount(); as updates) {
+                <span class="badge badge-primary badge-sm" title="Updates available">
+                  {{ updates }}<span class="sr-only"> updates available,</span>
+                </span>
+              }
+              <span class="text-xs opacity-80">{{ store.installedMods().length }}</span>
+            }
+          </a>
+        </li>
+      }
+    </ul>
+  </nav>
+
+  <p class="mt-auto text-xs opacity-70">Version {{ store.state()?.appVersion }}</p>
+</div>

@@ -1,0 +1,131 @@
+<div class="grid gap-4 text-sm">
+  @if (item().mod.summary) {
+    <p>{{ item().mod.summary | decodeEntities }}</p>
+  }
+
+  @for (warning of plan().warnings; track $index) {
+    <p class="flex items-start gap-2">
+      <app-icon class="mt-0.5 text-warning" name="alert" />
+      <span class="min-w-0 break-words">{{ warning }}</span>
+    </p>
+  }
+
+  @if (plan().components.length) {
+    <section class="grid gap-3" aria-label="Options">
+      @if (groups().base.length) {
+        <div>
+          <h3 class="mb-1 font-semibold">Always installed</h3>
+          <ul class="grid gap-1">
+            @for (component of groups().base; track component.id) {
+              <li class="flex items-start gap-2">
+                <app-icon class="mt-0.5 text-success" name="check" />
+                <span class="min-w-0">
+                  {{ component.label | decodeEntities }}
+                  <span class="block break-words text-xs text-base-content/70">{{
+                    describe(component)
+                  }}</span>
+                </span>
+              </li>
+            }
+          </ul>
+        </div>
+      }
+
+      @if (groups().addons.length) {
+        <fieldset [disabled]="store.isLocked()">
+          <legend class="mb-1 font-semibold">Optional parts</legend>
+          <div class="grid gap-1">
+            @for (component of groups().addons; track component.id) {
+              <label class="flex cursor-pointer items-start gap-2">
+                <input
+                  #addon
+                  type="checkbox"
+                  class="checkbox-primary checkbox checkbox-xs mt-0.5"
+                  [value]="component.id"
+                  [checked]="selected().has(component.id)"
+                  (change)="toggleAddon(addon, component.id)"
+                />
+                <span class="min-w-0">
+                  {{ component.label | decodeEntities }}
+                  <span class="block break-words text-xs text-base-content/70">{{
+                    describe(component)
+                  }}</span>
+                </span>
+              </label>
+            }
+          </div>
+        </fieldset>
+      }
+
+      @for (group of groups().variantGroups; track group.name; let i = $index) {
+        <fieldset [disabled]="store.isLocked()">
+          <legend class="mb-1 font-semibold">
+            Choose one{{ group.name ? ': ' : '' }}{{ group.name | decodeEntities }}
+          </legend>
+          <div class="grid gap-1">
+            @for (component of group.variants; track component.id) {
+              <label class="flex cursor-pointer items-start gap-2">
+                <input
+                  #variant
+                  type="radio"
+                  class="radio-primary radio radio-xs mt-0.5"
+                  [name]="item().key + ':' + i"
+                  [value]="component.id"
+                  [checked]="selected().has(component.id)"
+                  (change)="chooseVariant(variant, component.id)"
+                />
+                <span class="min-w-0">
+                  {{ component.label | decodeEntities }}
+                  <span class="block break-words text-xs text-base-content/70">{{
+                    describe(component)
+                  }}</span>
+                </span>
+              </label>
+            }
+          </div>
+        </fieldset>
+      }
+
+      @if (hasOptions()) {
+        <button
+          type="button"
+          class="btn btn-outline btn-xs justify-self-start"
+          [disabled]="isDefault() || store.isLocked()"
+          (click)="save(null)"
+        >
+          Reset to defaults
+        </button>
+      }
+    </section>
+  }
+
+  @if (plan().readme) {
+    <details>
+      <summary class="cursor-pointer font-semibold">Readme from the author</summary>
+      <p class="mt-1 text-xs text-base-content/70">
+        For reference. SnowMan already does the installation steps for you.
+      </p>
+      <pre
+        class="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-base-200 p-3 text-xs"
+        tabindex="0"
+        >{{ plan().readme }}</pre
+      >
+    </details>
+  }
+
+  <div class="flex flex-wrap items-center gap-2">
+    <button
+      type="button"
+      class="btn btn-ghost btn-xs"
+      (click)="store.openFolder('mod', item().key)"
+    >
+      <app-icon class="size-3.5" name="folder" /> Open folder
+    </button>
+    @if (item().mod.profileUrl; as url) {
+      <button type="button" class="btn btn-ghost btn-xs" (click)="store.openUrl(url)">
+        <app-icon class="size-3.5" name="external" /> View on mod.io
+      </button>
+    }
+    <span class="ml-auto text-xs text-base-content/70">{{ facts() }}</span>
+  </div>
+</div>
