@@ -1,9 +1,9 @@
 //! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
 
-use crate::analyse::{ComponentKind, InstallPlan, Strategy};
+use crate::analyse::{ComponentKind, InstallPlan, Strategy, GAME_EDITS};
 use crate::archive;
 use crate::catalog::Catalog;
-use crate::deploy::{self, DeployMod, Places};
+use crate::deploy::{self, DeployMod, Places, Prepared};
 use crate::error::{Context, Result};
 use crate::game::{self, GameFolders};
 use crate::game_index::GameIndex;
@@ -385,6 +385,30 @@ impl App {
         Ok(())
     }
 
+    /// Looks for updates in the background, at most once a day. Failing is no news: the user may be
+    /// offline.
+    pub fn refresh_old_catalog(&self) {
+        const DAY: i64 = 24 * 3600;
+        let credentials = lock(&self.credentials).clone();
+        let is_old = self
+            .catalog
+            .status()
+            .is_ok_and(|s| s.count > 0 && chrono::Utc::now().timestamp() - s.synced_at > DAY);
+        if !credentials.can_read() || !is_old {
+            return;
+        }
+        let Ok(_busy) = self.start("catalog", "") else {
+            return;
+        };
+        match self.catalog.sync(&credentials, |_, _| {}) {
+            Ok(()) => {
+                self.finish("catalog", "Catalogue", &Ok(()));
+                self.changed();
+            }
+            Err(error) => self.log(&format!("Catalogue: {error}")),
+        }
+    }
+
     pub fn mod_details(&self, id: i64) -> Result<ModDetails> {
         let credentials = lock(&self.credentials).clone();
         if !credentials.can_read() {
@@ -548,17 +572,17 @@ impl App {
         }
         // The mod itself is installed; a missing extra is reported but does not undo that.
         let mut failed = Vec::new();
-        for dependency in modio::fetch_dependencies(id, &credentials).unwrap_or_default() {
-            let id = dependency.modio_id;
-            if !seen.insert(id) {
+        let dependencies = modio::fetch_dependencies(id, &credentials).map_err(|error| {
+            format!("Installed, but the mods it needs could not be looked up. {error}")
+        })?;
+        for dependency in dependencies {
+            if !seen.insert(dependency.modio_id) {
                 continue;
             }
-            let result = if self.reuse(id, profile)? {
-                self.add_dependencies(id, profile, seen)
-            } else {
-                self.install_with_dependencies(id, profile, seen)
-            };
-            if result.is_err() {
+            if self
+                .add_dependency(dependency.modio_id, id, profile, seen)
+                .is_err()
+            {
                 failed.push(dependency.name);
             }
         }
@@ -570,6 +594,27 @@ impl App {
                 failed.join(", ")
             ))
         }
+    }
+
+    /// Adds a mod that another one needs, before it in the load order: later mods win.
+    fn add_dependency(
+        &self,
+        id: i64,
+        needed_by: i64,
+        profile: &str,
+        seen: &mut HashSet<i64>,
+    ) -> Result<()> {
+        let key = modio_key(id);
+        let was_there = lock(&self.library).is_in_profile(profile, &key);
+        let has_dependencies =
+            self.reuse(id, profile)? || self.install_one_modio(id, Some(profile))?;
+        if !was_there {
+            self.edit(|l| l.move_before(profile, &key, &modio_key(needed_by)))?;
+        }
+        if has_dependencies {
+            self.add_dependencies(id, profile, seen)?;
+        }
+        Ok(())
     }
 
     /// Adds a mod that is already installed, or is being installed right now, to a profile. Returns
@@ -674,9 +719,28 @@ impl App {
                 .collect()
         };
         let mut result = ImportResult::default();
+        let profile = state.active_profile_id;
+        let mut seen = HashSet::new();
         for item in outdated {
-            match self.install_one_modio(item.modio_id, None) {
-                Ok(_) => result.installed.push(item.name),
+            // It may have been uninstalled while the others were being updated.
+            if lock(&self.library).find(&item.key).is_none() {
+                continue;
+            }
+            let was_on = lock(&self.library).is_enabled(&profile, &item.key);
+            let outcome =
+                self.install_one_modio(item.modio_id, None)
+                    .and_then(|has_dependencies| {
+                        if has_dependencies {
+                            seen.insert(item.modio_id);
+                            self.add_dependencies(item.modio_id, &profile, &mut seen)?;
+                        }
+                        Ok(())
+                    });
+            match outcome {
+                Ok(()) if was_on && !lock(&self.library).is_enabled(&profile, &item.key) => {
+                    result.left_off.push(item.name);
+                }
+                Ok(()) => result.installed.push(item.name),
                 Err(error) => result.failed.push(ImportFailure {
                     name: item.name,
                     error,
@@ -920,7 +984,8 @@ impl App {
                 .components
                 .into_iter()
                 .filter(|c| InstallPlan::is_on(c, selected))
-                .partition(|c| c.kind == ComponentKind::Base);
+                // The edits beside a mod pak can be switched off, but are a base to their own options.
+                .partition(|c| c.kind == ComponentKind::Base || c.id == GAME_EDITS);
             mods.push(DeployMod {
                 key: item.key.clone(),
                 name: item.name.clone(),
@@ -963,7 +1028,17 @@ impl App {
             return Err("SnowRunner is already running. Close it first.".into());
         }
         let (settings, folders) = self.game()?;
+        let places = Places {
+            data: &self.data,
+            game: &folders,
+            mods_path: &settings.mods_path,
+            profile_config_path: &settings.profile_config_path,
+        };
         if !modded {
+            // Vanilla also means without the mods from the game's own browser.
+            if let Err(error) = deploy::apply(Prepared::default(), &places) {
+                self.log(&error);
+            }
             self.set_session(
                 SessionPhase::Starting,
                 false,
@@ -990,39 +1065,59 @@ impl App {
                 mods.len(),
                 prepared.preview.files
             ));
-            deploy::apply(
-                prepared,
-                &Places {
-                    data: &self.data,
-                    game: &folders,
-                    mods_path: &settings.mods_path,
-                    profile_config_path: &settings.profile_config_path,
-                },
-            )
+            let mut notes = deploy::describe_game_copies(&prepared, &settings.mods_path);
+            notes.extend(prepared.preview.warnings.iter().cloned());
+            deploy::apply(prepared, &places)?;
+            Ok(notes)
         })();
-        if let Err(error) = &result {
-            self.log(error);
-            self.set_session(SessionPhase::Idle, false, "");
-        } else {
-            self.set_session(
-                SessionPhase::Starting,
-                true,
-                "The mods are in place. Starting the game",
-            );
+        match result {
+            Ok(notes) => {
+                let message = format!(
+                    "The mods are in place. Starting the game. {}",
+                    notes.join(" ")
+                );
+                self.set_session(SessionPhase::Starting, true, message.trim());
+                Ok(())
+            }
+            Err(error) => {
+                self.log(&error);
+                self.set_session(SessionPhase::Idle, false, "");
+                Err(error)
+            }
         }
-        result
+    }
+
+    /// Whether SnowMan has to stay open to put the game back afterwards.
+    pub fn has_open_session(&self) -> bool {
+        self.session().phase != SessionPhase::Idle && deploy::has_journal(&self.data)
     }
 
     /// Follows the game until it closes, then restores. Blocks for the whole session.
     pub fn follow_game(&self, modded: bool, already_running: bool) {
         const START_LIMIT: Duration = Duration::from_secs(300);
         const POLL: Duration = Duration::from_secs(2);
+        // Read now: “Restore now” removes the journal.
+        let must_restore = modded || deploy::has_journal(&self.data);
         let started = Instant::now();
         let mut running = already_running;
-        while !running && started.elapsed() < START_LIMIT {
+        let mut is_late = false;
+        while !running {
             // "Restore now" was used.
             if self.session().phase != SessionPhase::Starting {
                 return;
+            }
+            if !is_late && started.elapsed() > START_LIMIT {
+                if !must_restore {
+                    break;
+                }
+                // Steam may be updating the game first. Taking the mods away now would let it start
+                // without them, with a save that needs them.
+                is_late = true;
+                self.set_session(
+                    SessionPhase::Starting,
+                    modded,
+                    "The game has not started yet. SnowMan keeps waiting for it. Use “Restore now” if you do not want to play.",
+                );
             }
             running = game::is_running();
             if !running {
@@ -1042,13 +1137,8 @@ impl App {
                 }
             }
         }
-        let message = if running {
-            "The game has closed. Its files are back to normal."
-        } else {
-            "The game did not start within five minutes. Its files are back to normal."
-        };
-        if modded {
-            self.restore_patiently(message);
+        if must_restore {
+            self.restore_patiently("The game has closed. Its files are back to normal.");
         } else {
             self.set_session(SessionPhase::Idle, false, "");
         }
@@ -1057,7 +1147,7 @@ impl App {
     /// The game can hold its files for a moment after it has closed.
     fn restore_patiently(&self, message: &str) {
         for attempt in 1.. {
-            match self.restore(message) {
+            match self.try_restore(message) {
                 Ok(_) => return,
                 Err(error) if attempt == 10 => {
                     self.set_session(
@@ -1067,31 +1157,51 @@ impl App {
                     );
                     return;
                 }
-                Err(_) => std::thread::sleep(Duration::from_secs(1)),
+                Err(error) => {
+                    self.log(&error);
+                    std::thread::sleep(Duration::from_secs(1));
+                }
             }
         }
     }
 
-    pub fn restore(&self, message: &str) -> Result<AppState> {
+    /// Gives up on a session that cannot be restored, for example because its drive is gone for good.
+    pub fn forget_session(&self) -> Result<AppState> {
         let _files = lock(&self.files);
+        if self.session().phase != SessionPhase::Idle || game::is_running() {
+            return Err("Wait until the game has closed.".into());
+        }
+        deploy::forget(&self.data)?;
+        self.log("The interrupted session was given up");
+        Ok(self.changed())
+    }
+
+    pub fn restore(&self, message: &str) -> Result<AppState> {
         if game::is_running() {
             return Err("SnowRunner is still running. Close it first.".into());
         }
-        self.set_session(SessionPhase::Restoring, true, "Restoring the game files");
-        match deploy::restore(&self.data) {
-            Ok(notes) => {
-                let message = if notes.is_empty() {
-                    message.to_string()
-                } else {
-                    format!("{message} {}", notes.join(" "))
-                };
-                Ok(self.set_session(SessionPhase::Idle, false, &message))
-            }
-            Err(error) => {
-                self.set_session(SessionPhase::Idle, false, &error);
-                Err(error)
-            }
+        let result = self.try_restore(message);
+        if result.is_err() {
+            // The error itself goes to whoever asked.
+            self.set_session(SessionPhase::Idle, false, "");
         }
+        result
+    }
+
+    /// The session stays in its restoring phase when this fails.
+    fn try_restore(&self, message: &str) -> Result<AppState> {
+        let _files = lock(&self.files);
+        if game::is_running() {
+            return Err("SnowRunner is still running.".into());
+        }
+        self.set_session(SessionPhase::Restoring, true, "Restoring the game files");
+        let notes = deploy::restore(&self.data)?;
+        let message = if notes.is_empty() {
+            message.to_string()
+        } else {
+            format!("{message} {}", notes.join(" "))
+        };
+        Ok(self.set_session(SessionPhase::Idle, false, &message))
     }
 
     /// Finishes a session that SnowMan did not see the end of. Returns true if the game still runs.

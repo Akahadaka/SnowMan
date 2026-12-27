@@ -264,7 +264,7 @@ pub struct ImportFailure {
 #[serde(rename_all = "camelCase")]
 pub struct ImportResult {
     pub installed: Vec<String>,
-    /// Installed, but switched off because they can do harm.
+    /// Installed, but switched off: they can do harm or cannot be installed automatically.
     pub left_off: Vec<String>,
     pub failed: Vec<ImportFailure>,
 }

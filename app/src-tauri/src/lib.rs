@@ -20,7 +20,7 @@ use app::{App, Event};
 use error::{Context, Result};
 use model::{
     AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, DetectedGame, ImportResult,
-    LaunchMode, ModDetails, SessionPhase, Settings,
+    LaunchMode, ModDetails, Settings,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -246,6 +246,11 @@ async fn restore_game(app: Shared<'_>) -> Result<AppState> {
 }
 
 #[tauri::command]
+async fn forget_session(app: Shared<'_>) -> Result<AppState> {
+    background(&app, App::forget_session).await
+}
+
+#[tauri::command]
 async fn open_folder(app: Shared<'_>, which: String, key: Option<String>) -> Result<()> {
     background(&app, move |a| {
         let path = a.folder(&which, key.as_deref())?;
@@ -318,6 +323,8 @@ pub fn run() {
         .setup(|tauri| {
             let app = create_app(tauri.handle())?;
             tauri.manage(Arc::clone(&app));
+            let catalog = Arc::clone(&app);
+            std::thread::spawn(move || catalog.refresh_old_catalog());
             std::thread::spawn(move || {
                 if app.recover() {
                     app.follow_game(true, true);
@@ -327,8 +334,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let session = window.state::<Arc<App>>().session();
-                if session.modded && session.phase != SessionPhase::Idle {
+                if window.state::<Arc<App>>().has_open_session() {
                     // SnowMan has to stay to put the game back afterwards.
                     api.prevent_close();
                     let _ = window.minimize();
@@ -367,6 +373,7 @@ pub fn run() {
             preview_deploy,
             launch_game,
             restore_game,
+            forget_session,
             open_folder,
             open_url,
             read_log

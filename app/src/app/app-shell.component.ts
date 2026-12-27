@@ -15,7 +15,7 @@ import { ImportResultDialogComponent } from './import-result-dialog.component';
       <app-sidebar class="min-h-0" />
       <main class="min-h-0 min-w-0 overflow-hidden"><router-outlet /></main>
     </div>
-    @if (store.report(); as report) {
+    @for (report of store.reports().slice(0, 1); track report) {
       <app-import-result-dialog
         [title]="report.title"
         [result]="report.result"

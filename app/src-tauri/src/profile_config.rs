@@ -68,6 +68,26 @@ pub fn enable_mods(bytes: &[u8], ids: &[i64], known: &[i64]) -> Result<(Vec<u8>,
     Ok((write(&root, bytes)?, saved))
 }
 
+/// Turns off every mod that was switched on in the game itself. `None` if there is none.
+pub fn disable_mods(bytes: &[u8]) -> Result<Option<(Vec<u8>, SavedKeys)>> {
+    let mut root = parse(bytes)?;
+    let user = section(&mut root)?;
+    let previous = user.get("modStateList").cloned();
+    let mut found = false;
+    let states = user.get_mut("modStateList").and_then(Value::as_array_mut);
+    for state in states.into_iter().flatten() {
+        if state["modState"] == json!(true) {
+            state["modState"] = json!(false);
+            found = true;
+        }
+    }
+    if !found {
+        return Ok(None);
+    }
+    let saved = SavedKeys(vec![("modStateList".into(), previous)]);
+    Ok(Some((write(&root, bytes)?, saved)))
+}
+
 pub fn restore(bytes: &[u8], saved: &SavedKeys) -> Result<Vec<u8>> {
     let mut root = parse(bytes)?;
     let user = section(&mut root)?;
@@ -111,6 +131,17 @@ mod tests {
         let restored = String::from_utf8(restore(played.as_bytes(), &saved).unwrap()).unwrap();
         assert!(restored.contains("\"saveSlot\":1"));
         assert!(!restored.contains("modStateList"));
+    }
+
+    #[test]
+    fn turns_off_what_the_game_had_on() {
+        assert_eq!(disable_mods(FILE).unwrap(), None);
+        let (on, _) = enable_mods(FILE, &[7], &[5]).unwrap();
+        let (off, saved) = disable_mods(&on).unwrap().unwrap();
+        assert!(!String::from_utf8(off.clone())
+            .unwrap()
+            .contains("\"modState\":true"));
+        assert_eq!(restore(&off, &saved).unwrap(), on);
     }
 
     #[test]

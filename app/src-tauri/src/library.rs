@@ -187,13 +187,29 @@ impl Library {
         Ok(())
     }
 
+    /// Moves a mod to directly before another one.
+    pub fn move_before(&mut self, id: &str, key: &str, other: &str) -> Result<()> {
+        let mods = &mut self.profile_mut(id)?.mods;
+        if let Some(from) = mods.iter().position(|m| m.key == key) {
+            let item = mods.remove(from);
+            let to = mods.iter().position(|m| m.key == other);
+            mods.insert(to.unwrap_or(from), item);
+        }
+        Ok(())
+    }
+
+    pub fn is_enabled(&self, id: &str, key: &str) -> bool {
+        self.profile(id)
+            .is_some_and(|p| p.mods.iter().any(|m| m.key == key && m.enabled))
+    }
+
     /// Puts a mod from a shared profile at the end of a profile, with the other player's choices.
-    /// Returns whether a mod that can do harm was left off: only the user may turn it on.
+    /// Returns whether it was left off although it was on for the other player: a mod that can do harm
+    /// is only ever turned on by the user, and one that cannot be installed never is.
     pub fn add_shared(&mut self, id: &str, key: &str, shared: &SharedMod) -> Result<bool> {
         self.add_to_profile(id, key)?;
         let item = self.find(key).ok_or("That mod is no longer installed.")?;
         let enabled = shared.enabled && Self::starts_enabled(&item.plan);
-        let left_off = shared.enabled && item.plan.opt_in;
         let selected = shared
             .selected
             .as_ref()
@@ -205,7 +221,7 @@ impl Library {
             enabled,
             selected,
         });
-        Ok(left_off)
+        Ok(shared.enabled && !enabled)
     }
 
     /// Adds or replaces a mod. Choices made for the old version are kept where they still exist.
@@ -507,6 +523,8 @@ mod tests {
         let mods = &l.profile(&new).unwrap().mods;
         assert!(mods[0].enabled && !mods[1].enabled);
         assert_eq!(mods[0].selected, Some(vec!["y".to_string()]));
+        l.move_before(&new, "b", "a").unwrap();
+        assert_eq!(l.profile(&new).unwrap().mods[0].key, "b");
         l.delete_profile(&new).unwrap();
         assert!(l.add_shared(&new, "a", &shared).is_err());
     }

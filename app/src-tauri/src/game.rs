@@ -37,7 +37,8 @@ pub fn folders(install_path: &str) -> Result<GameFolders> {
     let find = |tail: &str, file: &str| {
         LAYOUTS
             .iter()
-            .map(|l| install.join(l).join(tail))
+            // Collecting the parts gives every separator the same direction.
+            .map(|l| install.join(l).join(tail).components().collect::<PathBuf>())
             .find(|p| p.join(file).is_file())
     };
     let paks = find("preload/paks/client", "initial.pak").ok_or_else(|| {

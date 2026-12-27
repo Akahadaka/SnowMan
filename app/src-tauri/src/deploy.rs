@@ -81,6 +81,7 @@ struct ModioFolder {
     files: Vec<(String, PathBuf)>,
 }
 
+#[derive(Default)]
 pub struct Prepared {
     paks: BTreeMap<String, Vec<Replacement>>,
     /// By lower-case path: the path as the mod spells it, and the file to put there.
@@ -619,6 +620,16 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
             saved,
         });
         new_profile = Some((config.to_path_buf(), after));
+    } else if let Some((after, saved)) = switch_off_game_mods(places) {
+        let path = PathBuf::from(places.profile_config_path);
+        ops.push(Op::Profile {
+            path: path.clone(),
+            saved,
+        });
+        new_profile = Some((path, after));
+    }
+    if ops.is_empty() {
+        return Ok(());
     }
 
     // Nothing has been changed up to here, and nothing may be before the journal is on disk.
@@ -646,6 +657,21 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
     write_journal(places.data, &journal)
 }
 
+/// Mods switched on in the game's own browser load whatever SnowMan does, unless they are turned off
+/// for the session. Nothing depends on it, so a profile file that cannot be used is left alone.
+fn switch_off_game_mods(places: &Places) -> Option<(Vec<u8>, SavedKeys)> {
+    let config = Path::new(places.profile_config_path);
+    let bytes = fs::read(config).ok()?;
+    let change = profile_config::disable_mods(&bytes).ok()??;
+    check_writable(config).is_ok().then_some(change)
+}
+
+/// Gives up on restoring. The journal is kept under another name, for whoever has to help.
+pub fn forget(data: &Path) -> Result<()> {
+    fs::rename(data.join(JOURNAL), data.join("journal.forgotten.json"))
+        .context(|| "Cannot set the journal aside")
+}
+
 /// Puts everything back. Returns notes for the user; an error leaves the rest for another attempt.
 pub fn restore(data: &Path) -> Result<Vec<String>> {
     let path = data.join(JOURNAL);
@@ -658,7 +684,7 @@ pub fn restore(data: &Path) -> Result<Vec<String>> {
     // A missing drive looks the same as deleted files, but its files still hold the mods.
     if let Some(op) = journal.ops.iter().find(|op| drive_is_missing(op.path())) {
         return Err(format!(
-            "The drive of {} is not connected. Connect it to restore the game files.",
+            "The drive of {} is not connected. Connect it, under the same letter, to restore the game files.",
             op.path().display()
         ));
     }

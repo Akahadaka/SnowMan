@@ -131,9 +131,13 @@ describe('AppStateStore', () => {
     backend.on('get_state', () => updated);
 
     expect(await store.updateAllMods()).toBe(true);
-    expect(store.report()).toEqual({ title: 'Update all mods', result });
+    await store.importGameMods();
+    expect(store.reports()).toEqual([{ title: 'Update all mods', result }]);
+    await store.updateAllMods();
+    expect(store.reports()).toHaveLength(2);
     store.closeReport();
-    expect(store.report()).toBeNull();
+    store.closeReport();
+    expect(store.reports()).toEqual([]);
     expect(store.state()).toBe(updated);
   });
 

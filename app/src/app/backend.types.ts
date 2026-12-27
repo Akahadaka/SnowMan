@@ -197,7 +197,7 @@ export interface TaskProgress {
 
 export interface ImportResult {
   installed: string[];
-  /** Installed, but switched off because they can do harm. */
+  /** Installed, but switched off: they can do harm or cannot be installed automatically. */
   leftOff: string[];
   failed: { name: string; error: string }[];
 }
@@ -236,6 +236,8 @@ export interface Commands {
   sign_out: [void, AppState];
   preview_deploy: [void, DeployPreview];
   launch_game: [{ modded: boolean }, AppState];
+  /** Gives up on a session that cannot be restored. */
+  forget_session: [void, AppState];
   restore_game: [void, AppState];
   open_folder: [{ which: 'game' | 'data' | 'mods' | 'saveBackups' | 'mod'; key?: string }, null];
   open_url: [{ url: string }, null];

@@ -353,3 +353,30 @@ fn says_when_a_game_update_makes_a_mod_unusable_and_tries_again_later() {
     let state = w.app.set_enabled(&key, true).unwrap();
     assert!(state.profiles[0].mods[0].enabled);
 }
+
+#[test]
+fn vanilla_is_without_the_games_own_mods_too() {
+    let w = world();
+    let config = w.dir.path().join("saves/user_profile.cfg");
+    let on = "{\"UserProfile\":{\"modStateList\":[{\"modId\":5,\"modState\":true}]}}\0";
+    fs::write(&config, on).unwrap();
+    w.app.begin_session(false).unwrap();
+    assert!(!fs::read_to_string(&config).unwrap().contains("true"));
+    assert!(w.app.has_open_session(), "the window has to stay open");
+    w.app.restore("").unwrap();
+    assert_eq!(fs::read_to_string(&config).unwrap(), on);
+    assert!(!w.app.has_open_session());
+}
+
+#[test]
+fn an_interrupted_session_can_be_given_up() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    w.app.begin_session(true).unwrap();
+    assert!(w.app.forget_session().is_err(), "not while it is open");
+    w.app.set_session(SessionPhase::Idle, false, "");
+    assert!(w.app.state().needs_restore);
+    assert!(!w.app.forget_session().unwrap().needs_restore);
+    assert!(w.app.data.join("journal.forgotten.json").is_file());
+}

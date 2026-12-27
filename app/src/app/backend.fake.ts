@@ -296,6 +296,8 @@ class FakeBackend implements BackendBridge {
       return this.setSession({ phase: 'idle', modded: false, message: 'Game files restored.' });
     },
 
+    forget_session: () => this.patch({ needsRestore: false }),
+
     open_folder: () => null,
     open_url: () => null,
     read_log: () =>

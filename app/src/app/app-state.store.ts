@@ -44,7 +44,7 @@ export class AppStateStore {
   private readonly taskMap = signal<ReadonlyMap<string, TaskProgress>>(new Map());
   private readonly pendingKeys = signal<ReadonlySet<string>>(new Set());
   private readonly loadFailure = signal('');
-  private readonly lastReport = signal<ImportReport | null>(null);
+  private readonly openReports = signal<readonly ImportReport[]>([]);
   private settingsQueue: Promise<unknown> = Promise.resolve();
   private isListening = false;
 
@@ -53,8 +53,8 @@ export class AppStateStore {
   /** Unfinished and failed tasks by key. Finished ones are removed. */
   readonly tasks = this.taskMap.asReadonly();
 
-  /** What the last long job did. Kept here, because the page that started it may be gone. */
-  readonly report = this.lastReport.asReadonly();
+  /** What long jobs did, oldest first. Kept here, because the page that started one may be gone. */
+  readonly reports = this.openReports.asReadonly();
 
   readonly activeProfile = computed(() => {
     const state = this.current();
@@ -116,6 +116,10 @@ export class AppStateStore {
 
   restoreGame(): Promise<boolean> {
     return this.change('restore_game', 'restore_game');
+  }
+
+  forgetSession(): Promise<boolean> {
+    return this.change('forget_session', 'forget_session');
   }
 
   previewDeploy(): Promise<DeployPreview | null> {
@@ -220,7 +224,7 @@ export class AppStateStore {
   }
 
   closeReport(): void {
-    this.lastReport.set(null);
+    this.openReports.update((reports) => reports.slice(1));
   }
 
   // Settings and account
@@ -311,7 +315,7 @@ export class AppStateStore {
     if (!result) {
       return false;
     }
-    this.lastReport.set({ title, result });
+    this.openReports.update((reports) => [...reports, { title, result }]);
     return true;
   }
 
@@ -344,7 +348,11 @@ export class AppStateStore {
     const wasBusy = this.isLocked();
     this.current.set(state);
     if (wasBusy && state.session.phase === 'idle' && state.session.message) {
-      this.notifications.info(state.session.message);
+      if (state.needsRestore) {
+        this.notifications.error(state.session.message);
+      } else {
+        this.notifications.info(state.session.message);
+      }
     }
   }
 

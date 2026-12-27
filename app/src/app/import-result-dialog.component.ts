@@ -29,8 +29,8 @@ import { ModalDialogComponent } from './modal-dialog.component';
       @if (result().leftOff.length) {
         <h3 class="mt-4 font-semibold">Installed but switched off</h3>
         <p class="text-sm">
-          These add program code or replace a complete game file. Turn them on yourself if you trust
-          them.
+          They add program code, replace a complete game file, or do not fit your version of the
+          game. The mod's own entry says which. Turn them on yourself if you trust them.
         </p>
         <ul class="mt-1 grid gap-1">
           @for (name of result().leftOff; track $index) {

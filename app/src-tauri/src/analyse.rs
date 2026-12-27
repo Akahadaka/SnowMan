@@ -513,6 +513,9 @@ fn plan_mod_paks(archive: &Archive, paks: &[&Payload]) -> Option<InstallPlan> {
     })
 }
 
+/// The part that holds a pak mod's changes to the game's own files.
+pub const GAME_EDITS: &str = "game-files";
+
 /// Some mods come as a pak plus changes to the game's own files, which the pak itself cannot make.
 fn add_game_edits(plan: &mut InstallPlan, edits: InstallPlan) {
     // Mostly new files are more likely to be an unpacked copy of the pak.
@@ -520,7 +523,7 @@ fn add_game_edits(plan: &mut InstallPlan, edits: InstallPlan) {
     for mut part in edits.components {
         if part.kind == ComponentKind::Base {
             part.kind = ComponentKind::Addon;
-            part.id = "game-files".into();
+            part.id = GAME_EDITS.into();
             part.label = "Changes to the game's own files".into();
         }
         part.default_on &= !is_copy;
@@ -577,10 +580,26 @@ fn plan_game_paks(archive: &Archive, paks: &[&Payload], index: &GameIndex) -> In
             .iter()
             .any(|f| seen[&file_name(&f.path).to_lowercase()] > 1)
     });
+    let all: Vec<String> = shared.iter().map(|(folder, _)| folder.clone()).collect();
+    let common = common_folder(&all);
+    let (extras, main): (Vec<_>, Vec<_>) = shared
+        .into_iter()
+        .partition(|(folder, _)| OPTIONAL.is_match(&folder[common.len()..]));
     let mut components = Vec::new();
-    if !shared.is_empty() {
-        let files: Vec<&&Payload> = shared.into_iter().flat_map(|(_, files)| files).collect();
+    if !main.is_empty() {
+        let files: Vec<&&Payload> = main.into_iter().flat_map(|(_, files)| files).collect();
         components.push(base(strategy, make(&files)));
+    }
+    for (folder, files) in &extras {
+        components.push(component(
+            folder,
+            &all,
+            ComponentKind::Addon,
+            "",
+            strategy,
+            false,
+            make(files),
+        ));
     }
     let folders: Vec<String> = versions.iter().map(|(folder, _)| folder.clone()).collect();
     for (i, (folder, files)) in versions.iter().enumerate() {
@@ -931,15 +950,15 @@ fn join_pak_folders(
     }
     let mut out: BTreeMap<String, Vec<Row>> = BTreeMap::new();
     for (stripped, members) in groups {
-        let mut sizes: HashMap<String, u64> = HashMap::new();
-        let mut is_choice = false;
-        for row in members.iter().flat_map(|(_, rows)| rows) {
-            let entry = row.resolved.entry.to_lowercase();
-            let first = *sizes.entry(entry).or_insert(row.size);
-            is_choice |= first != row.size;
-        }
-        // Two versions inside a single folder are not what this is about.
-        is_choice &= members.len() > 1;
+        let mut seen = HashSet::new();
+        // Each folder counts an entry once: two versions inside one folder are another matter.
+        let is_choice = members.iter().any(|(_, rows)| {
+            let entries: HashSet<String> = rows
+                .iter()
+                .map(|r| r.resolved.entry.to_lowercase())
+                .collect();
+            entries.into_iter().any(|entry| !seen.insert(entry))
+        });
         for (root, rows) in members {
             let name = if is_choice { root } else { stripped.clone() };
             out.entry(name).or_default().extend(rows);

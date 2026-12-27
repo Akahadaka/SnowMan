@@ -544,3 +544,22 @@ fn says_when_the_games_own_copy_is_used() {
     let notes = describe_game_copies(&prepared, docs.to_str().unwrap());
     assert!(notes[0].starts_with("OWN"));
 }
+
+#[test]
+fn mods_from_the_games_own_browser_are_off_during_a_session() {
+    let world = World::new();
+    let config = world.path("game/user_profile.cfg");
+    let on = b"{\"UserProfile\":{\"modStateList\":[{\"modId\":5,\"modState\":true}]}}\0";
+    fs::write(&config, on).unwrap();
+    // With only an overlay, and without any mods.
+    for mods in [&one_of_each(&world)[..1], &[]] {
+        world.apply(mods).unwrap();
+        assert!(fs::read_to_string(&config).unwrap().contains("false"));
+        assert!(has_journal(&world.path("data")));
+        restore(&world.path("data")).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), on);
+    }
+    fs::write(&config, "unreadable").unwrap();
+    world.apply(&[]).unwrap();
+    assert!(!has_journal(&world.path("data")), "nothing to undo");
+}

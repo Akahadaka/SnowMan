@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/c
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import { AppStateStore } from './app-state.store';
 import { IconComponent, type IconName } from './icon.component';
+import { PromptDialogService } from './prompt-dialog.service';
 import { SessionPanelComponent } from './session-panel.component';
 
 interface NavigationItem {
@@ -25,6 +26,7 @@ const NAVIGATION: NavigationItem[] = [
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AppSidebarComponent {
+  private readonly prompts = inject(PromptDialogService);
   protected readonly store = inject(AppStateStore);
   protected readonly navigation = NAVIGATION;
   protected readonly profiles = computed(() => this.store.state()?.profiles ?? []);
@@ -34,6 +36,19 @@ export class AppSidebarComponent {
   protected async selectProfile(select: HTMLSelectElement): Promise<void> {
     if (!(await this.store.selectProfile(select.value))) {
       select.value = this.activeProfileId();
+    }
+  }
+
+  protected async forgetSession(): Promise<void> {
+    const isConfirmed = await this.prompts.confirm({
+      title: 'Give up on restoring?',
+      message:
+        'Only do this if restoring keeps failing, for example because the drive with the game is gone. SnowMan forgets what it changed, so mods may stay in the game files. Afterwards, let Steam verify the files of the game.',
+      confirmLabel: 'Give up on restoring',
+      isDangerous: true,
+    });
+    if (isConfirmed) {
+      await this.store.forgetSession();
     }
   }
 }

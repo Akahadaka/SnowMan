@@ -265,6 +265,11 @@ fn different_game_paks_belong_together() {
     assert_eq!(p.components.len(), 1);
     assert_eq!(p.components[0].file_count, 2);
 
+    let p = plan(&["Main/initial.pak", "Optional meshes/shared.pak"]);
+    assert_eq!(p.components.len(), 2);
+    assert_eq!(p.components[1].kind, ComponentKind::Addon);
+    assert!(!p.components[1].default_on);
+
     let p = plan(&["1/initial.pak", "2/initial.pak", "2/shared.pak"]);
     let kinds: Vec<_> = p.components.iter().map(|c| c.kind).collect();
     assert_eq!(kinds, [ComponentKind::Variant, ComponentKind::Variant]);
@@ -278,7 +283,7 @@ fn folders_named_after_a_pak_can_still_be_a_choice() {
     };
     let p = analyse_files(&[
         file("initial.pak x2 fuel/[media]/classes/engines/e_us.xml", 100),
-        file("initial.pak x3 fuel/[media]/classes/engines/e_us.xml", 101),
+        file("initial.pak x3 fuel/[media]/classes/engines/e_us.xml", 100),
     ]);
     assert_eq!(p.components.len(), 2);
     assert!(p
