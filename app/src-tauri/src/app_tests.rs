@@ -1,0 +1,277 @@
+use super::*;
+use crate::pak::tests::write_pak;
+use crate::pak::Pak;
+use std::fs::File;
+
+const TRUCK: &str = "[media]/classes/trucks/a.xml";
+
+struct World {
+    dir: tempfile::TempDir,
+    app: App,
+}
+
+/// The app with a small pretend game. Nothing outside the temporary folder is touched.
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |p: &str| dir.path().join(p);
+    fs::create_dir_all(at("game/preload/paks/client")).unwrap();
+    fs::create_dir_all(at("game/Sources/Bin")).unwrap();
+    fs::create_dir_all(at("docs/Mods/.modio/mods/5")).unwrap();
+    fs::create_dir_all(at("saves")).unwrap();
+    fs::create_dir_all(at("data")).unwrap();
+    write_pak(
+        &at("game/preload/paks/client/initial.pak"),
+        &[
+            ("[media]\\classes\\trucks\\a.xml", b"<Truck/>"),
+            ("[media]\\classes\\trucks\\b.xml", b"<Truck/>"),
+        ],
+    );
+    fs::write(at("game/Sources/Bin/SnowRunner.exe"), "").unwrap();
+    fs::write(at("saves/user_profile.cfg"), "{\"UserProfile\":{}}\0").unwrap();
+    fs::write(at("docs/Mods/.modio/mods/5/pc.pak"), "pak").unwrap();
+    fs::write(
+        at("docs/Mods/.modio/mods/5/modio.json"),
+        r#"{"id":5,"name":"Game mod","modfile":{"id":1}}"#,
+    )
+    .unwrap();
+    // Written before the first start, so that the real game is not looked for.
+    let settings = Settings {
+        install_path: at("game").to_string_lossy().into(),
+        mods_path: at("docs/Mods").to_string_lossy().into(),
+        profile_config_path: at("saves/user_profile.cfg").to_string_lossy().into(),
+        ..Settings::default()
+    };
+    Library {
+        settings,
+        ..Library::load(&at("data"))
+    }
+    .save(&at("data"))
+    .unwrap();
+    let app = App::new(
+        at("data"),
+        at("docs"),
+        "SnowMan test".into(),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    World { dir, app }
+}
+
+impl World {
+    fn archive(&self, name: &str, files: &[(&str, &str)]) -> String {
+        let path = self.dir.path().join(name);
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (file, text) in files {
+            zip.start_file(*file, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        path.to_string_lossy().into()
+    }
+
+    fn game_file(&self, entry: &str) -> String {
+        let pak = Pak::open(&self.dir.path().join("game/preload/paks/client/initial.pak")).unwrap();
+        let at = pak.lookup()[entry];
+        String::from_utf8(pak.read(&pak.entries[at]).unwrap()).unwrap()
+    }
+}
+
+#[test]
+fn imports_deploys_and_restores() {
+    let w = world();
+    let zip = w.archive(
+        "Better Truck.zip",
+        &[
+            ("Mild/[media]/classes/trucks/a.xml", "<Truck mild=\"1\"/>"),
+            ("Wild/[media]/classes/trucks/a.xml", "<Truck wild=\"1\"/>"),
+        ],
+    );
+    let state = w.app.import_local(&zip).unwrap();
+    assert!(state.game_ready);
+    let item = &state.library[0];
+    assert_eq!(item.name, "Better Truck");
+    assert_eq!(item.plan.components.len(), 2);
+    assert!(
+        item.plan.components.iter().all(|c| c.files.is_empty()),
+        "file lists stay out of the UI"
+    );
+    let wild = item
+        .plan
+        .components
+        .iter()
+        .find(|c| c.id.contains("wild"))
+        .unwrap()
+        .id
+        .clone();
+    let key = item.key.clone();
+    w.app
+        .edit(|l| l.set_selection(&key, Some(&[wild])))
+        .unwrap();
+
+    assert_eq!(w.app.preview_deploy().unwrap().paks, ["initial.pak"]);
+    w.app.begin_session(true).unwrap();
+    assert_eq!(w.game_file(TRUCK), "<Truck wild=\"1\"/>");
+    assert_eq!(w.app.session().phase, SessionPhase::Starting);
+
+    // Nothing may change underneath a running game.
+    assert!(w.app.remove_mod(&key).is_err());
+    assert!(w.app.import_local(&zip).is_err());
+    assert!(w.app.begin_session(true).is_err());
+    assert!(w.app.preview_deploy().is_err());
+
+    w.app.restore("done").unwrap();
+    assert_eq!(w.game_file(TRUCK), "<Truck/>");
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert_eq!(
+        archive::walk(&w.dir.path().join("data/backups/saves"))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    assert!(w.app.remove_mod(&key).unwrap().library.is_empty());
+    assert!(!w.app.mod_folder(&key).exists());
+}
+
+#[test]
+fn a_restart_after_a_crash_restores_the_game() {
+    let w = world();
+    let zip = w.archive(
+        "T.zip",
+        &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
+    );
+    w.app.import_local(&zip).unwrap();
+    w.app.begin_session(true).unwrap();
+
+    let again = App::new(
+        w.app.data.clone(),
+        w.app.documents.clone(),
+        "SnowMan test".into(),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    assert!(again.begin_session(true).is_err());
+    assert!(!again.recover());
+    assert_eq!(w.game_file(TRUCK), "<Truck/>");
+    assert!(again.session().message.contains("interrupted"));
+    assert_eq!(again.state().library.len(), 1);
+}
+
+#[test]
+fn plans_are_renewed_when_the_game_is_updated() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("b.xml", "<Truck x=\"1\"/>")]);
+    w.app.import_local(&zip).unwrap();
+    write_pak(
+        &w.dir.path().join("game/preload/paks/client/initial.pak"),
+        &[
+            ("[media]\\_dlc\\dlc_1\\classes\\trucks\\b.xml", b"<Truck/>"),
+            ("x", b"larger"),
+        ],
+    );
+    w.app.begin_session(true).unwrap();
+    assert_eq!(
+        w.game_file("[media]/_dlc/dlc_1/classes/trucks/b.xml"),
+        "<Truck x=\"1\"/>"
+    );
+    w.app.restore("").unwrap();
+}
+
+#[test]
+fn a_failed_import_leaves_the_old_version() {
+    let w = world();
+    let zip = w.archive(
+        "T.zip",
+        &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
+    );
+    let state = w.app.import_local(&zip).unwrap();
+    fs::write(&zip, "damaged").unwrap();
+    assert!(w.app.import_local(&zip).is_err());
+    assert!(w
+        .app
+        .mod_folder(&state.library[0].key)
+        .join("files")
+        .is_dir());
+    assert_eq!(w.app.state().library.len(), 1);
+    let hidden = fs::read_dir(w.app.data.join("mods"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+        .count();
+    assert_eq!(hidden, 0);
+}
+
+#[test]
+fn takes_over_mods_from_the_game() {
+    let w = world();
+    let result = w.app.import_game_mods().unwrap();
+    assert_eq!(result.installed, ["Game mod"]);
+    assert_eq!(w.app.state().library[0].plan.strategy, Strategy::ModioPak);
+    assert!(w.app.import_game_mods().unwrap().installed.is_empty());
+
+    w.app.begin_session(true).unwrap();
+    let profile = fs::read_to_string(w.dir.path().join("saves/user_profile.cfg")).unwrap();
+    assert!(profile.contains("{\"modId\":5,\"modState\":true}"));
+    w.app.restore("").unwrap();
+    // The game's own copy is still there.
+    assert!(w
+        .dir
+        .path()
+        .join("docs/Mods/.modio/mods/5/pc.pak")
+        .is_file());
+}
+
+#[test]
+fn local_mod_paks_get_a_number_and_a_record() {
+    let w = world();
+    let pak = w.dir.path().join("My truck.pak");
+    write_pak(&pak, &[("classes\\trucks\\mine.xml", b"<Truck/>")]);
+    w.app.import_local(&pak.to_string_lossy()).unwrap();
+    w.app.begin_session(true).unwrap();
+    let mods = w.dir.path().join("docs/Mods/.modio/mods");
+    let id = *deploy::installed_ids(&mods).last().unwrap();
+    assert!(id > LOCAL_ID_BASE);
+    let record: Value =
+        serde_json::from_slice(&fs::read(mods.join(format!("{id}/modio.json"))).unwrap()).unwrap();
+    assert_eq!(record["id"], json!(id));
+    assert_eq!(record["name"], json!("My truck"));
+    w.app.restore("").unwrap();
+    assert_eq!(deploy::installed_ids(&mods), [5]);
+}
+
+#[test]
+fn a_shared_profile_reports_what_it_cannot_fetch() {
+    let w = world();
+    let zip = w.archive(
+        "T.zip",
+        &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
+    );
+    w.app.import_local(&zip).unwrap();
+    w.app.import_game_mods().unwrap();
+    let id = w.app.state().active_profile_id;
+    let code = w.app.export_profile(&id).unwrap();
+    let result = w.app.import_profile(&code, "Shared").unwrap();
+    assert_eq!(result.installed, ["Game mod"]);
+    assert_eq!(result.failed.len(), 1);
+    let state = w.app.state();
+    assert_eq!(state.profiles.len(), 2);
+    assert_ne!(state.active_profile_id, id);
+}
+
+#[test]
+fn folder_buttons_only_open_known_folders() {
+    let w = world();
+    assert!(w.app.folder("data", None).is_ok());
+    assert!(w.app.folder("saveBackups", None).is_ok());
+    assert!(w.app.folder("mod", Some("../..")).is_err());
+    assert!(w.app.folder("C:\\", None).is_err());
+}
+
+#[test]
+fn names_in_any_script_get_their_own_key() {
+    assert_ne!(local_key("Мод"), local_key("Дом"));
+    assert!(local_key("../..\\x")
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-'));
+}

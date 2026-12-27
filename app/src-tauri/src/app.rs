@@ -1,0 +1,1171 @@
+//! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
+
+use crate::analyse::{InstallPlan, Strategy};
+use crate::archive;
+use crate::catalog::Catalog;
+use crate::deploy::{self, DeployMod, Places};
+use crate::error::{Context, Result};
+use crate::game::{self, GameFolders};
+use crate::game_index::GameIndex;
+use crate::library::{read_profile_code, Library};
+use crate::model::{
+    AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, ImportFailure, ImportResult,
+    LibraryMod, ModDetails, Session, SessionPhase, Settings, TaskPhase, TaskProgress,
+};
+use crate::modio::{self, Credentials};
+use crate::secrets::{self, Secret};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Mod folders need a number. These lie far above any that mod.io has given out.
+const LOCAL_ID_BASE: i64 = 900_000_000;
+const SAVE_BACKUPS_KEPT: usize = 10;
+const MAX_LOG: u64 = 1 << 20;
+
+pub enum Event {
+    State(Box<AppState>),
+    Progress(TaskProgress),
+}
+
+type Emit = Box<dyn Fn(Event) + Send + Sync>;
+
+pub struct App {
+    pub data: PathBuf,
+    documents: PathBuf,
+    secret_service: String,
+    library: Mutex<Library>,
+    credentials: Mutex<Credentials>,
+    session: Mutex<Session>,
+    pub catalog: Catalog,
+    /// Keys being installed right now.
+    busy: Mutex<HashSet<String>>,
+    /// Held while mod files or the game's files are changed.
+    files: Mutex<()>,
+    emit: Emit,
+}
+
+/// The full plan with its file lists, kept beside the mod's files.
+#[derive(Serialize, Deserialize)]
+struct SavedPlan {
+    /// Identifies the game version the plan was made for.
+    game: String,
+    plan: InstallPlan,
+}
+
+/// What is known about a mod before its files are.
+struct Origin {
+    key: String,
+    name: String,
+    summary: String,
+    author: String,
+    modio_id: i64,
+    file_id: i64,
+    version: String,
+    thumbnail_url: String,
+    profile_url: String,
+    tags: Vec<String>,
+    /// The record mod.io returned, if any.
+    record: Option<Value>,
+}
+
+impl From<CatalogMod> for Origin {
+    fn from(m: CatalogMod) -> Self {
+        Self {
+            key: modio_key(m.modio_id),
+            name: m.name,
+            summary: m.summary,
+            author: m.author,
+            modio_id: m.modio_id,
+            file_id: m.file_id,
+            version: m.version,
+            thumbnail_url: m.thumbnail_url,
+            profile_url: m.profile_url,
+            tags: m.tags,
+            record: None,
+        }
+    }
+}
+
+fn modio_key(id: i64) -> String {
+    format!("modio-{id}")
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A panic in one command must not take the whole app down with it.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Frees a mod's key when its installation ends, however it ends.
+struct Busy<'a>(&'a App, String);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.busy).remove(&self.1);
+    }
+}
+
+impl App {
+    pub fn new(
+        data: PathBuf,
+        documents: PathBuf,
+        secret_service: String,
+        emit: Emit,
+    ) -> Result<Self> {
+        fs::create_dir_all(data.join("mods")).context(|| "Cannot create SnowMan's data folder")?;
+        let catalog = Catalog::open(&data)?;
+        let app = Self {
+            library: Mutex::new(Library::load(&data)),
+            credentials: Mutex::new(secrets::load(&secret_service)),
+            session: Mutex::default(),
+            busy: Mutex::default(),
+            files: Mutex::default(),
+            data,
+            documents,
+            secret_service,
+            catalog,
+            emit,
+        };
+        app.log("SnowMan started");
+        app.remove_leftovers();
+        app.find_game_on_first_start();
+        Ok(app)
+    }
+
+    /// Folders of installations that were interrupted.
+    fn remove_leftovers(&self) {
+        for entry in fs::read_dir(self.data.join("mods"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    fn find_game_on_first_start(&self) {
+        if !lock(&self.library).settings.install_path.is_empty() {
+            return;
+        }
+        if let Some(found) = self.detect_games().into_iter().next() {
+            let mut library = lock(&self.library);
+            library.settings.install_path = found.install_path;
+            library.settings.store = found.store;
+            library.settings.mods_path = found.mods_path;
+            library.settings.profile_config_path = found.profile_config_path;
+            let _ = library.save(&self.data);
+        }
+    }
+
+    pub fn log(&self, line: &str) {
+        let path = self.data.join("snowman.log");
+        if path.metadata().is_ok_and(|m| m.len() > MAX_LOG) {
+            let _ = fs::rename(&path, self.data.join("snowman.old.log"));
+        }
+        let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut f| writeln!(f, "{time}  {line}"));
+    }
+
+    pub fn read_log(&self) -> String {
+        fs::read_to_string(self.data.join("snowman.log")).unwrap_or_default()
+    }
+
+    // ----- state
+
+    pub fn state(&self) -> AppState {
+        let library = lock(&self.library).clone();
+        let session = lock(&self.session).clone();
+        let credentials = lock(&self.credentials).clone();
+        let problem = game::folders(&library.settings.install_path).err();
+        let mut mods = library.mods;
+        for item in &mut mods {
+            item.update_available = item.modio_id > 0
+                && self
+                    .catalog
+                    .get(item.modio_id)
+                    .is_some_and(|c| c.installable && c.file_id > item.file_id);
+        }
+        AppState {
+            settings: library.settings,
+            profiles: library.profiles,
+            active_profile_id: library.active_profile_id,
+            library: mods,
+            session,
+            account: AccountState {
+                signed_in: credentials.token.is_some(),
+                email: library.email,
+                has_api_key: credentials.api_key.is_some(),
+                has_built_in_key: modio::built_in_key().is_some(),
+            },
+            game_ready: problem.is_none(),
+            game_problem: problem.unwrap_or_default(),
+            data_path: self.data.to_string_lossy().into_owned(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+
+    fn changed(&self) -> AppState {
+        let state = self.state();
+        (self.emit)(Event::State(Box::new(state.clone())));
+        state
+    }
+
+    /// Changes the library, saves it and tells the UI. Nothing is kept if the change fails.
+    pub fn edit(&self, change: impl FnOnce(&mut Library) -> Result<()>) -> Result<AppState> {
+        {
+            let mut library = lock(&self.library);
+            let mut next = library.clone();
+            change(&mut next)?;
+            next.save(&self.data)?;
+            *library = next;
+        }
+        Ok(self.changed())
+    }
+
+    pub fn settings(&self) -> Settings {
+        lock(&self.library).settings.clone()
+    }
+
+    pub fn detect_games(&self) -> Vec<DetectedGame> {
+        game::detect(&self.documents)
+    }
+
+    pub fn update_settings(&self, settings: Settings) -> Result<AppState> {
+        self.require_idle()?;
+        self.edit(|l| {
+            l.settings = settings;
+            Ok(())
+        })
+    }
+
+    pub fn session(&self) -> Session {
+        lock(&self.session).clone()
+    }
+
+    fn set_session(&self, phase: SessionPhase, modded: bool, message: &str) -> AppState {
+        *lock(&self.session) = Session {
+            phase,
+            modded,
+            message: message.into(),
+        };
+        if !message.is_empty() {
+            self.log(message);
+        }
+        self.changed()
+    }
+
+    fn require_idle(&self) -> Result<()> {
+        if self.session().phase == SessionPhase::Idle && !deploy::has_journal(&self.data) {
+            return Ok(());
+        }
+        Err("Wait until the game has closed and its files are restored.".into())
+    }
+
+    fn game(&self) -> Result<(Settings, GameFolders)> {
+        let settings = self.settings();
+        let folders = game::folders(&settings.install_path)?;
+        Ok((settings, folders))
+    }
+
+    // ----- account
+
+    pub fn set_secret(&self, secret: Secret, value: Option<&str>) -> Result<()> {
+        secrets::save(&self.secret_service, secret, value)?;
+        *lock(&self.credentials) = secrets::load(&self.secret_service);
+        Ok(())
+    }
+
+    pub fn set_api_key(&self, key: &str) -> Result<AppState> {
+        let key = key.trim();
+        if !key.is_empty() {
+            if !key.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Err("That does not look like a mod.io API key.".into());
+            }
+            // Find out now rather than at the first search.
+            let candidate = Credentials {
+                token: None,
+                api_key: Some(key.into()),
+            };
+            modio::list_mods(0, None, &candidate)?;
+        }
+        self.set_secret(Secret::ApiKey, Some(key).filter(|k| !k.is_empty()))?;
+        Ok(self.changed())
+    }
+
+    pub fn request_email_code(&self, email: &str) -> Result<()> {
+        if !email.contains('@') {
+            return Err("Enter a valid email address.".into());
+        }
+        let credentials = lock(&self.credentials).clone();
+        modio::request_email_code(email.trim(), &credentials)
+    }
+
+    pub fn exchange_email_code(&self, email: &str, code: &str) -> Result<AppState> {
+        let credentials = lock(&self.credentials).clone();
+        let token = modio::exchange_email_code(code.trim(), &credentials)?;
+        self.set_secret(Secret::Token, Some(&token))?;
+        self.edit(|l| {
+            l.email = email.trim().into();
+            Ok(())
+        })
+    }
+
+    pub fn sign_out(&self) -> Result<AppState> {
+        self.set_secret(Secret::Token, None)?;
+        self.edit(|l| {
+            l.email.clear();
+            Ok(())
+        })
+    }
+
+    // ----- catalogue
+
+    fn progress(&self, key: &str, label: &str, phase: TaskPhase, received: u64, total: u64) {
+        (self.emit)(Event::Progress(TaskProgress {
+            key: key.into(),
+            label: label.into(),
+            phase,
+            received,
+            total,
+            error: String::new(),
+        }));
+    }
+
+    fn finish<T>(&self, key: &str, label: &str, result: &Result<T>) {
+        match result {
+            Ok(_) => self.progress(key, label, TaskPhase::Done, 0, 0),
+            Err(error) => {
+                self.log(&format!("{label}: {error}"));
+                (self.emit)(Event::Progress(TaskProgress {
+                    key: key.into(),
+                    label: label.into(),
+                    phase: TaskPhase::Failed,
+                    received: 0,
+                    total: 0,
+                    error: error.clone(),
+                }));
+            }
+        }
+    }
+
+    pub fn sync_catalog(&self) -> Result<()> {
+        let _busy = self.start("catalog", "The catalogue is already being refreshed.")?;
+        let credentials = lock(&self.credentials).clone();
+        let result = self.catalog.sync(&credentials, |received, total| {
+            self.progress(
+                "catalog",
+                "",
+                TaskPhase::Syncing,
+                received.into(),
+                total.into(),
+            );
+        });
+        self.finish("catalog", "Catalogue", &result);
+        result?;
+        // Updates may have become available.
+        self.changed();
+        Ok(())
+    }
+
+    pub fn mod_details(&self, id: i64) -> Result<ModDetails> {
+        let credentials = lock(&self.credentials).clone();
+        if !credentials.can_read() {
+            let known = self
+                .catalog
+                .get(id)
+                .ok_or("This mod is no longer on mod.io.")?;
+            return Ok(ModDetails {
+                modio_id: id,
+                description: known.summary,
+                images: Vec::new(),
+                dependencies: Vec::new(),
+            });
+        }
+        let record = modio::fetch_mod(id, &credentials)?;
+        let images = record["media"]["images"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|i| i["original"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(ModDetails {
+            modio_id: id,
+            description: record["description_plaintext"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            images,
+            dependencies: if record["dependencies"] == json!(true) {
+                modio::fetch_dependencies(id, &credentials)?
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    // ----- installing
+
+    fn start(&self, key: &str, message: &str) -> Result<Busy<'_>> {
+        if lock(&self.busy).insert(key.into()) {
+            Ok(Busy(self, key.into()))
+        } else {
+            Err(message.into())
+        }
+    }
+
+    /// Unpacks a mod into a temporary folder, works out its plan, and only then replaces the old one.
+    fn install(
+        &self,
+        origin: &Origin,
+        fill: impl FnOnce(&Path, &Path) -> Result<()>,
+    ) -> Result<()> {
+        let (_, folders) = self.game()?;
+        self.require_idle()?;
+        let staging = self.data.join("mods").join(format!(".new-{}", origin.key));
+        let _ = fs::remove_dir_all(&staging);
+        let files = staging.join("files");
+        fs::create_dir_all(&files).context(|| "Cannot create the mod's folder")?;
+        let result = fill(&staging, &files)
+            .and_then(|()| self.finish_install(origin, &folders, &staging, &files));
+        let _ = fs::remove_dir_all(&staging);
+        result
+    }
+
+    fn finish_install(
+        &self,
+        origin: &Origin,
+        folders: &GameFolders,
+        staging: &Path,
+        files: &Path,
+    ) -> Result<()> {
+        self.progress(&origin.key, &origin.name, TaskPhase::Analysing, 0, 0);
+        let plan = write_plan(staging, files, &origin.name, folders)?;
+        if let Some(record) = &origin.record {
+            deploy::write_atomic(&staging.join("modio.json"), record.to_string().as_bytes())?;
+        }
+        let item = LibraryMod {
+            key: origin.key.clone(),
+            name: origin.name.clone(),
+            summary: origin.summary.clone(),
+            author: origin.author.clone(),
+            modio_id: origin.modio_id,
+            file_id: origin.file_id,
+            version: origin.version.clone(),
+            thumbnail_url: origin.thumbnail_url.clone(),
+            profile_url: origin.profile_url.clone(),
+            tags: origin.tags.clone(),
+            installed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            size_bytes: archive::folder_size(files),
+            plan: plan.summary(),
+            update_available: false,
+        };
+
+        let _files = lock(&self.files);
+        self.require_idle()?;
+        let place = self.mod_folder(&origin.key);
+        let old = self.data.join("mods").join(format!(".old-{}", origin.key));
+        let _ = fs::remove_dir_all(&old);
+        if place.exists() {
+            rename_patiently(&place, &old)?;
+        }
+        if let Err(error) = rename_patiently(staging, &place) {
+            let _ = fs::rename(&old, &place);
+            return Err(error);
+        }
+        let _ = fs::remove_dir_all(&old);
+        deploy::clear_stash(&self.settings().mods_path, &origin.key);
+        self.log(&format!(
+            "Installed {} as {:?}",
+            item.name, item.plan.strategy
+        ));
+        self.edit(|l| {
+            l.put_mod(item);
+            l.add_to_active(&origin.key);
+            Ok(())
+        })
+        .map(|_| ())
+    }
+
+    fn mod_folder(&self, key: &str) -> PathBuf {
+        self.data.join("mods").join(key)
+    }
+
+    pub fn install_modio(&self, id: i64) -> Result<AppState> {
+        self.game()?;
+        self.require_idle()?;
+        self.install_with_dependencies(id, &mut HashSet::new())?;
+        Ok(self.state())
+    }
+
+    fn install_with_dependencies(&self, id: i64, seen: &mut HashSet<i64>) -> Result<()> {
+        seen.insert(id);
+        let has_dependencies = self.install_one_modio(id)?;
+        let credentials = lock(&self.credentials).clone();
+        if !has_dependencies || !credentials.can_read() {
+            return Ok(());
+        }
+        // The mod itself is installed; a missing extra is reported but does not undo that.
+        let mut failed = Vec::new();
+        for dependency in modio::fetch_dependencies(id, &credentials).unwrap_or_default() {
+            if !seen.contains(&dependency.modio_id)
+                && self
+                    .install_with_dependencies(dependency.modio_id, seen)
+                    .is_err()
+            {
+                failed.push(dependency.name);
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Installed, but these required mods failed: {}.",
+                failed.join(", ")
+            ))
+        }
+    }
+
+    /// Returns whether mod.io lists other mods that this one needs.
+    fn install_one_modio(&self, id: i64) -> Result<bool> {
+        let key = modio_key(id);
+        let _busy = self.start(&key, "This mod is already being installed.")?;
+        let mut label = self.catalog.get(id).map_or(key.clone(), |m| m.name);
+        self.progress(&key, &label, TaskPhase::Downloading, 0, 0);
+        let result = self.download_and_install(id, &mut label);
+        self.finish(&key, &label, &result);
+        result
+    }
+
+    fn download_and_install(&self, id: i64, label: &mut String) -> Result<bool> {
+        let key = modio_key(id);
+        let credentials = lock(&self.credentials).clone();
+        let (entry, record) = if credentials.can_read() {
+            let record = modio::fetch_mod(id, &credentials)?;
+            let entry = modio::parse_mod(&record).ok_or("mod.io sent an incomplete record.")?;
+            self.catalog.save(std::slice::from_ref(&entry))?;
+            (entry, Some(record))
+        } else {
+            let entry = self
+                .catalog
+                .get(id)
+                .ok_or("This mod is not in the catalogue.")?;
+            (entry, None)
+        };
+        label.clone_from(&entry.name);
+        if !entry.installable {
+            return Err("The author has not published a PC file for this mod.".into());
+        }
+        let has_dependencies = record
+            .as_ref()
+            .is_some_and(|r| r["dependencies"] == json!(true));
+
+        // Another profile already has this exact version.
+        let (current, in_profile) = {
+            let library = lock(&self.library);
+            (
+                library
+                    .find(&key)
+                    .is_some_and(|m| m.file_id == entry.file_id),
+                library.active().mods.iter().any(|m| m.key == key),
+            )
+        };
+        if current && !in_profile {
+            self.edit(|l| {
+                l.add_to_active(&key);
+                Ok(())
+            })?;
+            return Ok(has_dependencies);
+        }
+
+        let url = entry.download_url.clone();
+        let mut origin = Origin::from(entry);
+        origin.record = record;
+        self.install(&origin, |staging, files| {
+            let download = staging.join("download");
+            let mut last = Instant::now();
+            modio::download(&url, &download, |received, total| {
+                if last.elapsed() > Duration::from_millis(150) || received == total {
+                    last = Instant::now();
+                    self.progress(&key, &origin.name, TaskPhase::Downloading, received, total);
+                }
+            })?;
+            self.progress(&key, &origin.name, TaskPhase::Extracting, 0, 0);
+            archive::unpack(&download, files)?;
+            fs::remove_file(&download).context(|| "Cannot remove the download")
+        })?;
+        Ok(has_dependencies)
+    }
+
+    pub fn update_all(&self) -> Result<ImportResult> {
+        self.require_idle()?;
+        let outdated: Vec<LibraryMod> = self
+            .state()
+            .library
+            .into_iter()
+            .filter(|m| m.update_available)
+            .collect();
+        let mut result = ImportResult::default();
+        for item in outdated {
+            match self.install_one_modio(item.modio_id) {
+                Ok(_) => result.installed.push(item.name),
+                Err(error) => result.failed.push(ImportFailure {
+                    name: item.name,
+                    error,
+                }),
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn import_local(&self, path: &str) -> Result<AppState> {
+        self.game()?;
+        let source = Path::new(path);
+        let name = if source.is_dir() {
+            source.file_name()
+        } else {
+            source.file_stem()
+        }
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or("Choose a mod archive or folder.")?;
+        let origin = Origin {
+            key: local_key(&name),
+            name,
+            summary: "Imported from this computer.".into(),
+            author: String::new(),
+            modio_id: 0,
+            file_id: 0,
+            version: String::new(),
+            thumbnail_url: String::new(),
+            profile_url: String::new(),
+            tags: Vec::new(),
+            record: None,
+        };
+        let _busy = self.start(&origin.key, "This mod is already being installed.")?;
+        self.progress(&origin.key, &origin.name, TaskPhase::Extracting, 0, 0);
+        let result = self.install(&origin, |_, files| archive::import(source, files));
+        self.finish(&origin.key, &origin.name, &result);
+        result?;
+        Ok(self.state())
+    }
+
+    /// Takes over the mods that were installed through the game's own mod browser.
+    pub fn import_game_mods(&self) -> Result<ImportResult> {
+        self.require_idle()?;
+        let (settings, _) = self.game()?;
+        let folder = deploy::modio_folder(&settings.mods_path)?;
+        let mut result = ImportResult::default();
+        for id in deploy::installed_ids(&folder) {
+            let source = folder.join(id.to_string());
+            let Some(record) = fs::read(source.join("modio.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            else {
+                continue;
+            };
+            let Some(entry) = modio::parse_mod(&record) else {
+                continue;
+            };
+            if lock(&self.library).find(&modio_key(id)).is_some() {
+                continue;
+            }
+            let mut origin = Origin::from(entry);
+            origin.record = Some(record);
+            let name = origin.name.clone();
+            let outcome = self
+                .start(&origin.key, "This mod is already being installed.")
+                .and_then(|_busy| {
+                    self.progress(&origin.key, &name, TaskPhase::Extracting, 0, 0);
+                    let outcome = self.install(&origin, |_, files| link_folder(&source, files));
+                    self.finish(&origin.key, &name, &outcome);
+                    outcome
+                });
+            match outcome {
+                Ok(()) => result.installed.push(name),
+                Err(error) => result.failed.push(ImportFailure { name, error }),
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn export_profile(&self, id: &str) -> Result<String> {
+        lock(&self.library).export_profile(id)
+    }
+
+    pub fn import_profile(&self, code: &str, name: &str) -> Result<ImportResult> {
+        self.game()?;
+        self.require_idle()?;
+        let shared = read_profile_code(code)?;
+        self.edit(|l| l.add_profile(name, Vec::new()))?;
+        let mut result = ImportResult::default();
+        for wanted in shared.mods {
+            let fail = |error: String| ImportFailure {
+                name: wanted.name.clone(),
+                error,
+            };
+            if wanted.id <= 0 {
+                result.failed.push(fail(
+                    "This mod is not from mod.io. Ask for the file and import it yourself.".into(),
+                ));
+                continue;
+            }
+            let key = modio_key(wanted.id);
+            let known = lock(&self.library).find(&key).is_some();
+            if !known {
+                if let Err(error) = self.install_with_dependencies(wanted.id, &mut HashSet::new()) {
+                    result.failed.push(fail(error));
+                }
+            }
+            if lock(&self.library).find(&key).is_none() {
+                continue;
+            }
+            self.edit(|l| {
+                l.add_to_active(&key);
+                l.set_selection(&key, wanted.selected.as_deref())?;
+                // Unsupported mods cannot be on; the shared order still counts.
+                let _ = l.set_enabled(&key, wanted.enabled);
+                l.move_mod(&key, usize::MAX)
+            })?;
+            result.installed.push(wanted.name);
+        }
+        Ok(result)
+    }
+
+    pub fn remove_mod(&self, key: &str) -> Result<AppState> {
+        let _files = lock(&self.files);
+        self.require_idle()?;
+        let _busy = self.start(key, "This mod is being installed.")?;
+        if lock(&self.library).find(key).is_none() {
+            return Err("That mod is no longer installed.".into());
+        }
+        let folder = self.mod_folder(key);
+        if folder.exists() {
+            // Moved first, so that a locked file cannot leave half a mod behind.
+            let old = self.data.join("mods").join(format!(".old-{key}"));
+            let _ = fs::remove_dir_all(&old);
+            rename_patiently(&folder, &old)?;
+            let _ = fs::remove_dir_all(&old);
+        }
+        deploy::clear_stash(&self.settings().mods_path, key);
+        self.edit(|l| {
+            l.remove_mod(key);
+            Ok(())
+        })
+    }
+
+    // ----- playing
+
+    /// Files can move when the game is updated, so plans are made again for every version of it.
+    fn renew_plans(&self, folders: &GameFolders) -> Result<()> {
+        let library = lock(&self.library).clone();
+        let version = game_version(folders)?;
+        for entry in library.active().mods.iter().filter(|m| m.enabled) {
+            let Some(item) = library.find(&entry.key) else {
+                continue;
+            };
+            let folder = self.mod_folder(&item.key);
+            if read_plan(&folder).is_some_and(|p| p.game == version) {
+                continue;
+            }
+            let plan = write_plan(&folder, &folder.join("files"), &item.name, folders)
+                .context(|| format!("{} is damaged. Reinstall it", item.name))?;
+            let mut item = item.clone();
+            item.plan = plan.summary();
+            self.edit(|l| {
+                l.put_mod(item);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The active profile's mods, with plans that match the installed version of the game.
+    fn deploy_mods(&self, folders: &GameFolders) -> Result<Vec<DeployMod>> {
+        self.renew_plans(folders)?;
+        let library = lock(&self.library).clone();
+        let mut mods = Vec::new();
+        for entry in library.active().mods.iter().filter(|m| m.enabled) {
+            let Some(item) = library.find(&entry.key) else {
+                continue;
+            };
+            let folder = self.mod_folder(&item.key);
+            let root = folder.join("files");
+            let plan = read_plan(&folder)
+                .ok_or_else(|| format!("{} is damaged. Reinstall it.", item.name))?
+                .plan;
+            if plan.strategy == Strategy::Unsupported {
+                continue;
+            }
+            let selected = entry.selected.as_deref();
+            let modio_id = if item.modio_id > 0 {
+                item.modio_id
+            } else {
+                LOCAL_ID_BASE + i64::from(crc32fast::hash(item.key.as_bytes()) % 99_999_999)
+            };
+            mods.push(DeployMod {
+                key: item.key.clone(),
+                name: item.name.clone(),
+                root,
+                files: plan
+                    .components
+                    .iter()
+                    .filter(|c| InstallPlan::is_on(c, selected))
+                    .flat_map(|c| c.files.clone())
+                    .collect(),
+                modio_id,
+                modio_json: fs::read(folder.join("modio.json"))
+                    .unwrap_or_else(|_| game_record(item, modio_id).to_string().into_bytes()),
+            });
+        }
+        Ok(mods)
+    }
+
+    pub fn preview_deploy(&self) -> Result<DeployPreview> {
+        // While a session is open the paks already contain the mods.
+        self.require_idle()?;
+        let (settings, folders) = self.game()?;
+        let mods = self.deploy_mods(&folders)?;
+        Ok(deploy::prepare(&mods, &folders.paks, settings.smart_merge)?.preview)
+    }
+
+    /// Puts the mods in place, ready for the game to start.
+    pub fn begin_session(&self, modded: bool) -> Result<()> {
+        let _files = lock(&self.files);
+        self.require_idle()?;
+        if game::is_running() {
+            return Err("SnowRunner is already running. Close it first.".into());
+        }
+        let (settings, folders) = self.game()?;
+        if !modded {
+            self.set_session(
+                SessionPhase::Starting,
+                false,
+                "Starting the game without mods",
+            );
+            return Ok(());
+        }
+        self.set_session(SessionPhase::Deploying, true, "Preparing the mods");
+        let result = (|| {
+            if settings.backup_saves {
+                self.back_up_saves(&settings)?;
+            }
+            let mods = self.deploy_mods(&folders)?;
+            let prepared = deploy::prepare(&mods, &folders.paks, settings.smart_merge)?;
+            self.log(&format!(
+                "Deploying {} mod(s), {} file(s)",
+                mods.len(),
+                prepared.preview.files
+            ));
+            deploy::apply(
+                prepared,
+                &Places {
+                    data: &self.data,
+                    game: &folders,
+                    mods_path: &settings.mods_path,
+                    profile_config_path: &settings.profile_config_path,
+                },
+            )
+        })();
+        if let Err(error) = &result {
+            self.log(error);
+            self.set_session(SessionPhase::Idle, false, "");
+        } else {
+            self.set_session(
+                SessionPhase::Starting,
+                true,
+                "The mods are in place. Starting the game",
+            );
+        }
+        result
+    }
+
+    /// Follows the game until it closes, then restores. Blocks for the whole session.
+    pub fn follow_game(&self, modded: bool, already_running: bool) {
+        const START_LIMIT: Duration = Duration::from_secs(300);
+        const POLL: Duration = Duration::from_secs(2);
+        let started = Instant::now();
+        let mut running = already_running;
+        while !running && started.elapsed() < START_LIMIT {
+            // "Restore now" was used.
+            if self.session().phase != SessionPhase::Starting {
+                return;
+            }
+            running = game::is_running();
+            if !running {
+                std::thread::sleep(POLL);
+            }
+        }
+        if running {
+            self.set_session(SessionPhase::Running, modded, "The game is running");
+            // Steam can start the game twice; only a lasting absence means it was closed.
+            let mut absent = 0;
+            while absent < 3 {
+                std::thread::sleep(POLL);
+                absent = if game::is_running() { 0 } else { absent + 1 };
+                if self.session().phase != SessionPhase::Running {
+                    return;
+                }
+            }
+        }
+        let message = if running {
+            "The game has closed. Its files are back to normal."
+        } else {
+            "The game did not start within five minutes. Its files are back to normal."
+        };
+        if modded {
+            self.restore_patiently(message);
+        } else {
+            self.set_session(SessionPhase::Idle, false, "");
+        }
+    }
+
+    /// The game can hold its files for a moment after it has closed.
+    fn restore_patiently(&self, message: &str) {
+        for attempt in 1.. {
+            match self.restore(message) {
+                Ok(_) => return,
+                Err(error) if attempt == 10 => {
+                    self.set_session(
+                        SessionPhase::Idle,
+                        false,
+                        &format!("The game files could not be restored: {error} Use Restore to try again."),
+                    );
+                    return;
+                }
+                Err(_) => std::thread::sleep(Duration::from_secs(1)),
+            }
+        }
+    }
+
+    pub fn restore(&self, message: &str) -> Result<AppState> {
+        let _files = lock(&self.files);
+        if game::is_running() {
+            return Err("SnowRunner is still running. Close it first.".into());
+        }
+        self.set_session(SessionPhase::Restoring, true, "Restoring the game files");
+        match deploy::restore(&self.data) {
+            Ok(notes) => {
+                let message = if notes.is_empty() {
+                    message.to_string()
+                } else {
+                    format!("{message} {}", notes.join(" "))
+                };
+                Ok(self.set_session(SessionPhase::Idle, false, &message))
+            }
+            Err(error) => {
+                self.set_session(SessionPhase::Idle, false, &error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Finishes a session that SnowMan did not see the end of. Returns true if the game still runs.
+    pub fn recover(&self) -> bool {
+        if !deploy::has_journal(&self.data) {
+            return false;
+        }
+        if game::is_running() {
+            self.set_session(SessionPhase::Running, true, "The game is running");
+            return true;
+        }
+        self.log("Restoring after an interrupted session");
+        self.restore_patiently(
+            "The last session was interrupted. The game files are back to normal.",
+        );
+        false
+    }
+
+    /// Zips the save folder, keeping the last few copies.
+    fn back_up_saves(&self, settings: &Settings) -> Result<()> {
+        let config = Path::new(&settings.profile_config_path);
+        let Some(saves) = config.parent().filter(|_| config.is_file()) else {
+            return Ok(());
+        };
+        let folder = self.data.join("backups").join("saves");
+        fs::create_dir_all(&folder).context(|| "Cannot create the backup folder")?;
+        let name = chrono::Local::now()
+            .format("saves-%Y%m%d-%H%M%S.zip")
+            .to_string();
+        let temp = folder.join("saves.tmp");
+        let file = fs::File::create(&temp).context(|| "Cannot back up your saves")?;
+        let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
+        for path in archive::walk(saves)? {
+            let relative = path
+                .strip_prefix(saves)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            zip.start_file(relative, zip::write::SimpleFileOptions::default())
+                .context(|| "Cannot back up your saves")?;
+            let bytes = fs::read(&path).context(|| "Cannot read your saves")?;
+            zip.write_all(&bytes)
+                .context(|| "Cannot back up your saves")?;
+        }
+        zip.finish()
+            .and_then(|mut f| f.flush().map_err(Into::into))
+            .context(|| "Cannot back up your saves")?;
+        fs::rename(&temp, folder.join(name)).context(|| "Cannot back up your saves")?;
+
+        let mut backups: Vec<PathBuf> = archive::walk(&folder)?
+            .into_iter()
+            .filter(|p| archive::has_extension(p, "zip"))
+            .collect();
+        backups.sort();
+        let surplus = backups.len().saturating_sub(SAVE_BACKUPS_KEPT);
+        for old in &backups[..surplus] {
+            let _ = fs::remove_file(old);
+        }
+        Ok(())
+    }
+
+    /// Where a folder button leads. Folders of SnowMan's own are created when missing.
+    pub fn folder(&self, which: &str, key: Option<&str>) -> Result<PathBuf> {
+        let settings = self.settings();
+        let path = match which {
+            "game" => PathBuf::from(settings.install_path),
+            "mods" => PathBuf::from(settings.mods_path),
+            "data" => self.data.clone(),
+            "saveBackups" => {
+                let path = self.data.join("backups").join("saves");
+                fs::create_dir_all(&path).context(|| "Cannot create the backup folder")?;
+                path
+            }
+            "mod" => {
+                let key = key.ok_or("No mod was given.")?;
+                let library = lock(&self.library);
+                let item = library
+                    .find(key)
+                    .ok_or("That mod is no longer installed.")?;
+                self.mod_folder(&item.key).join("files")
+            }
+            _ => return Err("Unknown folder.".into()),
+        };
+        if path.is_dir() {
+            Ok(path)
+        } else {
+            Err("That folder does not exist.".into())
+        }
+    }
+}
+
+fn local_key(name: &str) -> String {
+    let slug: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(40)
+        .collect();
+    // The checksum tells names apart that share a slug, such as two in Cyrillic.
+    format!(
+        "local-{}-{:08x}",
+        slug.trim_matches('-'),
+        crc32fast::hash(name.as_bytes())
+    )
+}
+
+fn game_version(folders: &GameFolders) -> Result<String> {
+    let meta =
+        fs::metadata(folders.paks.join("initial.pak")).context(|| "initial.pak is missing")?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis());
+    // A new version of SnowMan may know better, too.
+    Ok(format!(
+        "{}-{modified}-{}",
+        meta.len(),
+        env!("CARGO_PKG_VERSION")
+    ))
+}
+
+fn read_plan(folder: &Path) -> Option<SavedPlan> {
+    serde_json::from_slice(&fs::read(folder.join("plan.json")).ok()?).ok()
+}
+
+fn write_plan(folder: &Path, files: &Path, title: &str, game: &GameFolders) -> Result<InstallPlan> {
+    let index = GameIndex::cached(&game.paks)?;
+    let saved = SavedPlan {
+        game: game_version(game)?,
+        plan: archive::plan(files, title, &index)?,
+    };
+    let bytes = serde_json::to_vec(&saved).context(|| "Cannot save the mod's plan")?;
+    deploy::write_atomic(&folder.join("plan.json"), &bytes)?;
+    Ok(saved.plan)
+}
+
+/// Virus scanners briefly lock freshly written files.
+fn rename_patiently(from: &Path, to: &Path) -> Result<()> {
+    let mut result = fs::rename(from, to);
+    for _ in 0..20 {
+        if result.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        result = fs::rename(from, to);
+    }
+    result.context(|| format!("Cannot move {} (is a file in use?)", from.display()))
+}
+
+/// Links the game's copy of a mod when it is on the same drive, which needs no extra space.
+fn link_folder(source: &Path, dest: &Path) -> Result<()> {
+    for file in archive::walk(source)? {
+        let relative = file
+            .strip_prefix(source)
+            .context(|| "Cannot read the mod")?;
+        let to = dest.join(relative);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).context(|| "Cannot create the mod's folder")?;
+        }
+        if fs::hard_link(&file, &to).is_err() {
+            fs::copy(&file, &to).context(|| format!("Cannot copy {}", file.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The record the game expects beside a mod's paks, built from what is known.
+fn game_record(item: &LibraryMod, id: i64) -> Value {
+    let logo = json!({
+        "filename": "", "original": item.thumbnail_url, "thumb_320x180": item.thumbnail_url,
+        "thumb_640x360": item.thumbnail_url, "thumb_1280x720": item.thumbnail_url
+    });
+    let tags: Vec<Value> = item
+        .tags
+        .iter()
+        .map(|t| json!({ "name": t, "date_added": 0 }))
+        .collect();
+    json!({
+        "id": id, "game_id": modio::GAME_ID, "status": 1, "visible": 1,
+        "submitted_by": { "id": 0, "name_id": "", "username": item.author, "date_online": 0,
+            "avatar": {}, "timezone": "", "language": "", "profile_url": "" },
+        "date_added": 0, "date_updated": 0, "date_live": 0, "maturity_option": 0,
+        "logo": logo, "homepage_url": null, "name": item.name, "name_id": item.key,
+        "summary": item.summary, "description": "", "description_plaintext": "",
+        "metadata_blob": null, "profile_url": item.profile_url,
+        "media": { "youtube": [], "sketchfab": [], "images": [] },
+        "modfile": { "id": item.file_id, "mod_id": id, "date_added": 0,
+            "date_scanned": 0, "virus_status": 0, "virus_positive": 0, "virustotal_hash": null,
+            "filesize": item.size_bytes, "filehash": { "md5": "" }, "filename": "",
+            "version": item.version, "changelog": null, "metadata_blob": null,
+            "download": { "binary_url": "", "date_expires": 0 } },
+        "dependencies": false, "metadata_kvp": [], "tags": tags,
+        "stats": { "mod_id": id, "downloads_total": 0, "subscribers_total": 0 }
+    })
+}
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;
