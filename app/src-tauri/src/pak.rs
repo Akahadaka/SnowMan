@@ -200,7 +200,11 @@ fn apply_zip64_extra(entry: &mut PakEntry, mut extra: &[u8]) {
             return;
         }
         if id == 1 {
-            let mut fields = extra[4..4 + len].chunks_exact(8).map(|c| u64_at(c, 0));
+            let mut fields = extra[4..4 + len]
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| u64::from_le_bytes(*c));
             // Only the fields that overflowed are present, always in this order.
             for field in [
                 &mut entry.size,

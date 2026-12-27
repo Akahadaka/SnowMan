@@ -288,8 +288,10 @@ fn split_string(line: &str) -> Option<(&str, &str)> {
 fn decode_strings(bytes: &[u8]) -> (String, bool) {
     if let [0xff, 0xfe, rest @ ..] = bytes {
         let units: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         return (String::from_utf16_lossy(&units), true);
     }

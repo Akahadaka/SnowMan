@@ -344,8 +344,10 @@ fn unpack_patch_paks(folder: &Path, index: &GameIndex) -> Result<()> {
 fn decode_text(bytes: &[u8]) -> String {
     let wide = |chunk: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| chunk([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| chunk(*c))
             .collect();
         String::from_utf16_lossy(&units)
     };
