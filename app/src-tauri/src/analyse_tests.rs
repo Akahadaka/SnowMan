@@ -1,0 +1,395 @@
+use super::*;
+
+fn game() -> GameIndex {
+    let mut index = GameIndex::default();
+    let trucks: Vec<String> = (0..20)
+        .map(|i| format!("[media]\\classes\\trucks\\truck_{i}.xml"))
+        .collect();
+    let mut initial: Vec<(&str, u64)> = vec![
+        ("pak.load_list", 100),
+        ("initial.cache_block", 1_000_000),
+        ("[media]\\_templates\\trucks.xml", 10_000),
+        ("[media]\\classes\\engines\\e_us.xml", 100),
+        ("[media]\\classes\\winches\\w_us.xml", 100),
+        ("[media]\\classes\\wheels\\wheels_a.xml", 100),
+        ("[media]\\_dlc\\dlc_1\\classes\\trucks\\moved.xml", 100),
+        ("[media]\\_dlc\\dlc_1\\classes\\engines\\e_dlc.xml", 100),
+        ("[strings]\\strings_english.str", 100),
+    ];
+    initial.extend(trucks.iter().map(|t| (t.as_str(), 100)));
+    index.add_pak("initial.pak", initial.into_iter());
+    index.add_pak("shared.pak", [("[meshes]\\bush_01", 100)].into_iter());
+    index.add_pak(
+        "shared_textures.pak",
+        [("[textures]\\pct\\mud__d.pct", 100)].into_iter(),
+    );
+    index
+}
+
+fn analyse_files(files: &[SourceFile]) -> InstallPlan {
+    analyse(
+        &Archive {
+            title: "A mod",
+            files,
+            readme: "",
+            list_pak: &|_| None,
+        },
+        &game(),
+    )
+}
+
+fn plan(paths: &[&str]) -> InstallPlan {
+    let files: Vec<SourceFile> = paths
+        .iter()
+        .map(|p| SourceFile {
+            path: (*p).to_string(),
+            size: if p.ends_with("cache_block") {
+                1_000_000
+            } else {
+                8000
+            },
+        })
+        .collect();
+    analyse_files(&files)
+}
+
+fn entries(component: &Component) -> Vec<String> {
+    component
+        .files
+        .iter()
+        .map(|f| match &f.target {
+            Target::Pak { paks, entry } => format!("{}:{entry}", paks.join("+")),
+            Target::WholePak { pak } => format!("whole:{pak}"),
+            Target::Modio { file } => format!("modio:{file}"),
+            Target::Game { path } => format!("game:{path}"),
+        })
+        .collect()
+}
+
+#[test]
+fn installs_a_bracketed_folder_at_any_depth() {
+    let p = plan(&[
+        "My Mod v2/[Media]/classes/engines/E_US.xml",
+        "My Mod v2/readme.txt",
+    ]);
+    assert_eq!(p.strategy, Strategy::PakOverlay);
+    assert_eq!(
+        entries(&p.components[0]),
+        ["initial.pak:[media]/classes/engines/e_us.xml"]
+    );
+}
+
+#[test]
+fn adds_new_files_only_below_a_bracketed_folder() {
+    let p = plan(&[
+        "[media]/classes/engines/e_us.xml",
+        "[media]/classes/engines/e_new.xml",
+    ]);
+    assert_eq!(p.components[0].file_count, 2);
+}
+
+#[test]
+fn finds_the_place_of_a_partial_folder_and_corrects_its_name() {
+    for path in [
+        "classes/engines/e_us.xml",
+        "engine/e_us.xml",
+        "x/media/classes/engines/e_us.xml",
+    ] {
+        let p = plan(&[path]);
+        assert_eq!(p.strategy, Strategy::PakOverlay, "{path}");
+        assert_eq!(
+            entries(&p.components[0]),
+            ["initial.pak:[media]/classes/engines/e_us.xml"],
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn finds_a_bare_file_by_name() {
+    let p = plan(&["mud__d.pct"]);
+    assert_eq!(
+        entries(&p.components[0]),
+        ["shared_textures.pak:[textures]/pct/mud__d.pct"]
+    );
+}
+
+#[test]
+fn follows_files_the_game_moved_into_a_dlc_folder() {
+    let p = plan(&["[media]/classes/trucks/moved.xml"]);
+    assert_eq!(
+        entries(&p.components[0]),
+        ["initial.pak:[media]/_dlc/dlc_1/classes/trucks/moved.xml"]
+    );
+}
+
+#[test]
+fn treats_folders_with_the_same_files_as_alternatives() {
+    let p = plan(&[
+        "Mild/[media]/classes/engines/e_us.xml",
+        "Standard/[media]/classes/engines/e_us.xml",
+        "Wild/[media]/classes/engines/e_us.xml",
+    ]);
+    assert_eq!(p.components.len(), 3);
+    for c in &p.components {
+        assert_eq!(c.kind, ComponentKind::Variant);
+        assert_eq!(c.group, p.components[0].group);
+        assert_eq!(
+            c.default_on,
+            c.label == "Standard › media" || c.label == "Standard"
+        );
+    }
+}
+
+#[test]
+fn offers_small_extras_next_to_a_large_base() {
+    let trucks: Vec<String> = (0..20)
+        .map(|i| format!("[media]/classes/trucks/truck_{i}.xml"))
+        .collect();
+    let mut paths: Vec<&str> = trucks.iter().map(String::as_str).collect();
+    paths.push("Options/A - Hard mode/[media]/classes/trucks/truck_1.xml");
+    let p = plan(&paths);
+    assert_eq!(p.components.len(), 2);
+    assert_eq!(p.components[0].kind, ComponentKind::Base);
+    assert_eq!(p.components[1].kind, ComponentKind::Addon);
+    assert!(!p.components[1].default_on);
+}
+
+#[test]
+fn ignores_copies_of_the_original_files() {
+    let p = plan(&[
+        "mod/[media]/classes/engines/e_us.xml",
+        "Backup/[media]/classes/engines/e_us.xml",
+    ]);
+    assert_eq!(p.components.len(), 1);
+    assert!(p.components[0].files[0].source.starts_with("mod/"));
+}
+
+#[test]
+fn never_installs_generated_or_outdated_data() {
+    let file = |path: &str, size| SourceFile {
+        path: path.into(),
+        size,
+    };
+    let p = analyse_files(&[
+        file("[media]/classes/engines/e_us.xml", 100),
+        file("[media]/_templates/trucks.xml", 2000),
+        file("initial.cache_block", 300_000),
+        file("initial.link_block", 300),
+    ]);
+    let all: Vec<String> = p.components.iter().flat_map(entries).collect();
+    assert_eq!(all, ["initial.pak:[media]/classes/engines/e_us.xml"]);
+    assert!(p.warnings.iter().any(|w| w.contains("older game version")));
+}
+
+#[test]
+fn picks_the_pc_build_of_a_mod_pak() {
+    let p = plan(&["pc.pak", "xbox_one.pak", "ps5.pak", "modio.json"]);
+    assert_eq!(p.strategy, Strategy::ModioPak);
+    assert_eq!(entries(&p.components[0]), ["modio:pc.pak"]);
+}
+
+#[test]
+fn recognises_a_complete_game_pak() {
+    let p = plan(&["put in paks/initial.pak"]);
+    assert_eq!(p.strategy, Strategy::WholePak);
+    assert_eq!(entries(&p.components[0]), ["whole:initial.pak"]);
+    assert!(!p.warnings.is_empty());
+}
+
+#[test]
+fn puts_reshade_beside_the_game() {
+    let p = plan(&[
+        "SR/dxgi.dll",
+        "SR/ReShade.ini",
+        "SR/reshade-shaders/Shaders/a.fx",
+        "SR/readme.txt",
+    ]);
+    assert_eq!(p.strategy, Strategy::GameDir);
+    assert_eq!(
+        entries(&p.components[0]),
+        [
+            "game:dxgi.dll",
+            "game:ReShade.ini",
+            "game:reshade-shaders/Shaders/a.fx"
+        ]
+    );
+}
+
+#[test]
+fn explains_what_it_cannot_install() {
+    for (paths, expected) in [
+        (vec!["editor.exe", "data.dll"], "separate program"),
+        (vec!["CompleteSave.dat"], "saved game"),
+        (vec!["vehicles/x.jbeam"], "different game"),
+        (vec!["readme.txt"], "nothing to install"),
+        (
+            vec!["classes/trucks/my_truck.xml", "meshes/my_truck.fbx"],
+            "source files",
+        ),
+    ] {
+        let p = plan(&paths);
+        assert_eq!(p.strategy, Strategy::Unsupported, "{paths:?}");
+        assert!(
+            p.warnings[0].contains(expected),
+            "{paths:?}: {}",
+            p.warnings[0]
+        );
+    }
+}
+
+/// Measures the analyser against hand-labelled real mods. Needs the corpus and an installed game:
+/// `SNOWMAN_CORPUS=<folder> SNOWRUNNER_PAKS=<folder> cargo test corpus_score -- --ignored --nocapture`
+#[test]
+#[ignore = "needs the labelled corpus and the game"]
+fn corpus_score() {
+    use serde_json::Value;
+    let corpus = std::path::PathBuf::from(std::env::var("SNOWMAN_CORPUS").unwrap());
+    let paks = std::env::var("SNOWRUNNER_PAKS").unwrap();
+    let index = GameIndex::load(std::path::Path::new(&paks)).unwrap();
+    let json = |p: std::path::PathBuf| -> Value {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    };
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let mut confusion: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
+    let (mut exact, mut near, mut overlays) = (0, 0, 0);
+    let (mut options_equal, mut options_total) = (0, 0);
+
+    let labels = (0..8).flat_map(|n| {
+        let file = json(corpus.join(format!("digest/labels{n}.json")));
+        file.as_array().unwrap().clone()
+    });
+    for label in labels {
+        let id = label["id"].as_i64().unwrap();
+        let expected = match label["strategy"].as_str().unwrap() {
+            "unreadable" => continue,
+            "external-tool" | "save-game" => "unsupported",
+            other => other,
+        };
+        let doc = json(corpus.join(format!("corpus/{id}.json")));
+        let files: Vec<SourceFile> = doc["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| SourceFile {
+                path: text(&f[0]),
+                size: f[1].as_u64().unwrap(),
+            })
+            .filter(|f| !f.path.ends_with('/'))
+            .collect();
+        let texts: Vec<String> = doc["texts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(text)
+            .collect();
+        let title = text(&doc["name"]);
+        let p = analyse(
+            &Archive {
+                title: &title,
+                files: &files,
+                readme: &texts.join("\n"),
+                list_pak: &|_| None,
+            },
+            &index,
+        );
+        let got = match p.strategy {
+            Strategy::PakOverlay => "pak-overlay",
+            Strategy::ModioPak => "modio-pak",
+            Strategy::WholePak => "whole-pak",
+            Strategy::GameDir => "game-dir",
+            Strategy::Unsupported => "unsupported",
+        };
+        confusion
+            .entry((expected.into(), got.into()))
+            .or_default()
+            .push(id);
+        if expected != "pak-overlay" || got != "pak-overlay" {
+            continue;
+        }
+
+        overlays += 1;
+        let defaults: Vec<String> = label["default"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(text)
+            .collect();
+        let mut want = BTreeSet::new();
+        for map in label["maps"].as_array().unwrap() {
+            let (from, to) = (text(&map["from"]), text(&map["to"]));
+            // Labels without options list no defaults: everything is installed.
+            let on = defaults.is_empty()
+                || defaults.iter().any(|d| {
+                    from == *d
+                        || from.starts_with(&format!("{d}/"))
+                        || d.starts_with(&format!("{from}/"))
+                });
+            if !on {
+                continue;
+            }
+            for f in files.iter().filter(|f| is_game_data(&extension(&f.path))) {
+                let rest = if from == "." || from.is_empty() {
+                    Some(format!("/{}", f.path))
+                } else {
+                    f.path
+                        .strip_prefix(&from)
+                        .filter(|r| r.is_empty() || r.starts_with('/'))
+                        .map(str::to_string)
+                };
+                if let Some(rest) = rest {
+                    want.insert(format!("{to}{rest}").trim_matches('/').to_lowercase());
+                }
+            }
+        }
+        let have: BTreeSet<String> = p
+            .components
+            .iter()
+            .filter(|c| c.default_on)
+            .flat_map(|c| &c.files)
+            .filter_map(|f| match &f.target {
+                Target::Pak { entry, .. } => Some(entry.to_lowercase()),
+                _ => None,
+            })
+            .collect();
+        let score =
+            want.intersection(&have).count() as f32 / want.union(&have).count().max(1) as f32;
+        if score > 0.999 {
+            exact += 1;
+        } else if score >= 0.9 {
+            near += 1;
+        } else {
+            let parts: Vec<_> = p
+                .components
+                .iter()
+                .take(6)
+                .map(|c| (c.label.as_str(), c.kind, c.default_on, c.file_count))
+                .collect();
+            println!(
+                "FILES {id} {title:?} {score:.2} want {} have {}\n   missing {:?}\n   extra {:?}\n   default {defaults:?}\n   got {parts:?}",
+                want.len(),
+                have.len(),
+                want.difference(&have).take(2).collect::<Vec<_>>(),
+                have.difference(&want).take(2).collect::<Vec<_>>(),
+            );
+        }
+        let count = label["options"].as_array().unwrap().len();
+        if count > 1 {
+            options_total += 1;
+            if count == p.components.len() {
+                options_equal += 1;
+            } else {
+                println!("OPTIONS {id} want {count} have {}", p.components.len());
+            }
+        }
+    }
+    println!("overlays {overlays}: exact {exact}, near {near}; option counts equal {options_equal}/{options_total}");
+    for ((want, got), ids) in confusion {
+        let wrong = if want == got {
+            String::new()
+        } else {
+            format!("{ids:?}")
+        };
+        println!("{want:12} -> {got:12} {:4} {wrong}", ids.len());
+    }
+}
