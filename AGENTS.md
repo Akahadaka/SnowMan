@@ -22,6 +22,9 @@ Do not duplicate full project knowledge here.
 - docs/README.md
   - Use for: documentation structure and update obligations each iteration
 
+- docs/internal/architecture.md
+  - Use for: which Rust module does what, how sessions stay reversible, how to test safely
+
 ## Routing Rules
 - If asked What should we build next:
   - Start with plan/overview.md and the highest numbered spec file.

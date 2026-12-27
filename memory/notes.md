@@ -17,6 +17,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 10 branch: feature/10-guided-onboarding-flow
 - Iteration 11 branch: feature/11-modio-catalog-browse-search
 - Iteration 12 branch: feature/12-modio-auth-install
+- Iteration 13 branch: feature/13-snowrunner-mod-manager
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -30,11 +31,15 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Controlled deploy/launch/restore should compose dry-run results and remain pure until file I/O lands.
 - Local mod import keeps file-system walking injectable (pure unit tests) — existsChecker and file list are injected, not real I/O.
 - Iteration 10 (guided onboarding): store/game selection done via wizard (game-select → store-select → discovery-loading → profiles). `onboardingComplete` flag in AppSettings gates startup routing. Settings page simplified to show read-only game/store context + "Change game / store" link. Mods page redesigned with Installed/Online tabs + Update-all. Do NOT add FormsModule to standalone component @Component({ imports }) unless the template actually uses ngModel — importing it triggers Angular JIT PlatformLocation error in Vitest.
+- Iteration 13: all state and file work moved to Rust; the Angular side only shows snapshots. Reason: crash recovery has to work without the UI.
+- Iteration 13: paks are patched by appending, never rewritten. Reason: they are up to 25 GB, and restoring is then a truncate.
+- Iteration 13: the analyser decides from files, not from readmes. Reason: of about 440 labelled mods, the file paths decide nearly all of them and the readmes disagree with their own archives.
+- Iteration 13: new pak entries carry a current date (the game's own say 1980), so that the game can tell its cached copy is stale.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.
 
 ## Risks / Follow-ups
 - Environment: some terminals may not have Node/NPM on PATH even when repository scripts assume it.
-- Iteration 09: add mod metadata/import so deploy candidates can come from real selected mods.
-- Iteration 12 (mod.io auth): the email OAuth endpoints (`/oauth/emailrequest`, `/oauth/emailexchange`) require the game `api_key` (401 error_ref 11000 without it). The key comes from the gitignored `app/src/modio-config.local.js`. Catalog calls use `Authorization: Bearer <token>`. CI release builds don't inject the key yet, so released builds can't sign in until that is wired up.
+- The real game has not been started with a SnowMan session yet; see "Not verified yet" in spec 13.
+- mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.

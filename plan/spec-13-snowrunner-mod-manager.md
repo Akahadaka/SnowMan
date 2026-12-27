@@ -35,6 +35,9 @@ game's own pak index is the reference for where a loose file belongs.
 Archives with several install roots become options: a base, optional extras (off by default) and
 mutually exclusive variants (one chosen by default).
 
+Mods with program code (`.dll`, `.asi`) start switched off, as do complete replacement paks. During
+testing Windows Defender reported malware in one published mod's `.asi` file.
+
 ## Acceptance criteria
 
 - **AC-01 Discovery** finds Steam (all library folders) and Epic installs, and validates on disk.
@@ -57,3 +60,18 @@ mutually exclusive variants (one chosen by default).
 
 - Linux and macOS, other games, mod authoring.
 - Installing saves or third-party executables automatically.
+
+## Measured result
+
+- **Analyser:** scored against 439 hand-labelled manual mods, 403 of them readable. The strategy
+  matches for all but 24, and most of those are correct refusals. Of 226 overlay mods, 194 resolve to
+  exactly the labelled files and 23 nearly.
+- **End to end:** 15 real mods of every strategy were installed, deployed and restored by the release
+  build, on a sandbox copy of the game with a stand-in `SnowRunner.exe`. Every game file was
+  byte-identical afterwards, also when the app was killed in mid-session.
+
+## Not verified yet
+
+- A session with the real game: that it accepts patched paks, and that it loads and keeps mod.io paks
+  that the account is not subscribed to.
+- Catalogue download and email sign-in against the live mod.io API (both need an API key).
