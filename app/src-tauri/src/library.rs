@@ -7,8 +7,9 @@ use base64::Engine;
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
 const FILE: &str = "state.json";
 const CODE_PREFIX: &str = "SNOWMAN1:";
@@ -46,16 +47,32 @@ fn clean_name(name: &str) -> Result<String> {
     Ok(name)
 }
 
+fn read_patiently(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut result = fs::read(path);
+    for _ in 0..20 {
+        match &result {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                std::thread::sleep(Duration::from_millis(250));
+                result = fs::read(path);
+            }
+            _ => break,
+        }
+    }
+    result
+}
+
 impl Library {
-    /// Loads the saved state. A damaged file is set aside rather than overwritten.
-    pub fn load(data: &Path) -> Self {
+    /// Loads the saved state. A damaged file is set aside rather than overwritten, and one that cannot
+    /// be read (a virus scanner may hold it) is an error: starting afresh would replace it.
+    pub fn load(data: &Path) -> Result<Self> {
         let path = data.join(FILE);
-        let mut library = match fs::read(&path) {
+        let mut library = match read_patiently(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
                 let _ = fs::rename(&path, data.join("state.damaged.json"));
                 Self::default()
             }),
-            Err(_) => Self::default(),
+            Err(e) if e.kind() == ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
         };
         if library.profiles.is_empty() {
             library.profiles.push(Profile {
@@ -68,7 +85,7 @@ impl Library {
         if library.profile(&library.active_profile_id).is_none() {
             library.active_profile_id = library.profiles[0].id.clone();
         }
-        library
+        Ok(library)
     }
 
     pub fn save(&self, data: &Path) -> Result<()> {
@@ -82,6 +99,11 @@ impl Library {
 
     fn profile(&self, id: &str) -> Option<&Profile> {
         self.profiles.iter().find(|p| p.id == id)
+    }
+
+    pub fn is_in_profile(&self, id: &str, key: &str) -> bool {
+        self.profile(id)
+            .is_some_and(|p| p.mods.iter().any(|m| m.key == key))
     }
 
     fn profile_mut(&mut self, id: &str) -> Result<&mut Profile> {
@@ -105,7 +127,8 @@ impl Library {
         &mut self.profiles[at]
     }
 
-    pub fn add_profile(&mut self, name: &str, mods: Vec<ProfileMod>) -> Result<()> {
+    /// Adds a profile and makes it the active one. Returns its id.
+    pub fn add_profile(&mut self, name: &str, mods: Vec<ProfileMod>) -> Result<String> {
         let profile = Profile {
             id: new_id(),
             name: clean_name(name)?,
@@ -114,12 +137,12 @@ impl Library {
         };
         self.active_profile_id.clone_from(&profile.id);
         self.profiles.push(profile);
-        Ok(())
+        Ok(self.active_profile_id.clone())
     }
 
     pub fn duplicate_profile(&mut self, id: &str, name: &str) -> Result<()> {
         let mods = self.profile_mut(id)?.mods.clone();
-        self.add_profile(name, mods)
+        self.add_profile(name, mods).map(|_| ())
     }
 
     pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<()> {
@@ -149,11 +172,11 @@ impl Library {
         plan.strategy != Strategy::Unsupported && !plan.opt_in
     }
 
-    /// Adds a library mod to the active profile, at the end of the load order.
-    pub fn add_to_active(&mut self, key: &str) {
-        let Some(item) = self.find(key) else { return };
+    /// Adds a library mod to a profile, at the end of the load order.
+    pub fn add_to_profile(&mut self, id: &str, key: &str) -> Result<()> {
+        let item = self.find(key).ok_or("That mod is no longer installed.")?;
         let enabled = Self::starts_enabled(&item.plan);
-        let profile = self.active_mut();
+        let profile = self.profile_mut(id)?;
         if profile.mods.iter().all(|m| m.key != key) {
             profile.mods.push(ProfileMod {
                 key: key.into(),
@@ -161,17 +184,40 @@ impl Library {
                 selected: None,
             });
         }
+        Ok(())
+    }
+
+    /// Puts a mod from a shared profile at the end of a profile, with the other player's choices.
+    /// Returns whether a mod that can do harm was left off: only the user may turn it on.
+    pub fn add_shared(&mut self, id: &str, key: &str, shared: &SharedMod) -> Result<bool> {
+        self.add_to_profile(id, key)?;
+        let item = self.find(key).ok_or("That mod is no longer installed.")?;
+        let enabled = shared.enabled && Self::starts_enabled(&item.plan);
+        let left_off = shared.enabled && item.plan.opt_in;
+        let selected = shared
+            .selected
+            .as_ref()
+            .and_then(|ids| valid_selection(&item.plan, ids));
+        let mods = &mut self.profile_mut(id)?.mods;
+        mods.retain(|m| m.key != key);
+        mods.push(ProfileMod {
+            key: key.into(),
+            enabled,
+            selected,
+        });
+        Ok(left_off)
     }
 
     /// Adds or replaces a mod. Choices made for the old version are kept where they still exist.
     pub fn put_mod(&mut self, item: LibraryMod) {
-        let was_opt_in = self.find(&item.key).is_some_and(|old| old.plan.opt_in);
+        let old_plan = self.find(&item.key).map(|old| old.plan.clone());
+        let was_opt_in = old_plan.as_ref().is_some_and(|old| old.opt_in);
         for profile in &mut self.profiles {
             for entry in profile.mods.iter_mut().filter(|m| m.key == item.key) {
                 entry.selected = entry
                     .selected
                     .take()
-                    .and_then(|ids| valid_selection(&item.plan, &ids));
+                    .and_then(|ids| renew_selection(old_plan.as_ref(), &item.plan, &ids));
                 let newly_risky = item.plan.opt_in && !was_opt_in;
                 if item.plan.strategy == Strategy::Unsupported || newly_risky {
                     entry.enabled = false;
@@ -196,22 +242,24 @@ impl Library {
         if enabled && item.plan.strategy == Strategy::Unsupported {
             return Err(format!("{} cannot be installed automatically.", item.name));
         }
-        self.add_to_active(key);
+        let active = self.active().id.clone();
+        self.add_to_profile(&active, key)?;
         for entry in self.active_mut().mods.iter_mut().filter(|m| m.key == key) {
             entry.enabled = enabled;
         }
         Ok(())
     }
 
+    /// Mods that can do harm are only ever turned on one by one.
     pub fn set_all_enabled(&mut self, enabled: bool) {
-        let usable: Vec<String> = self
+        let safe: Vec<String> = self
             .mods
             .iter()
-            .filter(|m| m.plan.strategy != Strategy::Unsupported)
+            .filter(|m| Self::starts_enabled(&m.plan))
             .map(|m| m.key.clone())
             .collect();
         for entry in &mut self.active_mut().mods {
-            entry.enabled = enabled && usable.contains(&entry.key);
+            entry.enabled = enabled && (entry.enabled || safe.contains(&entry.key));
         }
     }
 
@@ -280,6 +328,48 @@ fn valid_selection(plan: &InstallPlan, ids: &[String]) -> Option<Vec<String>> {
         valid.push(component.id.clone());
     }
     (ids.is_empty() || !valid.is_empty()).then_some(valid)
+}
+
+/// Carries a selection over to a new version of a mod: what is new or renamed gets its default.
+fn renew_selection(
+    old: Option<&InstallPlan>,
+    new: &InstallPlan,
+    ids: &[String],
+) -> Option<Vec<String>> {
+    let Some(old) = old else {
+        return valid_selection(new, ids);
+    };
+    let exists = |plan: &InstallPlan, id: &String| plan.components.iter().any(|c| c.id == *id);
+    if !ids.is_empty() && !ids.iter().any(|id| exists(new, id)) {
+        return None;
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for part in &new.components {
+        let is_on = match part.kind {
+            ComponentKind::Base => continue,
+            ComponentKind::Addon if exists(old, &part.id) => ids.contains(&part.id),
+            ComponentKind::Addon => part.default_on,
+            ComponentKind::Variant => {
+                let group = || new.components.iter().filter(|c| c.group == part.group);
+                if group().any(|c| ids.contains(&c.id)) {
+                    ids.contains(&part.id)
+                } else {
+                    // Nothing chosen on purpose, or the choice was renamed?
+                    let unchanged = group().all(|c| exists(old, &c.id));
+                    let lost = old.components.iter().any(|c| {
+                        c.kind == ComponentKind::Variant
+                            && ids.contains(&c.id)
+                            && !exists(new, &c.id)
+                    });
+                    part.default_on && (!unchanged || lost)
+                }
+            }
+        };
+        if is_on {
+            kept.push(part.id.clone());
+        }
+    }
+    valid_selection(new, &kept)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -362,7 +452,8 @@ mod tests {
 
     fn library() -> Library {
         let dir = tempfile::tempdir().unwrap();
-        let mut l = Library::load(dir.path());
+        let mut l = Library::load(dir.path()).unwrap();
+        let profile = l.active_profile_id.clone();
         for (key, id, strategy) in [
             ("a", 1, Strategy::PakOverlay),
             ("b", 2, Strategy::WholePak),
@@ -374,7 +465,7 @@ mod tests {
                 strategy,
                 &[("x", "g"), ("y", "g"), ("z", "")],
             ));
-            l.add_to_active(key);
+            l.add_to_profile(&profile, key).unwrap();
         }
         l
     }
@@ -388,10 +479,71 @@ mod tests {
         let mut l = library();
         let on: Vec<bool> = l.active().mods.iter().map(|m| m.enabled).collect();
         assert_eq!(on, [true, false, false]);
+        l.set_all_enabled(true);
+        assert!(!l.active().mods[1].enabled, "only on purpose");
         assert!(l.set_enabled("b", true).is_ok());
         assert!(l.set_enabled("c", true).is_err());
         l.set_all_enabled(true);
-        assert!(!l.active().mods[2].enabled);
+        let on: Vec<bool> = l.active().mods.iter().map(|m| m.enabled).collect();
+        assert_eq!(on, [true, true, false]);
+    }
+
+    #[test]
+    fn a_shared_profile_cannot_turn_on_risky_mods() {
+        let mut l = library();
+        let old = l.active_profile_id.clone();
+        let new = l.add_profile("Shared", Vec::new()).unwrap();
+        // The user looks at another profile while the import goes on.
+        l.select_profile(&old).unwrap();
+        let shared = SharedMod {
+            id: 1,
+            name: String::new(),
+            enabled: true,
+            selected: Some(vec!["y".into()]),
+        };
+        assert!(!l.add_shared(&new, "a", &shared).unwrap());
+        assert!(l.add_shared(&new, "b", &shared).unwrap());
+        assert_eq!(l.active().mods[0].selected, None, "not the active profile");
+        let mods = &l.profile(&new).unwrap().mods;
+        assert!(mods[0].enabled && !mods[1].enabled);
+        assert_eq!(mods[0].selected, Some(vec!["y".to_string()]));
+        l.delete_profile(&new).unwrap();
+        assert!(l.add_shared(&new, "a", &shared).is_err());
+    }
+
+    #[test]
+    fn an_update_keeps_choices_and_fills_in_what_is_new() {
+        let ids = |v: &[&str]| -> Vec<String> { v.iter().map(|s| (*s).to_string()).collect() };
+        let with_defaults = |options: &[(&str, &str)], on: &[&str]| {
+            let mut item = item("a", 1, Strategy::PakOverlay, options);
+            for c in &mut item.plan.components {
+                c.default_on = on.contains(&c.id.as_str());
+            }
+            item
+        };
+        let mut l = library();
+        // The chosen variant was renamed, the extra was kept, and there is a new part.
+        l.set_selection("a", Some(&ids(&["y", "z"]))).unwrap();
+        l.put_mod(with_defaults(
+            &[("x2", "g"), ("y2", "g"), ("z", ""), ("new", "")],
+            &["x2", "new"],
+        ));
+        assert_eq!(l.active().mods[0].selected, Some(ids(&["x2", "z", "new"])));
+        // Nothing renamed: what was off stays off.
+        l.set_selection("a", Some(&[])).unwrap();
+        l.put_mod(with_defaults(
+            &[("x2", "g"), ("y2", "g"), ("z", ""), ("new", "")],
+            &["x2", "new"],
+        ));
+        assert_eq!(l.active().mods[0].selected, Some(vec![]));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_a_first_start() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder of that name: readable by nobody, but not missing.
+        fs::create_dir(dir.path().join(FILE)).unwrap();
+        assert!(Library::load(dir.path()).is_err());
     }
 
     #[test]
@@ -455,12 +607,12 @@ mod tests {
     fn a_damaged_file_is_kept_aside() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(FILE), "{broken").unwrap();
-        let l = Library::load(dir.path());
+        let l = Library::load(dir.path()).unwrap();
         assert_eq!(l.profiles.len(), 1);
         assert!(dir.path().join("state.damaged.json").exists());
         l.save(dir.path()).unwrap();
         assert_eq!(
-            Library::load(dir.path()).active_profile_id,
+            Library::load(dir.path()).unwrap().active_profile_id,
             l.active_profile_id
         );
     }

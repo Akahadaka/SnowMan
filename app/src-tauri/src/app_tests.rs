@@ -43,7 +43,7 @@ fn world() -> World {
     };
     Library {
         settings,
-        ..Library::load(&at("data"))
+        ..Library::load(&at("data")).unwrap()
     }
     .save(&at("data"))
     .unwrap();
@@ -87,7 +87,7 @@ fn imports_deploys_and_restores() {
             ("Wild/[media]/classes/trucks/a.xml", "<Truck wild=\"1\"/>"),
         ],
     );
-    let state = w.app.import_local(&zip).unwrap();
+    let state = w.app.import_local(&zip, true).unwrap();
     assert!(state.game_ready);
     let item = &state.library[0];
     assert_eq!(item.name, "Better Truck");
@@ -116,7 +116,7 @@ fn imports_deploys_and_restores() {
 
     // Nothing may change underneath a running game.
     assert!(w.app.remove_mod(&key).is_err());
-    assert!(w.app.import_local(&zip).is_err());
+    assert!(w.app.import_local(&zip, true).is_err());
     assert!(w.app.begin_session(true).is_err());
     assert!(w.app.preview_deploy().is_err());
 
@@ -141,7 +141,7 @@ fn a_restart_after_a_crash_restores_the_game() {
         "T.zip",
         &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
     );
-    w.app.import_local(&zip).unwrap();
+    w.app.import_local(&zip, true).unwrap();
     w.app.begin_session(true).unwrap();
 
     let again = App::new(
@@ -162,7 +162,7 @@ fn a_restart_after_a_crash_restores_the_game() {
 fn plans_are_renewed_when_the_game_is_updated() {
     let w = world();
     let zip = w.archive("T.zip", &[("b.xml", "<Truck x=\"1\"/>")]);
-    w.app.import_local(&zip).unwrap();
+    w.app.import_local(&zip, true).unwrap();
     write_pak(
         &w.dir.path().join("game/preload/paks/client/initial.pak"),
         &[
@@ -185,9 +185,9 @@ fn a_failed_import_leaves_the_old_version() {
         "T.zip",
         &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
     );
-    let state = w.app.import_local(&zip).unwrap();
+    let state = w.app.import_local(&zip, true).unwrap();
     fs::write(&zip, "damaged").unwrap();
-    assert!(w.app.import_local(&zip).is_err());
+    assert!(w.app.import_local(&zip, true).is_err());
     assert!(w
         .app
         .mod_folder(&state.library[0].key)
@@ -227,7 +227,7 @@ fn local_mod_paks_get_a_number_and_a_record() {
     let w = world();
     let pak = w.dir.path().join("My truck.pak");
     write_pak(&pak, &[("classes\\trucks\\mine.xml", b"<Truck/>")]);
-    w.app.import_local(&pak.to_string_lossy()).unwrap();
+    w.app.import_local(&pak.to_string_lossy(), true).unwrap();
     w.app.begin_session(true).unwrap();
     let mods = w.dir.path().join("docs/Mods/.modio/mods");
     let id = *deploy::installed_ids(&mods).last().unwrap();
@@ -247,7 +247,7 @@ fn a_shared_profile_reports_what_it_cannot_fetch() {
         "T.zip",
         &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
     );
-    w.app.import_local(&zip).unwrap();
+    w.app.import_local(&zip, true).unwrap();
     w.app.import_game_mods().unwrap();
     let id = w.app.state().active_profile_id;
     let code = w.app.export_profile(&id).unwrap();
@@ -274,4 +274,82 @@ fn names_in_any_script_get_their_own_key() {
     assert!(local_key("../..\\x")
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-'));
+}
+
+#[test]
+fn a_second_file_of_the_same_name_does_not_replace_the_first() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    assert_eq!(w.app.find_local_mod(&zip), None);
+    w.app.import_local(&zip, false).unwrap();
+    assert_eq!(w.app.find_local_mod(&zip).as_deref(), Some("T"));
+    w.app.import_local(&zip, false).unwrap();
+    let state = w.app.import_local(&zip, true).unwrap();
+    let names: Vec<&str> = state.library.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["T", "T (2)"]);
+
+    // Many mods are called pc.pak; the folder says more.
+    assert_eq!(
+        local_name(Path::new("C:\\Truck A\\pc.pak")).unwrap(),
+        "Truck A - pc"
+    );
+}
+
+#[test]
+fn an_update_does_not_change_which_profiles_have_the_mod() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    let state = w.app.import_local(&zip, true).unwrap();
+    let key = state.library[0].key.clone();
+    let first = state.active_profile_id;
+    w.app
+        .edit(|l| l.add_profile("Other", Vec::new()).map(|_| ()))
+        .unwrap();
+    let origin = Origin {
+        key,
+        name: "T".into(),
+        summary: String::new(),
+        author: String::new(),
+        modio_id: 0,
+        file_id: 2,
+        version: String::new(),
+        thumbnail_url: String::new(),
+        profile_url: String::new(),
+        tags: Vec::new(),
+        record: None,
+    };
+    let fill = |_: &Path, files: &Path| archive::import(Path::new(&zip), files);
+    w.app.install(&origin, None, fill).unwrap();
+    let mods_of = |id: &str| {
+        let state = w.app.state();
+        let profile = state.profiles.iter().find(|p| p.id == id).cloned();
+        profile.unwrap().mods.len()
+    };
+    let other = w.app.state().active_profile_id;
+    assert_eq!((mods_of(&first), mods_of(&other)), (1, 0));
+    // An installation goes to the profile it was started for, not the one that is active now.
+    w.app.edit(|l| l.select_profile(&first)).unwrap();
+    w.app.install(&origin, Some(&other), fill).unwrap();
+    assert_eq!((mods_of(&first), mods_of(&other)), (1, 1));
+    // That profile may be gone by then.
+    w.app.install(&origin, Some("gone"), fill).unwrap();
+}
+
+#[test]
+fn says_when_a_game_update_makes_a_mod_unusable_and_tries_again_later() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("b.xml", "<Truck x=\"1\"/>")]);
+    let state = w.app.import_local(&zip, true).unwrap();
+    let key = state.library[0].key.clone();
+    let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
+    let vanilla = fs::read(&pak).unwrap();
+    write_pak(&pak, &[("[media]\\classes\\trucks\\a.xml", b"<Truck/>")]);
+    let error = w.app.begin_session(true).unwrap_err();
+    assert!(error.contains("Switched off") && error.contains('T'));
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert!(w.app.set_enabled(&key, true).is_err());
+
+    fs::write(&pak, vanilla).unwrap();
+    let state = w.app.set_enabled(&key, true).unwrap();
+    assert!(state.profiles[0].mods[0].enabled);
 }

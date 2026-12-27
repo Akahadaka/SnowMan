@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { ModalDialogComponent } from './modal-dialog.component';
-import { PromptDialogService, type PromptRequest } from './prompt-dialog.service';
+import { ALTERNATIVE, PromptDialogService, type PromptRequest } from './prompt-dialog.service';
 
 const INPUT_NAME = 'answer';
 
@@ -33,6 +33,11 @@ const INPUT_NAME = 'answer';
           <button type="button" class="btn btn-ghost btn-sm" (click)="request.answer(null)">
             Cancel
           </button>
+          @if (request.alternativeLabel; as label) {
+            <button type="button" class="btn btn-sm" (click)="request.answer(alternative)">
+              {{ label }}
+            </button>
+          }
           <button
             type="submit"
             form="prompt-form"
@@ -51,6 +56,7 @@ const INPUT_NAME = 'answer';
 export class PromptDialogComponent {
   protected readonly prompts = inject(PromptDialogService);
   protected readonly inputName = INPUT_NAME;
+  protected readonly alternative = ALTERNATIVE;
 
   protected submit(event: Event, request: PromptRequest): void {
     event.preventDefault();

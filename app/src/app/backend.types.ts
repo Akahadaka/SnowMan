@@ -197,6 +197,8 @@ export interface TaskProgress {
 
 export interface ImportResult {
   installed: string[];
+  /** Installed, but switched off because they can do harm. */
+  leftOff: string[];
   failed: { name: string; error: string }[];
 }
 
@@ -219,7 +221,10 @@ export interface Commands {
   remove_mod: [{ key: string }, AppState];
   install_modio: [{ modioId: number }, AppState];
   update_all: [void, ImportResult];
-  import_local: [{ path: string }, AppState];
+  /** Without `replace`, a mod of the same name is kept beside the new one. */
+  import_local: [{ path: string; replace: boolean }, AppState];
+  /** The name of the installed mod that importing this file would replace. */
+  find_local_mod: [{ path: string }, string | null];
   import_game_mods: [void, ImportResult];
   search_catalog: [{ query: CatalogQuery }, CatalogPage];
   catalog_status: [void, CatalogStatus];

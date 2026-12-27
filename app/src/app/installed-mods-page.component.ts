@@ -4,18 +4,17 @@ import { CdkScrollable } from '@angular/cdk/scrolling';
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { AppStateStore } from './app-state.store';
-import type { ImportResult } from './backend.types';
 import { DecodeEntitiesPipe } from './decode-entities.pipe';
 import { DeployPreviewDialogComponent } from './deploy-preview-dialog.component';
 import { DIALOGS } from './dialog.bridge';
 import { pluralise } from './display-format';
 import { decodeHtmlEntities } from './html-entities';
 import { IconComponent } from './icon.component';
-import { ImportResultDialogComponent } from './import-result-dialog.component';
 import { InstalledModRowComponent } from './installed-mod-row.component';
 import { filterInstalledMods, type InstalledFilter } from './installed-mods';
 import { resolveLoadOrderIndex } from './load-order';
 import { NotificationStore } from './notification.store';
+import { PromptDialogService } from './prompt-dialog.service';
 
 @Component({
   selector: 'app-installed-mods-page',
@@ -29,7 +28,6 @@ import { NotificationStore } from './notification.store';
     CdkScrollable,
     DeployPreviewDialogComponent,
     IconComponent,
-    ImportResultDialogComponent,
     InstalledModRowComponent,
     RouterLink,
   ],
@@ -41,11 +39,11 @@ export class InstalledModsPageComponent {
   protected readonly store = inject(AppStateStore);
   private readonly dialogs = inject(DIALOGS);
   private readonly notifications = inject(NotificationStore);
+  private readonly prompts = inject(PromptDialogService);
 
   protected readonly filterText = signal('');
   protected readonly filterStatus = signal<InstalledFilter>('all');
   protected readonly isPreviewOpen = signal(false);
-  protected readonly report = signal<{ title: string; result: ImportResult } | null>(null);
   protected readonly announcement = signal('');
 
   protected readonly visibleMods = computed(() =>
@@ -104,23 +102,31 @@ export class InstalledModsPageComponent {
     await this.importFrom(await this.dialogs.pickFolder('Choose a folder that holds a mod'));
   }
 
-  protected async importFromGame(): Promise<void> {
-    this.showReport('Import mods from the game', await this.store.importGameMods());
+  protected importFromGame(): void {
+    void this.store.importGameMods();
   }
 
-  protected async updateAll(): Promise<void> {
-    this.showReport('Update all mods', await this.store.updateAllMods());
+  protected updateAll(): void {
+    void this.store.updateAllMods();
   }
 
   private async importFrom(path: string | null): Promise<void> {
-    if (path && (await this.store.importLocalMod(path))) {
+    if (!path) {
+      return;
+    }
+    const existing = await this.store.findLocalMod(path);
+    const answer = existing ? await this.askToReplace(existing) : 'alternative';
+    if (answer && (await this.store.importLocalMod(path, answer === 'confirm'))) {
       this.notifications.success('Mod imported.');
     }
   }
 
-  private showReport(title: string, result: ImportResult | null): void {
-    if (result) {
-      this.report.set({ title, result });
-    }
+  private askToReplace(name: string) {
+    return this.prompts.choose({
+      title: `You already have “${name}”`,
+      message: 'Is this a new version of it, or a different mod with the same name?',
+      confirmLabel: 'Replace the old version',
+      alternativeLabel: 'Keep both',
+    });
   }
 }

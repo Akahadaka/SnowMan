@@ -195,7 +195,26 @@ fn is_program(ext: &str) -> bool {
             | "application"
             | "dsx"
             | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "hta"
+            | "lnk"
+            | "scr"
+            | "com"
+            | "pif"
+            | "cpl"
+            | "reg"
             | "sh"
+    )
+}
+
+/// Files that run as part of the game once they lie in its folder.
+fn is_program_code(ext: &str) -> bool {
+    matches!(
+        ext,
+        "dll" | "asi" | "addon" | "addon32" | "addon64" | "ocx" | "sys"
     )
 }
 
@@ -322,14 +341,40 @@ pub fn analyse(archive: &Archive, index: &GameIndex) -> InstallPlan {
     if repository && programs {
         return tool(archive);
     }
-    if let Some(plan) = plan_mod_paks(archive, &mod_paks) {
-        return plan;
-    }
-
     let overlay = plan_overlay(archive, &loose, index);
     let bracketed = loose
         .iter()
         .any(|f| anchor(&f.path).is_some_and(|at| at <= 3));
+
+    if let Some(mut plan) = plan_mod_paks(archive, &mod_paks) {
+        let edits = overlay
+            .filter(|o| o.strategy == Strategy::PakOverlay && (bracketed || o.confidence >= 0.8));
+        if plan.strategy != Strategy::Unsupported {
+            if let Some(edits) = edits {
+                add_game_edits(&mut plan, edits);
+            } else if loose
+                .iter()
+                .any(|f| matches!(extension(&f.path).as_str(), "xml" | "str" | "pct"))
+            {
+                plan.warnings.push(
+                    "The download also holds loose files, probably a copy of what is in the pak. They were left out."
+                        .into(),
+                );
+            }
+            if !game_paks.is_empty() {
+                plan.warnings.push(
+                    "The download also holds a copy of a game file, which was left out.".into(),
+                );
+            }
+            return plan;
+        }
+        return match edits {
+            Some(edits) => edits,
+            None if game_paks.is_empty() => plan,
+            None => plan_game_paks(archive, &game_paks, index),
+        };
+    }
+
     if let Some(plan) = overlay {
         let trusted = bracketed || plan.confidence >= 0.8;
         if trusted && (bracketed || !programs) {
@@ -468,6 +513,29 @@ fn plan_mod_paks(archive: &Archive, paks: &[&Payload]) -> Option<InstallPlan> {
     })
 }
 
+/// Some mods come as a pak plus changes to the game's own files, which the pak itself cannot make.
+fn add_game_edits(plan: &mut InstallPlan, edits: InstallPlan) {
+    // Mostly new files are more likely to be an unpacked copy of the pak.
+    let is_copy = edits.confidence < 0.8;
+    for mut part in edits.components {
+        if part.kind == ComponentKind::Base {
+            part.kind = ComponentKind::Addon;
+            part.id = "game-files".into();
+            part.label = "Changes to the game's own files".into();
+        }
+        part.default_on &= !is_copy;
+        plan.components.push(part);
+    }
+    dedupe_ids(&mut plan.components);
+    plan.warnings.extend(edits.warnings);
+    if is_copy {
+        plan.warnings.push(
+            "The download also holds loose files, probably a copy of what is in the pak. They are off."
+                .into(),
+        );
+    }
+}
+
 fn plan_game_paks(archive: &Archive, paks: &[&Payload], index: &GameIndex) -> InstallPlan {
     let mut by_folder: BTreeMap<String, Vec<&&Payload>> = BTreeMap::new();
     for pak in paks {
@@ -499,27 +567,33 @@ fn plan_game_paks(archive: &Archive, paks: &[&Payload], index: &GameIndex) -> In
             })
             .collect()
     };
-    let folders: Vec<String> = by_folder.keys().cloned().collect();
-    let components = if folders.len() == 1 {
-        vec![base(strategy, make(&by_folder[&folders[0]]))]
-    } else {
-        let preferred = preferred_variant(&folders);
-        folders
+    // Folders with the same pak are versions of it. Other paks belong together.
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for pak in by_folder.values().flatten() {
+        *seen.entry(file_name(&pak.path).to_lowercase()).or_default() += 1;
+    }
+    let (versions, shared): (Vec<_>, Vec<_>) = by_folder.into_iter().partition(|(_, files)| {
+        files
             .iter()
-            .enumerate()
-            .map(|(i, folder)| {
-                component(
-                    folder,
-                    &folders,
-                    ComponentKind::Variant,
-                    "version",
-                    strategy,
-                    i == preferred,
-                    make(&by_folder[folder]),
-                )
-            })
-            .collect()
-    };
+            .any(|f| seen[&file_name(&f.path).to_lowercase()] > 1)
+    });
+    let mut components = Vec::new();
+    if !shared.is_empty() {
+        let files: Vec<&&Payload> = shared.into_iter().flat_map(|(_, files)| files).collect();
+        components.push(base(strategy, make(&files)));
+    }
+    let folders: Vec<String> = versions.iter().map(|(folder, _)| folder.clone()).collect();
+    for (i, (folder, files)) in versions.iter().enumerate() {
+        components.push(component(
+            folder,
+            &folders,
+            ComponentKind::Variant,
+            "version",
+            strategy,
+            i == preferred_variant(&folders),
+            make(files),
+        ));
+    }
     let warnings = if partial {
         Vec::new()
     } else {
@@ -595,20 +669,11 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
             .collect()
     };
 
-    let mut warnings = Vec::new();
-    let opt_in = !loaders.is_empty();
-    let components = if !loaders.is_empty() {
-        warnings.push(
-            "This mod adds program code that the game loads (a DLL). Only use it if you trust the author. It is off until you turn it on."
-                .to_string(),
-        );
+    let has_loader = !loaders.is_empty();
+    let components = if has_loader {
         let roots: Vec<String> = loaders.into_iter().collect();
         variants_or_base(&roots, Strategy::GameDir, make)
     } else {
-        warnings.push(
-            "This is a preset for ReShade. It only has an effect if ReShade is installed in the game folder."
-                .to_string(),
-        );
         if presets.len() > 1 && !shaders {
             let names: Vec<String> = presets.iter().map(|p| p.path.clone()).collect();
             let preferred = preferred_variant(&names);
@@ -637,16 +702,35 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
             let root = files
                 .iter()
                 .find_map(|f| {
-                    f.path
-                        .to_lowercase()
-                        .find("reshade-shaders/")
-                        .map(|at| f.path[..at].trim_matches('/').to_string())
+                    let parts: Vec<&str> = f.path.split('/').collect();
+                    parts
+                        .iter()
+                        .position(|p| p.eq_ignore_ascii_case("reshade-shaders"))
+                        .map(|at| parts[..at].join("/"))
                 })
                 .or_else(|| presets.first().map(|p| folder(&p.path)))
                 .unwrap_or_default();
             vec![base(Strategy::GameDir, make(&root))]
         }
     };
+    // Judged by what would be installed: any DLL there can be loaded, whatever it is called.
+    let opt_in = components
+        .iter()
+        .flat_map(|c| &c.files)
+        .any(|f| is_program_code(&extension(&f.source)));
+    let mut warnings = Vec::new();
+    if opt_in {
+        warnings.push(
+            "This mod adds program code that the game loads (a DLL). Only use it if you trust the author. It is off until you turn it on."
+                .to_string(),
+        );
+    }
+    if !has_loader {
+        warnings.push(
+            "This is a preset for ReShade. It only has an effect if ReShade is installed in the game folder."
+                .to_string(),
+        );
+    }
     Some(InstallPlan {
         strategy: Strategy::GameDir,
         components,
@@ -832,6 +916,38 @@ fn strip_pak_folders(root: &str, index: &GameIndex) -> String {
     segments.join("/")
 }
 
+/// Joins folders that only differ in the pak they are for, unless they hold versions of one file:
+/// `initial.pak x2 fuel` and `initial.pak x3 fuel` are a choice.
+fn join_pak_folders(
+    roots: BTreeMap<String, Vec<Row>>,
+    index: &GameIndex,
+) -> BTreeMap<String, Vec<Row>> {
+    let mut groups: BTreeMap<String, Vec<(String, Vec<Row>)>> = BTreeMap::new();
+    for (root, rows) in roots {
+        groups
+            .entry(strip_pak_folders(&root, index))
+            .or_default()
+            .push((root, rows));
+    }
+    let mut out: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for (stripped, members) in groups {
+        let mut sizes: HashMap<String, u64> = HashMap::new();
+        let mut is_choice = false;
+        for row in members.iter().flat_map(|(_, rows)| rows) {
+            let entry = row.resolved.entry.to_lowercase();
+            let first = *sizes.entry(entry).or_insert(row.size);
+            is_choice |= first != row.size;
+        }
+        // Two versions inside a single folder are not what this is about.
+        is_choice &= members.len() > 1;
+        for (root, rows) in members {
+            let name = if is_choice { root } else { stripped.clone() };
+            out.entry(name).or_default().extend(rows);
+        }
+    }
+    out
+}
+
 fn plan_overlay(archive: &Archive, files: &[&Payload], index: &GameIndex) -> Option<InstallPlan> {
     let files: Vec<&&Payload> = files
         .iter()
@@ -869,15 +985,12 @@ fn plan_overlay(archive: &Archive, files: &[&Payload], index: &GameIndex) -> Opt
     let mut unresolved = 0;
     for (file, resolved) in files.iter().zip(resolved) {
         match resolved {
-            Some(r) => roots
-                .entry(strip_pak_folders(&r.root, index))
-                .or_default()
-                .push(Row {
-                    source: file.source.to_string(),
-                    size: file.size,
-                    depth: file.path.matches('/').count(),
-                    resolved: r,
-                }),
+            Some(r) => roots.entry(r.root.clone()).or_default().push(Row {
+                source: file.source.to_string(),
+                size: file.size,
+                depth: file.path.matches('/').count(),
+                resolved: r,
+            }),
             None if is_game_data(&extension(&file.path)) => unresolved += 1,
             None => {}
         }
@@ -887,6 +1000,7 @@ fn plan_overlay(archive: &Archive, files: &[&Payload], index: &GameIndex) -> Opt
             "{unresolved} file(s) were left out because the game has nothing that matches them."
         ));
     }
+    let mut roots = join_pak_folders(roots, index);
     drop_backups(&mut roots);
     drop_stale(&mut roots, index, &mut warnings);
     drop_duplicate_targets(&mut roots, &mut warnings);

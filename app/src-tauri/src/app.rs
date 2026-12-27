@@ -7,7 +7,7 @@ use crate::deploy::{self, DeployMod, Places};
 use crate::error::{Context, Result};
 use crate::game::{self, GameFolders};
 use crate::game_index::GameIndex;
-use crate::library::{read_profile_code, Library};
+use crate::library::{read_profile_code, Library, SharedMod};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, ImportFailure, ImportResult,
     LibraryMod, ModDetails, Session, SessionPhase, Settings, TaskPhase, TaskProgress,
@@ -122,7 +122,7 @@ impl App {
         fs::create_dir_all(data.join("mods")).context(|| "Cannot create SnowMan's data folder")?;
         let catalog = Catalog::open(&data)?;
         let app = Self {
-            library: Mutex::new(Library::load(&data)),
+            library: Mutex::new(Library::load(&data)?),
             credentials: Mutex::new(secrets::load(&secret_service)),
             session: Mutex::default(),
             busy: Mutex::default(),
@@ -434,9 +434,11 @@ impl App {
     }
 
     /// Unpacks a mod into a temporary folder, works out its plan, and only then replaces the old one.
+    /// The mod is added to `profile`, which need not be the active one by then. `None` is an update.
     fn install(
         &self,
         origin: &Origin,
+        profile: Option<&str>,
         fill: impl FnOnce(&Path, &Path) -> Result<()>,
     ) -> Result<()> {
         let (_, folders) = self.game()?;
@@ -446,7 +448,7 @@ impl App {
         let files = staging.join("files");
         fs::create_dir_all(&files).context(|| "Cannot create the mod's folder")?;
         let result = fill(&staging, &files)
-            .and_then(|()| self.finish_install(origin, &folders, &staging, &files));
+            .and_then(|()| self.finish_install(origin, profile, &folders, &staging, &files));
         let _ = fs::remove_dir_all(&staging);
         result
     }
@@ -454,6 +456,7 @@ impl App {
     fn finish_install(
         &self,
         origin: &Origin,
+        profile: Option<&str>,
         folders: &GameFolders,
         staging: &Path,
         files: &Path,
@@ -500,7 +503,10 @@ impl App {
         ));
         self.edit(|l| {
             l.put_mod(item);
-            l.add_to_active(&origin.key);
+            if let Some(id) = profile {
+                // The profile may have been deleted meanwhile. The mod is still installed.
+                let _ = l.add_to_profile(id, &origin.key);
+            }
             Ok(())
         })
         .map(|_| ())
@@ -510,28 +516,49 @@ impl App {
         self.data.join("mods").join(key)
     }
 
+    fn active_profile(&self) -> String {
+        lock(&self.library).active().id.clone()
+    }
+
     pub fn install_modio(&self, id: i64) -> Result<AppState> {
         self.game()?;
         self.require_idle()?;
-        self.install_with_dependencies(id, &mut HashSet::new())?;
+        self.install_with_dependencies(id, &self.active_profile(), &mut HashSet::new())?;
         Ok(self.state())
     }
 
-    fn install_with_dependencies(&self, id: i64, seen: &mut HashSet<i64>) -> Result<()> {
+    fn install_with_dependencies(
+        &self,
+        id: i64,
+        profile: &str,
+        seen: &mut HashSet<i64>,
+    ) -> Result<()> {
         seen.insert(id);
-        let has_dependencies = self.install_one_modio(id)?;
+        if self.install_one_modio(id, Some(profile))? {
+            self.add_dependencies(id, profile, seen)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn add_dependencies(&self, id: i64, profile: &str, seen: &mut HashSet<i64>) -> Result<()> {
         let credentials = lock(&self.credentials).clone();
-        if !has_dependencies || !credentials.can_read() {
+        if !credentials.can_read() {
             return Ok(());
         }
         // The mod itself is installed; a missing extra is reported but does not undo that.
         let mut failed = Vec::new();
         for dependency in modio::fetch_dependencies(id, &credentials).unwrap_or_default() {
-            if !seen.contains(&dependency.modio_id)
-                && self
-                    .install_with_dependencies(dependency.modio_id, seen)
-                    .is_err()
-            {
+            let id = dependency.modio_id;
+            if !seen.insert(id) {
+                continue;
+            }
+            let result = if self.reuse(id, profile)? {
+                self.add_dependencies(id, profile, seen)
+            } else {
+                self.install_with_dependencies(id, profile, seen)
+            };
+            if result.is_err() {
                 failed.push(dependency.name);
             }
         }
@@ -545,18 +572,37 @@ impl App {
         }
     }
 
+    /// Adds a mod that is already installed, or is being installed right now, to a profile. Returns
+    /// false if it has to be downloaded.
+    fn reuse(&self, id: i64, profile: &str) -> Result<bool> {
+        let key = modio_key(id);
+        while lock(&self.busy).contains(&key) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if lock(&self.library).find(&key).is_none() {
+            return Ok(false);
+        }
+        self.edit(|l| l.add_to_profile(profile, &key))?;
+        Ok(true)
+    }
+
     /// Returns whether mod.io lists other mods that this one needs.
-    fn install_one_modio(&self, id: i64) -> Result<bool> {
+    fn install_one_modio(&self, id: i64, profile: Option<&str>) -> Result<bool> {
         let key = modio_key(id);
         let _busy = self.start(&key, "This mod is already being installed.")?;
         let mut label = self.catalog.get(id).map_or(key.clone(), |m| m.name);
         self.progress(&key, &label, TaskPhase::Downloading, 0, 0);
-        let result = self.download_and_install(id, &mut label);
+        let result = self.download_and_install(id, profile, &mut label);
         self.finish(&key, &label, &result);
         result
     }
 
-    fn download_and_install(&self, id: i64, label: &mut String) -> Result<bool> {
+    fn download_and_install(
+        &self,
+        id: i64,
+        profile: Option<&str>,
+        label: &mut String,
+    ) -> Result<bool> {
         let key = modio_key(id);
         let credentials = lock(&self.credentials).clone();
         let (entry, record) = if credentials.can_read() {
@@ -580,27 +626,24 @@ impl App {
             .is_some_and(|r| r["dependencies"] == json!(true));
 
         // Another profile already has this exact version.
-        let (current, in_profile) = {
-            let library = lock(&self.library);
-            (
-                library
+        if let Some(profile) = profile {
+            let is_reusable = {
+                let library = lock(&self.library);
+                let is_current = library
                     .find(&key)
-                    .is_some_and(|m| m.file_id == entry.file_id),
-                library.active().mods.iter().any(|m| m.key == key),
-            )
-        };
-        if current && !in_profile {
-            self.edit(|l| {
-                l.add_to_active(&key);
-                Ok(())
-            })?;
-            return Ok(has_dependencies);
+                    .is_some_and(|m| m.file_id == entry.file_id);
+                is_current && !library.is_in_profile(profile, &key)
+            };
+            if is_reusable {
+                self.edit(|l| l.add_to_profile(profile, &key))?;
+                return Ok(has_dependencies);
+            }
         }
 
         let url = entry.download_url.clone();
         let mut origin = Origin::from(entry);
         origin.record = record;
-        self.install(&origin, |staging, files| {
+        self.install(&origin, profile, |staging, files| {
             let download = staging.join("download");
             let mut last = Instant::now();
             modio::download(&url, &download, |received, total| {
@@ -618,15 +661,21 @@ impl App {
 
     pub fn update_all(&self) -> Result<ImportResult> {
         self.require_idle()?;
-        let outdated: Vec<LibraryMod> = self
-            .state()
-            .library
-            .into_iter()
-            .filter(|m| m.update_available)
-            .collect();
+        // Those of the active profile, which are the ones the user sees and counts.
+        let state = self.state();
+        let outdated: Vec<LibraryMod> = {
+            let library = lock(&self.library);
+            state
+                .library
+                .into_iter()
+                .filter(|m| {
+                    m.update_available && library.is_in_profile(&state.active_profile_id, &m.key)
+                })
+                .collect()
+        };
         let mut result = ImportResult::default();
         for item in outdated {
-            match self.install_one_modio(item.modio_id) {
+            match self.install_one_modio(item.modio_id, None) {
                 Ok(_) => result.installed.push(item.name),
                 Err(error) => result.failed.push(ImportFailure {
                     name: item.name,
@@ -637,16 +686,23 @@ impl App {
         Ok(result)
     }
 
-    pub fn import_local(&self, path: &str) -> Result<AppState> {
+    /// The installed mod that importing this file or folder would replace.
+    pub fn find_local_mod(&self, path: &str) -> Option<String> {
+        let key = local_key(&local_name(Path::new(path)).ok()?);
+        lock(&self.library).find(&key).map(|m| m.name.clone())
+    }
+
+    /// Imports an archive or folder. Without `replace`, a mod of the same name is kept beside it.
+    pub fn import_local(&self, path: &str, replace: bool) -> Result<AppState> {
         self.game()?;
         let source = Path::new(path);
-        let name = if source.is_dir() {
-            source.file_name()
-        } else {
-            source.file_stem()
+        let wanted = local_name(source)?;
+        let mut name = wanted.clone();
+        let mut number = 2;
+        while !replace && lock(&self.library).find(&local_key(&name)).is_some() {
+            name = format!("{wanted} ({number})");
+            number += 1;
         }
-        .map(|n| n.to_string_lossy().into_owned())
-        .ok_or("Choose a mod archive or folder.")?;
         let origin = Origin {
             key: local_key(&name),
             name,
@@ -662,7 +718,10 @@ impl App {
         };
         let _busy = self.start(&origin.key, "This mod is already being installed.")?;
         self.progress(&origin.key, &origin.name, TaskPhase::Extracting, 0, 0);
-        let result = self.install(&origin, |_, files| archive::import(source, files));
+        let profile = self.active_profile();
+        let result = self.install(&origin, Some(&profile), |_, files| {
+            archive::import(source, files)
+        });
         self.finish(&origin.key, &origin.name, &result);
         result?;
         Ok(self.state())
@@ -673,6 +732,7 @@ impl App {
         self.require_idle()?;
         let (settings, _) = self.game()?;
         let folder = deploy::modio_folder(&settings.mods_path)?;
+        let profile = self.active_profile();
         let mut result = ImportResult::default();
         for id in deploy::installed_ids(&folder) {
             let source = folder.join(id.to_string());
@@ -695,7 +755,9 @@ impl App {
                 .start(&origin.key, "This mod is already being installed.")
                 .and_then(|_busy| {
                     self.progress(&origin.key, &name, TaskPhase::Extracting, 0, 0);
-                    let outcome = self.install(&origin, |_, files| link_folder(&source, files));
+                    let outcome = self.install(&origin, Some(&profile), |_, files| {
+                        link_folder(&source, files)
+                    });
                     self.finish(&origin.key, &name, &outcome);
                     outcome
                 });
@@ -715,39 +777,48 @@ impl App {
         self.game()?;
         self.require_idle()?;
         let shared = read_profile_code(code)?;
-        self.edit(|l| l.add_profile(name, Vec::new()))?;
+        // The user can switch to another profile while this goes on.
+        let mut profile = String::new();
+        self.edit(|l| {
+            profile = l.add_profile(name, Vec::new())?;
+            Ok(())
+        })?;
         let mut result = ImportResult::default();
         for wanted in shared.mods {
-            let fail = |error: String| ImportFailure {
-                name: wanted.name.clone(),
-                error,
-            };
-            if wanted.id <= 0 {
-                result.failed.push(fail(
-                    "This mod is not from mod.io. Ask for the file and import it yourself.".into(),
-                ));
-                continue;
-            }
+            let error = self.fetch_shared(&wanted, &profile).err();
             let key = modio_key(wanted.id);
-            let known = lock(&self.library).find(&key).is_some();
-            if !known {
-                if let Err(error) = self.install_with_dependencies(wanted.id, &mut HashSet::new()) {
-                    result.failed.push(fail(error));
+            if wanted.id > 0 && lock(&self.library).find(&key).is_some() {
+                let mut is_left_off = false;
+                self.edit(|l| {
+                    is_left_off = l.add_shared(&profile, &key, &wanted)?;
+                    Ok(())
+                })?;
+                if is_left_off {
+                    result.left_off.push(wanted.name.clone());
+                } else if error.is_none() {
+                    result.installed.push(wanted.name.clone());
                 }
             }
-            if lock(&self.library).find(&key).is_none() {
-                continue;
+            if let Some(error) = error {
+                result.failed.push(ImportFailure {
+                    name: wanted.name,
+                    error,
+                });
             }
-            self.edit(|l| {
-                l.add_to_active(&key);
-                l.set_selection(&key, wanted.selected.as_deref())?;
-                // Unsupported mods cannot be on; the shared order still counts.
-                let _ = l.set_enabled(&key, wanted.enabled);
-                l.move_mod(&key, usize::MAX)
-            })?;
-            result.installed.push(wanted.name);
         }
         Ok(result)
+    }
+
+    fn fetch_shared(&self, wanted: &SharedMod, profile: &str) -> Result<()> {
+        if wanted.id <= 0 {
+            return Err(
+                "This mod is not from mod.io. Ask for the file and import it yourself.".into(),
+            );
+        }
+        if self.reuse(wanted.id, profile)? {
+            return Ok(());
+        }
+        self.install_with_dependencies(wanted.id, profile, &mut HashSet::new())
     }
 
     pub fn remove_mod(&self, key: &str) -> Result<AppState> {
@@ -775,32 +846,56 @@ impl App {
     // ----- playing
 
     /// Files can move when the game is updated, so plans are made again for every version of it.
-    fn renew_plans(&self, folders: &GameFolders) -> Result<()> {
+    /// Returns whether an enabled mod had to be switched off.
+    fn renew_plan(&self, item: &LibraryMod, folders: &GameFolders, version: &str) -> Result<bool> {
+        let folder = self.mod_folder(&item.key);
+        if read_plan(&folder).is_some_and(|p| p.game == version) {
+            return Ok(false);
+        }
+        let plan = write_plan(&folder, &folder.join("files"), &item.name, folders)
+            .context(|| format!("{} is damaged. Reinstall it", item.name))?;
+        let is_off = plan.strategy == Strategy::Unsupported || (plan.opt_in && !item.plan.opt_in);
+        let mut item = item.clone();
+        item.plan = plan.summary();
+        self.edit(|l| {
+            l.put_mod(item);
+            Ok(())
+        })?;
+        Ok(is_off)
+    }
+
+    /// Renews the active profile's plans. Returns the names of mods that were switched off by it.
+    fn renew_plans(&self, folders: &GameFolders) -> Result<Vec<String>> {
         let library = lock(&self.library).clone();
         let version = game_version(folders)?;
-        for entry in library.active().mods.iter().filter(|m| m.enabled) {
+        let mut switched_off = Vec::new();
+        for entry in &library.active().mods {
             let Some(item) = library.find(&entry.key) else {
                 continue;
             };
-            let folder = self.mod_folder(&item.key);
-            if read_plan(&folder).is_some_and(|p| p.game == version) {
-                continue;
+            match self.renew_plan(item, folders, &version) {
+                Ok(is_off) if is_off && entry.enabled => switched_off.push(item.name.clone()),
+                Ok(_) => {}
+                Err(error) if entry.enabled => return Err(error),
+                Err(error) => self.log(&error),
             }
-            let plan = write_plan(&folder, &folder.join("files"), &item.name, folders)
-                .context(|| format!("{} is damaged. Reinstall it", item.name))?;
-            let mut item = item.clone();
-            item.plan = plan.summary();
-            self.edit(|l| {
-                l.put_mod(item);
-                Ok(())
-            })?;
         }
-        Ok(())
+        Ok(switched_off)
     }
 
-    /// The active profile's mods, with plans that match the installed version of the game.
-    fn deploy_mods(&self, folders: &GameFolders) -> Result<Vec<DeployMod>> {
-        self.renew_plans(folders)?;
+    pub fn set_enabled(&self, key: &str, enabled: bool) -> Result<AppState> {
+        let item = lock(&self.library).find(key).cloned();
+        if let Some(item) = item.filter(|m| enabled && m.plan.strategy == Strategy::Unsupported) {
+            // The game or SnowMan may have been updated since this was decided.
+            if let (Ok(()), Ok((_, folders))) = (self.require_idle(), self.game()) {
+                self.renew_plan(&item, &folders, &game_version(&folders)?)?;
+            }
+        }
+        self.edit(|l| l.set_enabled(key, enabled))
+    }
+
+    /// What the active profile's enabled mods install.
+    fn deploy_mods(&self) -> Result<Vec<DeployMod>> {
         let library = lock(&self.library).clone();
         let mut mods = Vec::new();
         for entry in library.active().mods.iter().filter(|m| m.enabled) {
@@ -848,11 +943,15 @@ impl App {
         // While a session is open the paks already contain the mods.
         self.require_idle()?;
         let (settings, folders) = self.game()?;
-        let mods = self.deploy_mods(&folders)?;
+        let switched_off = self.renew_plans(&folders)?;
+        let mods = self.deploy_mods()?;
         let prepared = deploy::prepare(&mods, &folders.paks, settings.smart_merge)?;
         let notes = deploy::describe_game_copies(&prepared, &settings.mods_path);
         let mut preview = prepared.preview;
         preview.warnings.extend(notes);
+        if !switched_off.is_empty() {
+            preview.warnings.push(describe_switched_off(&switched_off));
+        }
         Ok(preview)
     }
 
@@ -877,7 +976,14 @@ impl App {
             if settings.backup_saves {
                 self.back_up_saves(&settings)?;
             }
-            let mods = self.deploy_mods(&folders)?;
+            let switched_off = self.renew_plans(&folders)?;
+            if !switched_off.is_empty() {
+                return Err(format!(
+                    "{} Start again to play without.",
+                    describe_switched_off(&switched_off)
+                ));
+            }
+            let mods = self.deploy_mods()?;
             let prepared = deploy::prepare(&mods, &folders.paks, settings.smart_merge)?;
             self.log(&format!(
                 "Deploying {} mod(s), {} file(s)",
@@ -1075,6 +1181,32 @@ impl App {
             Err("That folder does not exist.".into())
         }
     }
+}
+
+fn describe_switched_off(names: &[String]) -> String {
+    format!(
+        "Switched off, because they no longer fit this version of the game: {}.",
+        names.join(", ")
+    )
+}
+
+/// What to call an imported file or folder.
+fn local_name(source: &Path) -> Result<String> {
+    /// Names that authors give to the file whatever the mod is.
+    const GENERIC: [&str; 7] = ["pc", "mod", "mods", "files", "initial", "media", "[media]"];
+    let text = |name: Option<&std::ffi::OsStr>| name.map(|n| n.to_string_lossy().into_owned());
+    let name = if source.is_dir() {
+        text(source.file_name())
+    } else {
+        text(source.file_stem())
+    }
+    .ok_or("Choose a mod archive or folder.")?;
+    if GENERIC.contains(&name.to_lowercase().as_str()) {
+        if let Some(parent) = text(source.parent().and_then(Path::file_name)) {
+            return Ok(format!("{parent} - {name}"));
+        }
+    }
+    Ok(name)
 }
 
 fn local_key(name: &str) -> String {

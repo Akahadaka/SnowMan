@@ -56,7 +56,10 @@ async fn update_settings(app: Shared<'_>, settings: Settings) -> Result<AppState
 
 #[tauri::command]
 async fn create_profile(app: Shared<'_>, name: String) -> Result<AppState> {
-    background(&app, move |a| a.edit(|l| l.add_profile(&name, Vec::new()))).await
+    background(&app, move |a| {
+        a.edit(|l| l.add_profile(&name, Vec::new()).map(|_| ()))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -91,7 +94,7 @@ async fn import_profile(app: Shared<'_>, code: String, name: String) -> Result<I
 
 #[tauri::command]
 async fn set_mod_enabled(app: Shared<'_>, key: String, enabled: bool) -> Result<AppState> {
-    background(&app, move |a| a.edit(|l| l.set_enabled(&key, enabled))).await
+    background(&app, move |a| a.set_enabled(&key, enabled)).await
 }
 
 #[tauri::command]
@@ -138,8 +141,14 @@ async fn update_all(app: Shared<'_>) -> Result<ImportResult> {
 }
 
 #[tauri::command]
-async fn import_local(app: Shared<'_>, path: String) -> Result<AppState> {
-    background(&app, move |a| a.import_local(&path)).await
+async fn import_local(app: Shared<'_>, path: String, replace: bool) -> Result<AppState> {
+    background(&app, move |a| a.import_local(&path, replace)).await
+}
+
+/// The name of the installed mod that importing this file would replace.
+#[tauri::command]
+async fn find_local_mod(app: Shared<'_>, path: String) -> Result<Option<String>> {
+    background(&app, move |a| Ok(a.find_local_mod(&path))).await
 }
 
 #[tauri::command]
@@ -345,6 +354,7 @@ pub fn run() {
             install_modio,
             update_all,
             import_local,
+            find_local_mod,
             import_game_mods,
             search_catalog,
             catalog_status,

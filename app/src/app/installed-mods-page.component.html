@@ -191,10 +191,3 @@
 @if (isPreviewOpen()) {
   <app-deploy-preview-dialog (closed)="isPreviewOpen.set(false)" />
 }
-@if (report(); as open) {
-  <app-import-result-dialog
-    [title]="open.title"
-    [result]="open.result"
-    (closed)="report.set(null)"
-  />
-}

@@ -1,9 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { AppStateStore } from './app-state.store';
-import type { ImportResult, Profile } from './backend.types';
+import type { Profile } from './backend.types';
 import { pluralise } from './display-format';
 import { IconComponent } from './icon.component';
-import { ImportResultDialogComponent } from './import-result-dialog.component';
 import { ModalDialogComponent } from './modal-dialog.component';
 import { NotificationStore } from './notification.store';
 import { ProfileImportDialogComponent } from './profile-import-dialog.component';
@@ -12,12 +11,7 @@ import { PromptDialogService } from './prompt-dialog.service';
 
 @Component({
   selector: 'app-profiles-page',
-  imports: [
-    IconComponent,
-    ImportResultDialogComponent,
-    ModalDialogComponent,
-    ProfileImportDialogComponent,
-  ],
+  imports: [IconComponent, ModalDialogComponent, ProfileImportDialogComponent],
   templateUrl: './profiles-page.component.html',
   host: { class: 'flex h-full flex-col' },
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -30,7 +24,6 @@ export class ProfilesPageComponent {
   protected readonly profiles = computed(() => this.store.state()?.profiles ?? []);
   protected readonly activeProfileId = computed(() => this.store.state()?.activeProfileId);
   protected readonly isImportOpen = signal(false);
-  protected readonly importResult = signal<ImportResult | null>(null);
   /** Shown for copying by hand when the clipboard is not available. */
   protected readonly exportedCode = signal('');
 
@@ -87,11 +80,6 @@ export class ProfilesPageComponent {
     } catch {
       this.exportedCode.set(code);
     }
-  }
-
-  protected showImportResult(result: ImportResult): void {
-    this.isImportOpen.set(false);
-    this.importResult.set(result);
   }
 
   private askName(title: string, confirmLabel: string, value: string): Promise<string | null> {

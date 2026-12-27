@@ -126,10 +126,14 @@ describe('AppStateStore', () => {
   it('refreshes the state after a command that returns a report', async () => {
     const { backend, store } = await setUp();
     const updated = createTestState([createTestMod('new')]);
-    backend.on('update_all', () => ({ installed: ['new'], failed: [] }));
+    const result = { installed: ['new'], leftOff: [], failed: [] };
+    backend.on('update_all', () => result);
     backend.on('get_state', () => updated);
 
-    expect(await store.updateAllMods()).toEqual({ installed: ['new'], failed: [] });
+    expect(await store.updateAllMods()).toBe(true);
+    expect(store.report()).toEqual({ title: 'Update all mods', result });
+    store.closeReport();
+    expect(store.report()).toBeNull();
     expect(store.state()).toBe(updated);
   });
 

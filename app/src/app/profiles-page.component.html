@@ -103,17 +103,7 @@
 </div>
 
 @if (isImportOpen()) {
-  <app-profile-import-dialog
-    (imported)="showImportResult($event)"
-    (closed)="isImportOpen.set(false)"
-  />
-}
-@if (importResult(); as result) {
-  <app-import-result-dialog
-    title="Import profile"
-    [result]="result"
-    (closed)="importResult.set(null)"
-  />
+  <app-profile-import-dialog (closed)="isImportOpen.set(false)" />
 }
 @if (exportedCode(); as code) {
   <app-modal-dialog title="Profile code" (closed)="exportedCode.set('')">

@@ -220,6 +220,81 @@ fn puts_reshade_beside_the_game() {
 }
 
 #[test]
+fn any_dll_beside_the_game_counts_as_program_code() {
+    for dll in ["steam_api64.dll", "xinput1_4.dll", "fx.addon64"] {
+        let p = plan(&["reshade-shaders/Shaders/a.fx", dll, "run.lnk"]);
+        assert_eq!(p.strategy, Strategy::GameDir);
+        assert!(p.opt_in, "{dll}");
+        assert!(p.warnings[0].contains("program code"));
+        assert_eq!(p.components[0].file_count, 2, "the shortcut is left out");
+    }
+}
+
+#[test]
+fn finds_shaders_below_a_folder_in_any_script() {
+    let p = plan(&["İyi Ayar/reshade-shaders/a.fx", "İyi Ayar/p.ini"]);
+    assert_eq!(
+        entries(&p.components[0]),
+        ["game:reshade-shaders/a.fx", "game:p.ini"]
+    );
+}
+
+#[test]
+fn installs_a_mod_pak_together_with_edits_to_the_game() {
+    let p = plan(&["truck.pak", "extra/[media]/classes/engines/e_us.xml"]);
+    assert_eq!(p.strategy, Strategy::ModioPak);
+    assert_eq!(p.components.len(), 2);
+    assert_eq!(entries(&p.components[0]), ["modio:truck.pak"]);
+    assert_eq!(p.components[1].kind, ComponentKind::Addon);
+    assert!(p.components[1].default_on);
+
+    // New files only: probably the pak's own contents.
+    let p = plan(&["truck.pak", "src/[media]/classes/trucks/mine.xml"]);
+    assert_eq!(p.components.len(), 1);
+    assert!(p.warnings[0].contains("left out"));
+
+    let p = plan(&["xbox.pak", "[media]/classes/engines/e_us.xml"]);
+    assert_eq!(p.strategy, Strategy::PakOverlay);
+    let p = plan(&["xbox.pak", "readme.txt"]);
+    assert_eq!(p.strategy, Strategy::Unsupported);
+}
+
+#[test]
+fn different_game_paks_belong_together() {
+    let p = plan(&["Main/initial.pak", "Meshes/shared.pak"]);
+    assert_eq!(p.components.len(), 1);
+    assert_eq!(p.components[0].file_count, 2);
+
+    let p = plan(&["1/initial.pak", "2/initial.pak", "2/shared.pak"]);
+    let kinds: Vec<_> = p.components.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [ComponentKind::Variant, ComponentKind::Variant]);
+}
+
+#[test]
+fn folders_named_after_a_pak_can_still_be_a_choice() {
+    let file = |path: &str, size| SourceFile {
+        path: path.into(),
+        size,
+    };
+    let p = analyse_files(&[
+        file("initial.pak x2 fuel/[media]/classes/engines/e_us.xml", 100),
+        file("initial.pak x3 fuel/[media]/classes/engines/e_us.xml", 101),
+    ]);
+    assert_eq!(p.components.len(), 2);
+    assert!(p
+        .components
+        .iter()
+        .all(|c| c.kind == ComponentKind::Variant));
+
+    // Different files: just sorted by pak.
+    let p = analyse_files(&[
+        file("initial.pak/[media]/classes/engines/e_us.xml", 100),
+        file("shared.pak/[meshes]/bush_01", 100),
+    ]);
+    assert_eq!(p.components.len(), 1);
+}
+
+#[test]
 fn explains_what_it_cannot_install() {
     for (paths, expected) in [
         (vec!["editor.exe", "data.dll"], "separate program"),

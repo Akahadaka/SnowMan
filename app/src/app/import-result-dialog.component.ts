@@ -26,6 +26,21 @@ import { ModalDialogComponent } from './modal-dialog.component';
           }
         </ul>
       }
+      @if (result().leftOff.length) {
+        <h3 class="mt-4 font-semibold">Installed but switched off</h3>
+        <p class="text-sm">
+          These add program code or replace a complete game file. Turn them on yourself if you trust
+          them.
+        </p>
+        <ul class="mt-1 grid gap-1">
+          @for (name of result().leftOff; track $index) {
+            <li class="flex items-start gap-2 text-sm">
+              <app-icon class="mt-0.5 text-warning" name="alert" />
+              <span class="min-w-0 break-words">{{ name | decodeEntities }}</span>
+            </li>
+          }
+        </ul>
+      }
       @if (result().installed.length) {
         <h3 class="mt-4 font-semibold">Done</h3>
         <ul class="mt-1 grid gap-1">
@@ -50,11 +65,12 @@ export class ImportResultDialogComponent {
   readonly closed = output<void>();
 
   protected readonly summary = computed(() => {
-    const { installed, failed } = this.result();
-    if (!installed.length && !failed.length) {
+    const { installed, leftOff, failed } = this.result();
+    const succeeded = installed.length + leftOff.length;
+    if (!succeeded && !failed.length) {
       return 'There was nothing to do.';
     }
-    const done = `${pluralise(installed.length, 'mod')} succeeded`;
+    const done = `${pluralise(succeeded, 'mod')} succeeded`;
     return failed.length ? `${done}, ${failed.length} failed.` : `${done}.`;
   });
 }

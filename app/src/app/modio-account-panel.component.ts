@@ -1,12 +1,6 @@
-import {
-  ChangeDetectionStrategy,
-  Component,
-  computed,
-  inject,
-  output,
-  signal,
-} from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { AppStateStore } from './app-state.store';
+import { CatalogStore } from './catalog.store';
 import { NotificationStore } from './notification.store';
 
 const API_KEY_PAGE = 'https://mod.io/me/access';
@@ -18,10 +12,8 @@ const API_KEY_PAGE = 'https://mod.io/me/access';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ModioAccountPanelComponent {
-  /** A credential was added. */
-  readonly connected = output<void>();
-
   protected readonly store = inject(AppStateStore);
+  private readonly catalog = inject(CatalogStore);
   private readonly notifications = inject(NotificationStore);
 
   protected readonly account = computed(() => this.store.state()?.account);
@@ -45,7 +37,7 @@ export class ModioAccountPanelComponent {
     if (code.trim() && (await this.store.exchangeEmailCode(this.codeSentTo(), code.trim()))) {
       this.codeSentTo.set('');
       this.notifications.success('Signed in to mod.io.');
-      this.connected.emit();
+      void this.catalog.sync();
     }
   }
 
@@ -55,7 +47,7 @@ export class ModioAccountPanelComponent {
     if (key && (await this.store.setApiKey(key))) {
       input.value = '';
       this.notifications.success('API key saved.');
-      this.connected.emit();
+      void this.catalog.sync();
     }
   }
 

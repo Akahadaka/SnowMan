@@ -261,7 +261,10 @@ pub struct ImportFailure {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportResult {
     pub installed: Vec<String>,
+    /// Installed, but switched off because they can do harm.
+    pub left_off: Vec<String>,
     pub failed: Vec<ImportFailure>,
 }

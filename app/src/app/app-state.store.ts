@@ -22,6 +22,11 @@ type StateCommand = {
 
 export type OpenFolderTarget = Commands['open_folder'][0]['which'];
 
+export interface ImportReport {
+  title: string;
+  result: ImportResult;
+}
+
 export const modioKey = (modioId: number): string => `modio-${modioId}`;
 
 /**
@@ -39,6 +44,7 @@ export class AppStateStore {
   private readonly taskMap = signal<ReadonlyMap<string, TaskProgress>>(new Map());
   private readonly pendingKeys = signal<ReadonlySet<string>>(new Set());
   private readonly loadFailure = signal('');
+  private readonly lastReport = signal<ImportReport | null>(null);
   private settingsQueue: Promise<unknown> = Promise.resolve();
   private isListening = false;
 
@@ -46,6 +52,9 @@ export class AppStateStore {
   readonly loadError = this.loadFailure.asReadonly();
   /** Unfinished and failed tasks by key. Finished ones are removed. */
   readonly tasks = this.taskMap.asReadonly();
+
+  /** What the last long job did. Kept here, because the page that started it may be gone. */
+  readonly report = this.lastReport.asReadonly();
 
   readonly activeProfile = computed(() => {
     const state = this.current();
@@ -139,8 +148,8 @@ export class AppStateStore {
     return this.ask('export_profile', 'export_profile', { id });
   }
 
-  importProfile(code: string, name: string): Promise<ImportResult | null> {
-    return this.askAndRefresh('import_profile', { code, name });
+  importProfile(code: string, name: string): Promise<boolean> {
+    return this.reportOn('Import profile', 'import_profile', { code, name });
   }
 
   // Mods
@@ -194,16 +203,24 @@ export class AppStateStore {
     return this.change('install_modio', modioKey(modioId), { modioId });
   }
 
-  updateAllMods(): Promise<ImportResult | null> {
-    return this.askAndRefresh('update_all');
+  updateAllMods(): Promise<boolean> {
+    return this.reportOn('Update all mods', 'update_all');
   }
 
-  importLocalMod(path: string): Promise<boolean> {
-    return this.change('import_local', 'import_local', { path });
+  findLocalMod(path: string): Promise<string | null> {
+    return this.ask('find_local_mod', 'find_local_mod', { path });
   }
 
-  importGameMods(): Promise<ImportResult | null> {
-    return this.askAndRefresh('import_game_mods');
+  importLocalMod(path: string, replace: boolean): Promise<boolean> {
+    return this.change('import_local', 'import_local', { path, replace });
+  }
+
+  importGameMods(): Promise<boolean> {
+    return this.reportOn('Import mods from the game', 'import_game_mods');
+  }
+
+  closeReport(): void {
+    this.lastReport.set(null);
   }
 
   // Settings and account
@@ -281,16 +298,21 @@ export class AppStateStore {
   }
 
   /** For commands that change the state but return a report about it instead. */
-  private async askAndRefresh<N extends 'import_profile' | 'update_all' | 'import_game_mods'>(
+  private async reportOn<N extends 'import_profile' | 'update_all' | 'import_game_mods'>(
+    title: string,
     name: N,
     ...params: CommandParams<N>
-  ): Promise<ImportResult | null> {
+  ): Promise<boolean> {
     const result = await this.run(name, name, ...params);
     const state = await this.run('get_state', 'get_state');
     if (state) {
       this.applyState(state);
     }
-    return result ?? null;
+    if (!result) {
+      return false;
+    }
+    this.lastReport.set({ title, result });
+    return true;
   }
 
   /** Resolves to `undefined` if the command failed. */

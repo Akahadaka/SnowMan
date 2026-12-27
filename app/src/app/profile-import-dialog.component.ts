@@ -1,6 +1,12 @@
-import { ChangeDetectionStrategy, Component, computed, inject, output } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  output,
+} from '@angular/core';
 import { AppStateStore } from './app-state.store';
-import type { ImportResult } from './backend.types';
 import { ModalDialogComponent } from './modal-dialog.component';
 
 @Component({
@@ -58,20 +64,24 @@ import { ModalDialogComponent } from './modal-dialog.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ProfileImportDialogComponent {
-  readonly imported = output<ImportResult>();
   readonly closed = output<void>();
 
   private readonly store = inject(AppStateStore);
+  /** After “Continue in the background” there is nobody left to tell. */
+  private isDestroyed = false;
   protected readonly isImporting = computed(() => this.store.isPending('import_profile'));
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => (this.isDestroyed = true));
+  }
 
   protected async submit(event: Event, name: string, code: string): Promise<void> {
     event.preventDefault();
     if (!name.trim() || !code.trim()) {
       return;
     }
-    const result = await this.store.importProfile(code.trim(), name.trim());
-    if (result) {
-      this.imported.emit(result);
+    if ((await this.store.importProfile(code.trim(), name.trim())) && !this.isDestroyed) {
+      this.closed.emit();
     }
   }
 }

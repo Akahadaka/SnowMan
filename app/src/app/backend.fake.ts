@@ -18,6 +18,13 @@ type FakeCommands = {
   [N in CommandName]: (args: Commands[N][0]) => CommandResult<N> | Promise<CommandResult<N>>;
 };
 
+const fileLabel = (path: string) =>
+  path
+    .split('\\')
+    .at(-1)
+    ?.replace(/\.\w+$/, '') ?? 'Imported mod';
+const localKey = (name: string) => `local-${name.toLowerCase().replace(/\W+/g, '-')}`;
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -121,10 +128,11 @@ class FakeBackend implements BackendBridge {
       await wait(900);
       const mods = this.state.library
         .slice(0, 3)
-        .map((mod) => ({ key: mod.key, enabled: true, selected: null }));
+        .map((mod, index) => ({ key: mod.key, enabled: index < 2, selected: null }));
       this.addProfile(name, mods);
       return {
-        installed: this.state.library.slice(0, 3).map((mod) => mod.name),
+        installed: this.state.library.slice(0, 2).map((mod) => mod.name),
+        leftOff: this.state.library.slice(2, 3).map((mod) => mod.name),
         failed: [{ name: 'Frozen Trails', error: 'The author removed this mod from mod.io.' }],
       };
     },
@@ -170,22 +178,23 @@ class FakeBackend implements BackendBridge {
           ),
         });
       }
-      return { installed: outdated.map((mod) => mod.name), failed: [] };
+      return { installed: outdated.map((mod) => mod.name), leftOff: [], failed: [] };
     },
-    import_local: async ({ path }) => {
+    find_local_mod: ({ path }) => {
+      const name = fileLabel(path);
+      return this.state.library.some((mod) => mod.key === localKey(name)) ? name : null;
+    },
+    import_local: async ({ path, replace }) => {
       await wait(800);
-      const name =
-        path
-          .split('\\')
-          .at(-1)
-          ?.replace(/\.\w+$/, '') ?? 'Imported mod';
-      const key = `local-${name.toLowerCase().replace(/\W+/g, '-')}`;
+      const taken = this.state.library.some((mod) => mod.key === localKey(fileLabel(path)));
+      const name = fileLabel(path) + (taken && !replace ? ' (2)' : '');
+      const key = localKey(name);
       return this.install({ ...createFakeCatalog()[2], modioId: 0, name, author: '' }, key);
     },
     import_game_mods: async () => {
       await wait(800);
       this.install(this.catalog[9] ?? createFakeCatalog()[9]);
-      return { installed: [this.state.library.at(-1)?.name ?? ''], failed: [] };
+      return { installed: [this.state.library.at(-1)?.name ?? ''], leftOff: [], failed: [] };
     },
 
     search_catalog: async ({ query }) => {
