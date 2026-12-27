@@ -86,7 +86,7 @@ jobs:
                 `- Release branch: \`${head}\``,
                 '- Target branch: `main`',
                 '',
-                'After merge, the release workflow will build installers for Windows, macOS, and Linux and publish a GitHub Release with generated notes and attached artifacts.'
+                'After merge, the release workflow will build the Windows installers and publish a GitHub Release with generated notes and attached artifacts.'
               ].join('\n')
             });
 
