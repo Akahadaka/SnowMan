@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -27,8 +27,10 @@ pub struct DeployMod {
     pub name: String,
     /// Folder the files' `source` paths are relative to.
     pub root: PathBuf,
-    /// In the order they apply.
+    /// In the order they apply, those of the mod's base first.
     pub files: Vec<PlanFile>,
+    /// How many of the files belong to the base. The rest come from its options.
+    pub base_files: usize,
     /// Folder number in the game's mod folder.
     pub modio_id: i64,
     pub modio_json: Vec<u8>,
@@ -58,14 +60,22 @@ impl Source {
     }
 }
 
+struct Version {
+    /// Position of the mod in the load order.
+    writer: usize,
+    is_base: bool,
+    source: Source,
+}
+
 /// All versions of one pak entry, in load order.
 struct Edit {
     entry: String,
-    writers: Vec<(usize, Source)>,
+    versions: Vec<Version>,
 }
 
 struct ModioFolder {
     key: String,
+    name: String,
     id: i64,
     json: Vec<u8>,
     files: Vec<(String, PathBuf)>,
@@ -73,35 +83,50 @@ struct ModioFolder {
 
 pub struct Prepared {
     paks: BTreeMap<String, Vec<Replacement>>,
-    game_files: BTreeMap<String, PathBuf>,
+    /// By lower-case path: the path as the mod spells it, and the file to put there.
+    game_files: BTreeMap<String, (String, PathBuf)>,
     modio: Vec<ModioFolder>,
     pub preview: DeployPreview,
+}
+
+/// Whether a path from a plan stays inside the folder it is joined to.
+fn stays_inside(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(':')
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Reads all mods, settles conflicts and lists what has to change. Changes nothing.
 pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Result<Prepared> {
     let mut edits: BTreeMap<String, BTreeMap<String, Edit>> = BTreeMap::new();
-    let mut game_files: BTreeMap<String, (usize, PathBuf)> = BTreeMap::new();
+    let mut game_files: BTreeMap<String, (usize, String, PathBuf)> = BTreeMap::new();
     let mut modio = Vec::new();
     let mut preview = DeployPreview::default();
 
-    let mut add = |pak: &str, entry: &str, at: usize, source: Source| {
+    let mut add = |pak: &str, entry: &str, at: usize, is_base: bool, source: Source| {
         let edit = edits
             .entry(pak.to_lowercase())
             .or_default()
             .entry(normalise(entry))
             .or_insert_with(|| Edit {
                 entry: entry.to_string(),
-                writers: Vec::new(),
+                versions: Vec::new(),
             });
-        // An option replaces the same file of its own mod's base.
-        edit.writers.retain(|(writer, _)| *writer != at);
-        edit.writers.push((at, source));
+        // An option replaces the same file of its own mod's base. Two options are merged like two mods.
+        edit.versions.retain(|v| !(v.writer == at && v.is_base));
+        edit.versions.push(Version {
+            writer: at,
+            is_base,
+            source,
+        });
     };
 
     for (at, item) in mods.iter().enumerate() {
         let mut paks = Vec::new();
-        for file in &item.files {
+        for (position, file) in item.files.iter().enumerate() {
+            let is_base = position < item.base_files;
             let source = item.root.join(&file.source);
             if !source.is_file() {
                 return Err(format!(
@@ -112,7 +137,7 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
             match &file.target {
                 Target::Pak { paks, entry } => {
                     for pak in paks {
-                        add(pak, entry, at, Source::File(source.clone()));
+                        add(pak, entry, at, is_base, Source::File(source.clone()));
                     }
                 }
                 Target::WholePak { pak } => {
@@ -134,6 +159,7 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
                                 pak,
                                 &entry.name.replace('\\', "/"),
                                 at,
+                                is_base,
                                 Source::Entry(theirs.clone(), i),
                             );
                         }
@@ -141,14 +167,21 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
                 }
                 Target::Modio { file } => paks.push((file.clone(), source)),
                 Target::Game { path } => {
-                    if let Some((other, _)) = game_files.insert(path.clone(), (at, source)) {
-                        if other != at {
-                            preview.conflicts.push(FileConflict {
-                                target: path.clone(),
-                                mods: vec![mods[other].name.clone(), item.name.clone()],
-                                merged: false,
-                            });
-                        }
+                    if !stays_inside(path) {
+                        return Err(format!(
+                            "{} tries to write outside the game's folder ({path}), so it was not used. Remove this mod.",
+                            item.name
+                        ));
+                    }
+                    // Windows does not tell upper and lower case apart.
+                    let place = path.replace('\\', "/");
+                    let old = game_files.insert(place.to_lowercase(), (at, place, source));
+                    if let Some((other, ..)) = old.filter(|(other, ..)| *other != at) {
+                        preview.conflicts.push(FileConflict {
+                            target: path.clone(),
+                            mods: vec![mods[other].name.clone(), item.name.clone()],
+                            merged: false,
+                        });
                     }
                 }
             }
@@ -159,6 +192,7 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
                 .extend(paks.iter().map(|(name, _)| format!("{}/{name}", item.name)));
             modio.push(ModioFolder {
                 key: item.key.clone(),
+                name: item.name.clone(),
                 id: item.modio_id,
                 json: item.modio_json.clone(),
                 files: paks,
@@ -186,14 +220,19 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
         let mut replacements = Vec::new();
         for ((_, edit), settled) in edits.into_iter().zip(settled) {
             let Some(settled) = settled? else { continue };
-            if settled.writers.len() > 1 && !edit.entry.ends_with(".str") {
+            let mut names: Vec<String> = settled
+                .writers
+                .iter()
+                .map(|&m| mods[m].name.clone())
+                .collect();
+            names.dedup();
+            if names.len() == 1 && settled.writers.len() > 1 && !settled.merged {
+                names.push(format!("{} (another option)", names[0]));
+            }
+            if names.len() > 1 && !edit.entry.ends_with(".str") {
                 preview.conflicts.push(FileConflict {
                     target: format!("{pak_name}/{}", edit.entry),
-                    mods: settled
-                        .writers
-                        .iter()
-                        .map(|&m| mods[m].name.clone())
-                        .collect(),
+                    mods: names,
                     merged: settled.merged,
                 });
             }
@@ -215,10 +254,39 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
         .sort_by_key(|c| (c.merged, c.target.clone()));
     Ok(Prepared {
         paks,
-        game_files: game_files.into_iter().map(|(p, (_, s))| (p, s)).collect(),
+        game_files: game_files
+            .into_iter()
+            .map(|(key, (_, path, source))| (key, (path, source)))
+            .collect(),
         modio,
         preview,
     })
+}
+
+/// Mods whose paks are already in the game's folder in another version. The game's copy is used.
+pub fn describe_game_copies(prepared: &Prepared, mods_path: &str) -> Vec<String> {
+    let Ok(installed) = modio_folder(mods_path) else {
+        return Vec::new();
+    };
+    let size = |path: &Path| path.metadata().map(|m| m.len()).ok();
+    prepared
+        .modio
+        .iter()
+        .filter(|item| {
+            let folder = installed.join(item.id.to_string());
+            folder.exists()
+                && item
+                    .files
+                    .iter()
+                    .any(|(name, source)| size(&folder.join(name)) != size(source))
+        })
+        .map(|item| {
+            format!(
+                "{}: you are subscribed to this mod in the game, and the game has a different version of it. That version is used. Update it or unsubscribe in the game's mod browser.",
+                item.name
+            )
+        })
+        .collect()
 }
 
 struct Settled {
@@ -238,7 +306,11 @@ fn settle(
 ) -> Result<Option<Settled>> {
     let is_strings = key.ends_with(".str");
     let is_text = is_strings || key.ends_with(".xml");
-    let mut writers: Vec<(usize, &Source)> = edit.writers.iter().map(|(m, s)| (*m, s)).collect();
+    let mut writers: Vec<(usize, &Source)> = edit
+        .versions
+        .iter()
+        .map(|v| (v.writer, &v.source))
+        .collect();
     let mut original = None;
 
     // Many mods ship unchanged copies of files; those must not undo another mod's edits.
@@ -344,9 +416,25 @@ enum Op {
     },
 }
 
+impl Op {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Pak { snapshot } => &snapshot.path,
+            Self::File { path, .. }
+            | Self::Folder { path }
+            | Self::ModFolder { path }
+            | Self::Profile { path, .. } => path,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Journal {
     ops: Vec<Op>,
+    /// Every change was made, so the game may have written to the deployed files.
+    #[serde(default)]
+    is_complete: bool,
 }
 
 pub struct Places<'a> {
@@ -372,7 +460,51 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 fn write_journal(data: &Path, journal: &Journal) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(journal).context(|| "Cannot write the journal")?;
-    write_atomic(&data.join(JOURNAL), &bytes)
+    let path = data.join(JOURNAL);
+    write_atomic(&path, &bytes)?;
+    // The new name must be on disk too: the game can be on another drive, which is written next.
+    sync_file(&path).context(|| "Cannot save the journal")
+}
+
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
+/// Copying keeps the read-only mark, which would block updating or restoring the copy later.
+#[allow(clippy::permissions_set_readonly_false)] // Harmless on Windows, the only platform.
+pub fn clear_read_only(path: &Path) {
+    if let Ok(meta) = path.metadata() {
+        let mut permissions = meta.permissions();
+        if permissions.readonly() {
+            permissions.set_readonly(false);
+            let _ = fs::set_permissions(path, permissions);
+        }
+    }
+}
+
+/// Copies a file and waits until it is really on the disk.
+fn copy_safely(source: &Path, dest: &Path) -> std::io::Result<()> {
+    fs::copy(source, dest)?;
+    clear_read_only(dest);
+    sync_file(dest)
+}
+
+/// Finds out before anything is changed that a file cannot be.
+fn check_writable(path: &Path) -> Result<()> {
+    if path
+        .metadata()
+        .is_ok_and(|meta| meta.permissions().readonly())
+    {
+        return Err(format!(
+            "{} is marked as read-only, so mods cannot be added. Clear “Read-only” in the file's properties.",
+            path.display()
+        ));
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map(|_| ())
+        .context(|| format!("{} cannot be changed", path.display()))
 }
 
 /// Applies the prepared changes. On failure everything already changed is put back.
@@ -394,6 +526,7 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
 
     for pak in prepared.paks.keys() {
         let path = places.game.paks.join(pak);
+        check_writable(&path)?;
         if pak == "initial.pak" {
             keep_original(&path, places.data)?;
         }
@@ -404,13 +537,14 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
 
     let backups = places.data.join("backups").join("session");
     let mut writes: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (relative, source) in &prepared.game_files {
+    for (relative, source) in prepared.game_files.values() {
         let path = places.game.bin.join(relative);
         list_new_folders(&path, &places.game.bin, &mut ops);
         let backup = if path.exists() {
+            check_writable(&path)?;
             fs::create_dir_all(&backups).context(|| "Cannot create the backup folder")?;
             let backup = backups.join(format!("{:04}", writes.len()));
-            fs::copy(&path, &backup).context(|| format!("Cannot back up {}", path.display()))?;
+            copy_safely(&path, &backup).context(|| format!("Cannot back up {}", path.display()))?;
             Some(backup)
         } else {
             None
@@ -422,13 +556,23 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
         });
         writes.push((source.clone(), path));
     }
-    if !prepared.game_files.is_empty() {
-        let log = places.game.bin.join("ReShade.log");
-        if !log.exists() {
+    // ReShade makes these itself. The settings are kept for the next session.
+    if prepared.game_files.keys().any(|p| p.ends_with(".dll")) {
+        for name in ["ReShade.log", "ReShade.ini", "ReShadePreset.ini"] {
+            let path = places.game.bin.join(name);
+            if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {
+                continue;
+            }
+            let kept = name
+                .ends_with(".ini")
+                .then(|| places.data.join("reshade").join(name));
+            if let Some(kept) = kept.as_ref().filter(|k| k.is_file()) {
+                writes.push((kept.clone(), path.clone()));
+            }
             ops.push(Op::File {
-                path: log,
+                path,
                 backup: None,
-                source: None,
+                source: kept,
             });
         }
     }
@@ -441,6 +585,7 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
         if places.profile_config_path.is_empty() || !config.is_file() {
             return Err("The game's profile file was not found, so mod paks cannot be switched on. Start the game once, then check the path in Settings.".into());
         }
+        check_writable(config)?;
         let before = fs::read(config).context(|| "Cannot read the game's profile")?;
         let ids: Vec<i64> = prepared.modio.iter().map(|m| m.id).collect();
         let (after, saved) =
@@ -477,7 +622,11 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
     }
 
     // Nothing has been changed up to here, and nothing may be before the journal is on disk.
-    write_journal(places.data, &Journal { ops })?;
+    let mut journal = Journal {
+        ops,
+        is_complete: false,
+    };
+    write_journal(places.data, &journal)?;
 
     for (pak, replacements) in &prepared.paks {
         patch(&places.game.paks.join(pak), replacements)?;
@@ -488,11 +637,13 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
     for (source, dest) in &writes {
         create_parent(dest)?;
         fs::copy(source, dest).context(|| format!("Cannot write {}", dest.display()))?;
+        clear_read_only(dest);
     }
     if let Some((path, bytes)) = new_profile {
         write_atomic(&path, &bytes)?;
     }
-    Ok(())
+    journal.is_complete = true;
+    write_journal(places.data, &journal)
 }
 
 /// Puts everything back. Returns notes for the user; an error leaves the rest for another attempt.
@@ -504,11 +655,19 @@ pub fn restore(data: &Path) -> Result<Vec<String>> {
     let bytes = fs::read(&path).context(|| "Cannot read the journal")?;
     let mut journal: Journal =
         serde_json::from_slice(&bytes).context(|| "The restore journal is damaged")?;
+    // A missing drive looks the same as deleted files, but its files still hold the mods.
+    if let Some(op) = journal.ops.iter().find(|op| drive_is_missing(op.path())) {
+        return Err(format!(
+            "The drive of {} is not connected. Connect it to restore the game files.",
+            op.path().display()
+        ));
+    }
+    let is_complete = journal.is_complete;
     let mut notes = Vec::new();
     let mut failures = Vec::new();
     let mut remaining = Vec::new();
     while let Some(op) = journal.ops.pop() {
-        match undo(&op, &mut notes) {
+        match undo(&op, is_complete, &mut notes) {
             Ok(()) => {}
             Err(e) => {
                 failures.push(e);
@@ -522,16 +681,38 @@ pub fn restore(data: &Path) -> Result<Vec<String>> {
         return Ok(notes);
     }
     remaining.reverse();
-    write_journal(data, &Journal { ops: remaining })?;
+    write_journal(
+        data,
+        &Journal {
+            ops: remaining,
+            is_complete,
+        },
+    )?;
     Err(failures.join(" "))
 }
 
-fn undo(op: &Op, notes: &mut Vec<String>) -> Result<()> {
+fn drive_is_missing(path: &Path) -> bool {
+    path.ancestors()
+        .last()
+        .is_some_and(|root| root.has_root() && !root.exists())
+}
+
+/// Keeps settings changed in the game (ReShade) with the mod, for next time.
+fn keep_settings(path: &Path, backup: Option<&Path>, source: &Path) {
+    let Ok(now) = fs::read(path) else { return };
+    let same = |other: &Path| fs::read(other).is_ok_and(|bytes| bytes == now);
+    // The same as the backup: an earlier attempt has already put the user's own file back.
+    if !same(source) && !backup.is_some_and(same) {
+        let _ = create_parent(source).and_then(|()| write_atomic(source, &now));
+    }
+}
+
+fn undo(op: &Op, is_complete: bool, notes: &mut Vec<String>) -> Result<()> {
     match op {
         Op::Pak { snapshot } => {
             if !snapshot.restore()? {
                 notes.push(format!(
-                    "{} was changed by a game update, so it was left as it is.",
+                    "{} was replaced by a game update, so it was left as it is.",
                     file_label(&snapshot.path)
                 ));
             }
@@ -541,17 +722,18 @@ fn undo(op: &Op, notes: &mut Vec<String>) -> Result<()> {
             backup,
             source,
         } => {
-            // Settings changed in the game (ReShade) belong to the mod; keep them for next time.
-            if let Some(source) = source {
-                let is_ini = path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("ini"));
-                if is_ini && path.is_file() && source.is_file() {
-                    let _ = fs::copy(path, source);
-                }
+            let is_ini = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ini"));
+            if let Some(source) = source.as_ref().filter(|_| is_ini && is_complete) {
+                keep_settings(path, backup.as_deref(), source);
             }
             if let Some(backup) = backup {
-                fs::copy(backup, path).context(|| format!("Cannot restore {}", path.display()))?;
+                // The folder is gone only if the game was removed.
+                if path.parent().is_some_and(Path::is_dir) {
+                    copy_safely(backup, path)
+                        .context(|| format!("Cannot restore {}", path.display()))?;
+                }
             } else {
                 missing_is_fine(fs::remove_file(path))
                     .context(|| format!("Cannot remove {}", path.display()))?;
@@ -630,7 +812,7 @@ fn keep_original(path: &Path, data: &Path) -> Result<()> {
         return Ok(());
     }
     let temp = copy.with_extension("tmp");
-    fs::copy(path, &temp)
+    copy_safely(path, &temp)
         .and_then(|_| fs::rename(&temp, &copy))
         .context(|| "Cannot back up initial.pak")
 }

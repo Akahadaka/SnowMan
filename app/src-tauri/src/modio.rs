@@ -52,8 +52,8 @@ static CLIENT: LazyLock<Client> = LazyLock::new(|| {
         .user_agent(concat!("SnowMan/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
-        // Limits the silence between two reads, not the length of a download.
-        .timeout(None)
+        // In the blocking client this limits each read, not the length of a download.
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("the HTTP client has a fixed configuration")
 });

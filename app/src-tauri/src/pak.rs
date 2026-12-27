@@ -131,15 +131,17 @@ impl Pak {
         file.seek(SeekFrom::Current(skip))
             .context(|| format!("Cannot read {}", entry.name))?;
         let mut body = file.take(entry.compressed_size);
+        // One byte more than promised is enough to see that an entry lies about its size.
+        let limit = entry.size.saturating_add(1);
         let mut out = Vec::with_capacity(entry.size.min(1 << 28) as usize);
         match entry.method {
-            STORED => body.read_to_end(&mut out),
-            DEFLATED => DeflateDecoder::new(body).read_to_end(&mut out),
+            STORED => body.by_ref().take(limit).read_to_end(&mut out),
+            DEFLATED => DeflateDecoder::new(body).take(limit).read_to_end(&mut out),
             other => return Err(format!("{} uses unknown compression {other}", entry.name)),
         }
         .context(|| format!("Cannot unpack {}", entry.name))?;
         if out.len() as u64 != entry.size {
-            return Err(format!("{} is truncated inside the pak", entry.name));
+            return Err(format!("{} has the wrong size inside the pak", entry.name));
         }
         Ok(out)
     }
@@ -246,22 +248,36 @@ impl PakSnapshot {
     /// Undoes a patch. Returns false when the file is no longer the one that was patched, for example
     /// because Steam updated or repaired it; it is then left alone.
     pub fn restore(&self) -> Result<bool> {
-        let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {
+        // Reading first: an unchanged pak must not fail because it cannot be written to.
+        let mut file = match File::open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(format!("Cannot open {}: {e}", self.path.display())),
         };
-        let len = file.metadata().context(|| "Cannot read pak details")?.len();
-        if len < self.original_len || hash_tail(&mut file, self.original_len)? != self.tail_hash {
+        let meta = file.metadata().context(|| "Cannot read pak details")?;
+        if meta.len() < self.original_len
+            || hash_tail(&mut file, self.original_len)? != self.tail_hash
+        {
             return Ok(false);
         }
-        if len > self.original_len {
-            file.set_len(self.original_len)
-                .and_then(|()| file.sync_all())
-                .context(|| format!("Cannot restore {}", self.path.display()))?;
+        drop(file);
+        let modified = UNIX_EPOCH + Duration::from_millis(self.modified_ms);
+        if meta.len() == self.original_len {
+            // Cosmetic: keeps the original modified date.
+            let _ = OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .and_then(|f| f.set_modified(modified));
+            return Ok(true);
         }
-        // Cosmetic: keeps the original modified date.
-        let _ = file.set_modified(UNIX_EPOCH + Duration::from_millis(self.modified_ms));
+        let file = OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .context(|| format!("Cannot open {}", self.path.display()))?;
+        file.set_len(self.original_len)
+            .and_then(|()| file.sync_all())
+            .context(|| format!("Cannot restore {}", self.path.display()))?;
+        let _ = file.set_modified(modified);
         Ok(true)
     }
 }
@@ -615,6 +631,19 @@ pub mod tests {
         let updated = std::fs::read(&path).unwrap();
         assert!(!snapshot.restore().unwrap());
         assert_eq!(std::fs::read(&path).unwrap(), updated);
+    }
+
+    #[test]
+    fn an_entry_cannot_unpack_to_more_than_it_promises() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bomb.pak");
+        write_pak(&path, &[("a.xml", &[0; 100_000])]);
+        let mut pak = Pak::open(&path).unwrap();
+        pak.entries[0].size = 10;
+        assert!(pak
+            .read(&pak.entries[0])
+            .unwrap_err()
+            .contains("wrong size"));
     }
 
     #[test]

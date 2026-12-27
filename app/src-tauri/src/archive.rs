@@ -15,6 +15,8 @@ const MAX_BYTES: u64 = 40 << 30;
 const MAX_NESTING: usize = 2;
 /// Paks up to this size are opened to see whether they are really a patch for the game's own files.
 const MAX_PATCH_PAK: u64 = 64 << 20;
+/// Entries are unpacked in memory, so one that claims to be huge is not trusted.
+const MAX_PATCH_ENTRY: u64 = 1 << 30;
 const MAX_README: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -38,6 +40,8 @@ fn kind_of(path: &Path) -> Option<Kind> {
 /// Turns a name from an archive into a safe relative path, or `None` if nothing usable is left.
 fn safe_path(name: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
+    // Some archivers escape the separators, which would otherwise be decoded after this check.
+    let name = name.replace("%5C", "/").replace("%5c", "/");
     for part in name.split(['/', '\\', '\u{f05c}']) {
         let part: String = part
             .chars()
@@ -58,10 +62,27 @@ fn safe_path(name: &str) -> Option<PathBuf> {
     (out.components().count() > 0).then_some(out)
 }
 
-struct Writer<'a> {
-    root: &'a Path,
+/// What one mod may still unpack, shared by all archives inside it.
+struct Budget {
     files: usize,
     bytes: u64,
+    /// The limit was reached or the disk is full: nothing more can be unpacked.
+    is_spent: bool,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self {
+            files: MAX_FILES,
+            bytes: MAX_BYTES,
+            is_spent: false,
+        }
+    }
+}
+
+struct Writer<'a> {
+    root: &'a Path,
+    budget: &'a mut Budget,
 }
 
 impl Writer<'_> {
@@ -69,10 +90,11 @@ impl Writer<'_> {
         let Some(relative) = safe_path(name) else {
             return Ok(());
         };
-        self.files += 1;
-        if self.files > MAX_FILES {
+        if self.budget.files == 0 {
+            self.budget.is_spent = true;
             return Err("The archive holds too many files".into());
         }
+        self.budget.files -= 1;
         let path = self.root.join(relative);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).context(|| format!("Cannot create {}", parent.display()))?;
@@ -80,26 +102,26 @@ impl Writer<'_> {
         let mut out = BufWriter::new(
             File::create(&path).context(|| format!("Cannot create {}", path.display()))?,
         );
-        let left = MAX_BYTES - self.bytes;
+        let left = self.budget.bytes;
         let written = std::io::copy(&mut source.take(left + 1), &mut out)
             .and_then(|n| out.flush().map(|()| n))
-            .context(|| format!("Cannot unpack {name}"))?;
+            .map_err(|e| {
+                self.budget.is_spent |= e.kind() == std::io::ErrorKind::StorageFull;
+                format!("Cannot unpack {name}: {e}")
+            })?;
         if written > left {
+            self.budget.is_spent = true;
             return Err("The archive is too large when unpacked".into());
         }
-        self.bytes += written;
+        self.budget.bytes -= written;
         Ok(())
     }
 }
 
-fn unpack_one(source: &Path, dest: &Path) -> Result<()> {
+fn unpack_one(source: &Path, dest: &Path, budget: &mut Budget) -> Result<()> {
     let kind = kind_of(source).ok_or("This is not a ZIP, RAR or 7z archive")?;
     fs::create_dir_all(dest).context(|| format!("Cannot create {}", dest.display()))?;
-    let mut writer = Writer {
-        root: dest,
-        files: 0,
-        bytes: 0,
-    };
+    let mut writer = Writer { root: dest, budget };
     match kind {
         Kind::Zip => {
             let file = File::open(source).context(|| "Cannot open the archive")?;
@@ -160,11 +182,12 @@ fn unpack_one(source: &Path, dest: &Path) -> Result<()> {
 
 /// Unpacks an archive and any archives inside it.
 pub fn unpack(source: &Path, dest: &Path) -> Result<()> {
-    unpack_one(source, dest)?;
-    unpack_nested(dest, 1)
+    let mut budget = Budget::new();
+    unpack_one(source, dest, &mut budget)?;
+    unpack_nested(dest, 1, &mut budget)
 }
 
-fn unpack_nested(folder: &Path, depth: usize) -> Result<()> {
+fn unpack_nested(folder: &Path, depth: usize, budget: &mut Budget) -> Result<()> {
     if depth > MAX_NESTING {
         return Ok(());
     }
@@ -181,11 +204,13 @@ fn unpack_nested(folder: &Path, depth: usize) -> Result<()> {
             continue;
         }
         // A damaged inner archive must not spoil the rest of the mod.
-        if unpack_one(&file, &inner).is_ok() {
-            fs::remove_file(&file).context(|| format!("Cannot remove {}", file.display()))?;
-            unpack_nested(&inner, depth + 1)?;
-        } else {
-            let _ = fs::remove_dir_all(&inner);
+        match unpack_one(&file, &inner, budget) {
+            Ok(()) => {
+                fs::remove_file(&file).context(|| format!("Cannot remove {}", file.display()))?;
+                unpack_nested(&inner, depth + 1, budget)?;
+            }
+            Err(error) if budget.is_spent => return Err(error),
+            Err(_) => drop(fs::remove_dir_all(&inner)),
         }
     }
     Ok(())
@@ -200,7 +225,7 @@ pub fn import(source: &Path, dest: &Path) -> Result<()> {
                 .context(|| "Cannot read the folder")?;
             copy_into(&file, &dest.join(relative))?;
         }
-        return unpack_nested(dest, 1);
+        return unpack_nested(dest, 1, &mut Budget::new());
     }
     // A pak is a zip as well, but it must stay whole.
     if has_extension(source, "pak") {
@@ -214,9 +239,9 @@ fn copy_into(source: &Path, dest: &Path) -> Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).context(|| format!("Cannot create {}", parent.display()))?;
     }
-    fs::copy(source, dest)
-        .map(|_| ())
-        .context(|| format!("Cannot copy {}", source.display()))
+    fs::copy(source, dest).context(|| format!("Cannot copy {}", source.display()))?;
+    crate::deploy::clear_read_only(dest);
+    Ok(())
 }
 
 pub fn has_extension(path: &Path, wanted: &str) -> bool {
@@ -263,6 +288,7 @@ fn relative_name(root: &Path, file: &Path) -> String {
 /// Some authors ship their edits to the game's own files as a small pak. The game does not let a mod
 /// pak replace its files, so these are unpacked and treated as loose files.
 fn unpack_patch_paks(folder: &Path, index: &GameIndex) -> Result<()> {
+    let mut budget = Budget::new();
     for file in walk(folder)? {
         let name = file
             .file_name()
@@ -296,10 +322,12 @@ fn unpack_patch_paks(folder: &Path, index: &GameIndex) -> Result<()> {
         } else {
             dest.join("[media]")
         };
+        if pak.entries.iter().any(|e| e.size > MAX_PATCH_ENTRY) {
+            continue;
+        }
         let mut writer = Writer {
             root: &root,
-            files: 0,
-            bytes: 0,
+            budget: &mut budget,
         };
         for entry in pak
             .entries
@@ -431,13 +459,15 @@ mod tests {
                 ("..\\win.txt", b"2"),
                 ("C:\\abs.txt", b"3"),
                 (".. /space.txt", b"4"),
+                ("..%5C..%5cescaped.txt", b"6"),
                 ("ok/a.txt", b"5"),
             ],
         );
         let dest = dir.path().join("out/deep");
         unpack(&zip, &dest).unwrap();
-        assert_eq!(names(&dest).len(), 5);
-        assert_eq!(names(dir.path()).len(), 6, "nothing outside the folder");
+        assert_eq!(names(&dest).len(), 6);
+        assert!(names(&dest).contains(&"escaped.txt".to_string()));
+        assert_eq!(names(dir.path()).len(), 7, "nothing outside the folder");
     }
 
     #[test]
@@ -456,6 +486,21 @@ mod tests {
         let dest = dir.path().join("out");
         unpack(&outer, &dest).unwrap();
         assert_eq!(names(&dest), ["Option A/[media]/a.xml", "broken.zip"]);
+    }
+
+    #[test]
+    fn inner_archives_share_one_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner.zip");
+        zip_with(&inner, &[("a.xml", &[0; 600])]);
+        let inner = fs::read(&inner).unwrap();
+        let outer = dir.path().join("outer.zip");
+        zip_with(&outer, &[("1.zip", &inner), ("2.zip", &inner)]);
+        let dest = dir.path().join("out");
+        let mut budget = Budget::new();
+        unpack_one(&outer, &dest, &mut budget).unwrap();
+        budget.bytes = 1000;
+        assert!(unpack_nested(&dest, 1, &mut budget).is_err());
     }
 
     #[test]

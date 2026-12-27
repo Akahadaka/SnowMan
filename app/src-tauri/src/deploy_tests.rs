@@ -60,6 +60,7 @@ impl World {
             key: key.into(),
             name: key.to_uppercase(),
             root,
+            base_files: plan.len(),
             files: plan,
             modio_id: 77,
             modio_json: b"{\"id\":77}".to_vec(),
@@ -321,13 +322,14 @@ fn an_unchanged_copy_does_not_undo_another_mod() {
 #[test]
 fn an_option_replaces_the_file_of_its_own_mod() {
     let world = World::new();
-    let item = world.mod_with(
+    let mut item = world.mod_with(
         "one",
         &[
             ("base/b.xml", b"<Base/>", initial(B)),
             ("option/b.xml", b"<Option/>", initial(B)),
         ],
     );
+    item.base_files = 1;
     let preview = world.apply(&[item]).unwrap();
     assert_eq!(world.entry(B).unwrap(), "<Option/>");
     assert!(preview.conflicts.is_empty());
@@ -401,4 +403,144 @@ fn a_mod_the_game_manages_itself_is_only_switched_on() {
     );
     restore(&world.path("data")).unwrap();
     assert_eq!(world.state(), before);
+}
+
+#[test]
+fn two_options_of_one_mod_are_merged() {
+    let world = World::new();
+    let mut item = world.mod_with(
+        "one",
+        &[
+            ("1/a.xml", &truck("x=\"1\"", "x=\"2\""), initial(A)),
+            ("2/a.xml", &truck("y=\"1\"", "y=\"3\""), initial(A)),
+        ],
+    );
+    item.base_files = 0;
+    let preview = world.apply(&[item]).unwrap();
+    let text = world.entry(A).unwrap();
+    assert!(text.contains("x=\"2\"") && text.contains("y=\"3\""));
+    assert!(preview.conflicts.is_empty());
+}
+
+fn in_game_folder(path: &str) -> Target {
+    Target::Game { path: path.into() }
+}
+
+#[test]
+fn nothing_is_written_outside_the_game_folder() {
+    let world = World::new();
+    for path in ["../up.dll", "a/../../up.dll", "C:/up.dll", "/up.dll", ""] {
+        let item = world.mod_with("evil", &[("x.dll", b"x", in_game_folder(path))]);
+        assert!(world.apply(&[item]).is_err(), "{path}");
+        assert!(!has_journal(&world.path("data")));
+    }
+}
+
+#[test]
+fn the_later_mod_wins_whatever_the_case_of_its_file_name() {
+    let world = World::new();
+    let before = world.state();
+    let mods = [
+        world.mod_with("first", &[("a", b"first", in_game_folder("preset.ini"))]),
+        world.mod_with("last", &[("a", b"last", in_game_folder("Preset.ini"))]),
+    ];
+    let preview = world.apply(&mods).unwrap();
+    assert_eq!(preview.conflicts.len(), 1);
+    assert_eq!(
+        fs::read(world.game.bin.join("preset.ini")).unwrap(),
+        b"last"
+    );
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+}
+
+#[test]
+fn a_read_only_pak_stops_the_deploy_before_anything_changes() {
+    let world = World::new();
+    let before = world.state();
+    let pak = world.game.paks.join("initial.pak");
+    let mut permissions = pak.metadata().unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&pak, permissions).unwrap();
+    let error = world.apply(&one_of_each(&world)).unwrap_err();
+    assert!(error.contains("read-only"), "{error}");
+    assert!(!has_journal(&world.path("data")));
+    clear_read_only(&pak);
+    assert_eq!(world.state(), before);
+}
+
+#[test]
+fn a_failed_deploy_leaves_the_mods_own_settings_alone() {
+    let world = World::new();
+    let mods = one_of_each(&world);
+    let prepared = prepare(&mods, &world.game.paks, true).unwrap();
+    // Fails before the game folder's files are written.
+    fs::remove_file(mods[0].root.join("new.xml")).unwrap();
+    let docs = world.path("game/docs");
+    let config = world.path("game/user_profile.cfg");
+    let places = Places {
+        data: &world.path("data"),
+        game: &world.game,
+        mods_path: docs.to_str().unwrap(),
+        profile_config_path: config.to_str().unwrap(),
+    };
+    assert!(apply(prepared, &places).is_err());
+    assert_eq!(fs::read(mods[1].root.join("e.ini")).unwrap(), b"after");
+}
+
+#[test]
+fn settings_made_in_the_game_survive_the_session() {
+    let world = World::new();
+    let before = world.state();
+    let mods = one_of_each(&world);
+    world.apply(&mods).unwrap();
+    fs::write(world.game.bin.join("existing.ini"), "tuned").unwrap();
+    fs::write(world.game.bin.join("ReShade.ini"), "made by ReShade").unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+    assert_eq!(fs::read(mods[1].root.join("e.ini")).unwrap(), b"tuned");
+
+    world.apply(&mods).unwrap();
+    assert_eq!(
+        fs::read(world.game.bin.join("ReShade.ini")).unwrap(),
+        b"made by ReShade"
+    );
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+}
+
+#[test]
+fn an_unplugged_drive_keeps_the_journal() {
+    let Some(free) = ('D'..='Z')
+        .rev()
+        .map(|letter| format!("{letter}:\\"))
+        .find(|root| !Path::new(root).exists())
+    else {
+        return;
+    };
+    let world = World::new();
+    world.apply(&one_of_each(&world)[..1]).unwrap();
+    let journal = world.path("data").join(JOURNAL);
+    let text = fs::read_to_string(&journal).unwrap();
+    let real = serde_json::to_string(&world.game.paks.join("initial.pak")).unwrap();
+    let gone = serde_json::to_string(&format!("{free}game\\initial.pak")).unwrap();
+    assert!(text.contains(&real));
+    fs::write(&journal, text.replace(&real, &gone)).unwrap();
+    let error = restore(&world.path("data")).unwrap_err();
+    assert!(error.contains("not connected"), "{error}");
+    assert!(has_journal(&world.path("data")));
+}
+
+#[test]
+fn says_when_the_games_own_copy_is_used() {
+    let world = World::new();
+    let target = Target::Modio {
+        file: "own.pak".into(),
+    };
+    let mut item = world.mod_with("own", &[("own.pak", b"newer", target)]);
+    item.modio_id = 5;
+    let prepared = prepare(&[item], &world.game.paks, true).unwrap();
+    let docs = world.path("game/docs");
+    let notes = describe_game_copies(&prepared, docs.to_str().unwrap());
+    assert!(notes[0].starts_with("OWN"));
 }

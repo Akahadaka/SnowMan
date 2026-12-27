@@ -1,6 +1,6 @@
 //! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
 
-use crate::analyse::{InstallPlan, Strategy};
+use crate::analyse::{ComponentKind, InstallPlan, Strategy};
 use crate::archive;
 use crate::catalog::Catalog;
 use crate::deploy::{self, DeployMod, Places};
@@ -821,15 +821,20 @@ impl App {
             } else {
                 LOCAL_ID_BASE + i64::from(crc32fast::hash(item.key.as_bytes()) % 99_999_999)
             };
+            let (base, options): (Vec<_>, Vec<_>) = plan
+                .components
+                .into_iter()
+                .filter(|c| InstallPlan::is_on(c, selected))
+                .partition(|c| c.kind == ComponentKind::Base);
             mods.push(DeployMod {
                 key: item.key.clone(),
                 name: item.name.clone(),
                 root,
-                files: plan
-                    .components
-                    .iter()
-                    .filter(|c| InstallPlan::is_on(c, selected))
-                    .flat_map(|c| c.files.clone())
+                base_files: base.iter().map(|c| c.files.len()).sum(),
+                files: base
+                    .into_iter()
+                    .chain(options)
+                    .flat_map(|c| c.files)
                     .collect(),
                 modio_id,
                 modio_json: fs::read(folder.join("modio.json"))
@@ -844,7 +849,11 @@ impl App {
         self.require_idle()?;
         let (settings, folders) = self.game()?;
         let mods = self.deploy_mods(&folders)?;
-        Ok(deploy::prepare(&mods, &folders.paks, settings.smart_merge)?.preview)
+        let prepared = deploy::prepare(&mods, &folders.paks, settings.smart_merge)?;
+        let notes = deploy::describe_game_copies(&prepared, &settings.mods_path);
+        let mut preview = prepared.preview;
+        preview.warnings.extend(notes);
+        Ok(preview)
     }
 
     /// Puts the mods in place, ready for the game to start.
