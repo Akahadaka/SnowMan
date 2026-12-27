@@ -146,7 +146,7 @@ impl Library {
 
     /// Whether a mod is switched on when it is first added.
     fn starts_enabled(plan: &InstallPlan) -> bool {
-        !matches!(plan.strategy, Strategy::Unsupported | Strategy::WholePak)
+        plan.strategy != Strategy::Unsupported && !plan.opt_in
     }
 
     /// Adds a library mod to the active profile, at the end of the load order.
@@ -165,13 +165,15 @@ impl Library {
 
     /// Adds or replaces a mod. Choices made for the old version are kept where they still exist.
     pub fn put_mod(&mut self, item: LibraryMod) {
+        let was_opt_in = self.find(&item.key).is_some_and(|old| old.plan.opt_in);
         for profile in &mut self.profiles {
             for entry in profile.mods.iter_mut().filter(|m| m.key == item.key) {
                 entry.selected = entry
                     .selected
                     .take()
                     .and_then(|ids| valid_selection(&item.plan, &ids));
-                if item.plan.strategy == Strategy::Unsupported {
+                let newly_risky = item.plan.opt_in && !was_opt_in;
+                if item.plan.strategy == Strategy::Unsupported || newly_risky {
                     entry.enabled = false;
                 }
             }
@@ -335,6 +337,7 @@ mod tests {
                 confidence: 1.0,
                 warnings: Vec::new(),
                 readme: String::new(),
+                opt_in: strategy == Strategy::WholePak,
                 components: options
                     .iter()
                     .map(|(id, group)| Component {

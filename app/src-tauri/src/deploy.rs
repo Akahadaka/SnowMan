@@ -8,14 +8,15 @@ use crate::error::{Context, Result};
 use crate::game::GameFolders;
 use crate::merge::{merge_strings, merge_versions, same_content};
 use crate::model::{DeployPreview, FileConflict};
-use crate::pak::{normalise, patch, Content, Pak, PakSnapshot, Replacement};
+use crate::pak::{normalise, patch, Content, Pak, PakEntry, PakSnapshot, Replacement};
 use crate::profile_config::{self, SavedKeys};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 const JOURNAL: &str = "journal.json";
 /// Pak copies of our own, on the same drive as the game's mod folder, so that they can be linked.
@@ -36,7 +37,7 @@ pub struct DeployMod {
 #[derive(Clone)]
 enum Source {
     File(PathBuf),
-    Entry(Rc<Pak>, usize),
+    Entry(Arc<Pak>, usize),
 }
 
 impl Source {
@@ -118,7 +119,7 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
                     let theirs = Pak::open(&source).context(|| item.name.clone())?;
                     let current = Pak::open(&paks_folder.join(pak))?;
                     let lookup = current.lookup();
-                    let theirs = Rc::new(theirs);
+                    let theirs = Arc::new(theirs);
                     for (i, entry) in theirs.entries.iter().enumerate() {
                         let name = normalise(&entry.name);
                         let generated = name.starts_with("[ssl_cache]")
@@ -177,72 +178,28 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
         }
         let pak = Pak::open(&path)?;
         let lookup = pak.lookup();
+        let edits: Vec<(String, Edit)> = edits.into_iter().collect();
+        let settled = in_parallel(&edits, |(key, edit)| {
+            let vanilla = lookup.get(key).map(|&i| &pak.entries[i]);
+            settle(key, edit, &pak, vanilla, smart_merge)
+        });
         let mut replacements = Vec::new();
-        for (key, edit) in edits {
-            let vanilla = lookup.get(&key).map(|&i| &pak.entries[i]);
-            let names = |writers: &[(usize, Source)]| -> Vec<String> {
-                writers.iter().map(|(m, _)| mods[*m].name.clone()).collect()
-            };
-            let mut writers = edit.writers;
-            let is_strings = key.ends_with(".str");
-            // Many mods ship unchanged copies of files; those must not undo another mod's edits.
-            let mut original = None;
-            if let Some(entry) = vanilla {
-                let near = |size: u64| size.abs_diff(entry.size) < entry.size / 10 + 64;
-                let text = key.ends_with(".xml") || is_strings;
-                if writers
-                    .iter()
-                    .any(|(_, s)| s.size() == entry.size || (text && near(s.size())))
-                    || writers.len() > 1
-                    || is_strings
-                {
-                    let bytes = pak.read(entry)?;
-                    let mut kept = Vec::new();
-                    for (m, source) in writers {
-                        let comparable =
-                            source.size() == entry.size || (text && near(source.size()));
-                        if !comparable || !same_content(&bytes, &source.read()?) {
-                            kept.push((m, source));
-                        }
-                    }
-                    writers = kept;
-                    original = Some(bytes);
-                }
-            }
-            let Some((_, last)) = writers.last() else {
-                continue;
-            };
-            let mut content = match last {
-                Source::File(path) => Content::File(path.clone()),
-                Source::Entry(..) => Content::Bytes(last.read()?),
-            };
-            if let (true, Some(original)) = (is_strings, &original) {
-                let versions = writers
-                    .iter()
-                    .map(|(_, s)| s.read())
-                    .collect::<Result<Vec<_>>>()?;
-                content = Content::Bytes(merge_strings(original, &versions));
-            } else if writers.len() > 1 {
-                let mut merged = false;
-                if let (true, Some(original)) = (smart_merge, &original) {
-                    let versions = writers
-                        .iter()
-                        .map(|(_, s)| s.read())
-                        .collect::<Result<Vec<_>>>()?;
-                    if let Some(result) = merge_versions(original, &versions) {
-                        merged = result.clean;
-                        content = Content::Bytes(result.bytes);
-                    }
-                }
+        for ((_, edit), settled) in edits.into_iter().zip(settled) {
+            let Some(settled) = settled? else { continue };
+            if settled.writers.len() > 1 && !edit.entry.ends_with(".str") {
                 preview.conflicts.push(FileConflict {
                     target: format!("{pak_name}/{}", edit.entry),
-                    mods: names(&writers),
-                    merged,
+                    mods: settled
+                        .writers
+                        .iter()
+                        .map(|&m| mods[m].name.clone())
+                        .collect(),
+                    merged: settled.merged,
                 });
             }
             replacements.push(Replacement {
                 name: edit.entry,
-                content,
+                content: settled.content,
             });
         }
         if !replacements.is_empty() {
@@ -262,6 +219,103 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
         modio,
         preview,
     })
+}
+
+struct Settled {
+    content: Content,
+    /// The mods whose version differs from the game's own.
+    writers: Vec<usize>,
+    merged: bool,
+}
+
+/// Decides the content of one entry. `None` means that no mod really changes it.
+fn settle(
+    key: &str,
+    edit: &Edit,
+    pak: &Pak,
+    vanilla: Option<&PakEntry>,
+    smart_merge: bool,
+) -> Result<Option<Settled>> {
+    let is_strings = key.ends_with(".str");
+    let is_text = is_strings || key.ends_with(".xml");
+    let mut writers: Vec<(usize, &Source)> = edit.writers.iter().map(|(m, s)| (*m, s)).collect();
+    let mut original = None;
+
+    // Many mods ship unchanged copies of files; those must not undo another mod's edits.
+    if let Some(entry) = vanilla {
+        let could_match = |source: &Source| {
+            let size = source.size();
+            size == entry.size || (is_text && size.abs_diff(entry.size) < entry.size / 10 + 64)
+        };
+        if writers.len() > 1 || is_strings || writers.iter().any(|(_, s)| could_match(s)) {
+            let bytes = pak.read(entry)?;
+            let mut kept = Vec::new();
+            for (m, source) in writers {
+                if !could_match(source) || !same_content(&bytes, &source.read()?) {
+                    kept.push((m, source));
+                }
+            }
+            writers = kept;
+            original = Some(bytes);
+        }
+    }
+    let Some((_, last)) = writers.last() else {
+        return Ok(None);
+    };
+
+    let read_all = || -> Result<Vec<Vec<u8>>> { writers.iter().map(|(_, s)| s.read()).collect() };
+    let mut merged = false;
+    let mut content = None;
+    match &original {
+        Some(original) if is_strings => {
+            content = Some(Content::Bytes(merge_strings(original, &read_all()?)));
+        }
+        Some(original) if smart_merge && writers.len() > 1 => {
+            if let Some(result) = merge_versions(original, &read_all()?) {
+                merged = result.clean;
+                content = Some(Content::Bytes(result.bytes));
+            }
+        }
+        _ => {}
+    }
+    let content = match (content, last) {
+        (Some(content), _) => content,
+        (None, Source::File(path)) => Content::File(path.clone()),
+        (None, Source::Entry(..)) => Content::Bytes(last.read()?),
+    };
+    Ok(Some(Settled {
+        content,
+        writers: writers.iter().map(|(m, _)| *m).collect(),
+        merged,
+    }))
+}
+
+/// Maps a list on all processor cores, keeping its order.
+fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, usize::from);
+    let mut results: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.min(items.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(at) else {
+                            return done;
+                        };
+                        done.push((at, work(item)));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("merging does not panic"))
+            .collect()
+    });
+    results.sort_by_key(|(at, _)| *at);
+    results.into_iter().map(|(_, r)| r).collect()
 }
 
 #[derive(Debug, Serialize, Deserialize)]

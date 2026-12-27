@@ -6,10 +6,11 @@ import type {
   DeployPreview,
   DetectedGame,
   ImportResult,
+  LibraryMod,
   Settings,
   TaskProgress,
 } from './backend.types';
-import { findActiveProfile, listInstalledMods } from './installed-mods';
+import { findActiveProfile, listInstalledMods, listModsOutsideProfile } from './installed-mods';
 import { describeLaunchReadiness } from './launch-readiness';
 import { moveProfileMod } from './load-order';
 import { NotificationStore } from './notification.store';
@@ -53,6 +54,11 @@ export class AppStateStore {
   readonly installedMods = computed(() => {
     const state = this.current();
     return state ? listInstalledMods(state) : [];
+  });
+  /** Mods that only other profiles use. */
+  readonly modsOutsideProfile = computed(() => {
+    const state = this.current();
+    return state ? listModsOutsideProfile(state) : [];
   });
   readonly installedByModioId = computed(
     () =>
@@ -141,6 +147,11 @@ export class AppStateStore {
 
   setModEnabled(key: string, enabled: boolean): Promise<boolean> {
     return this.change('set_mod_enabled', `enable:${key}`, { key, enabled });
+  }
+
+  /** Mods that can do harm stay off until the user turns them on knowingly. */
+  addToProfile(mod: LibraryMod): Promise<boolean> {
+    return this.setModEnabled(mod.key, !mod.plan.optIn);
   }
 
   setAllEnabled(enabled: boolean): Promise<boolean> {
@@ -305,6 +316,9 @@ export class AppStateStore {
   }
 
   private applyState(state: AppState): void {
+    if (state.revision < (this.current()?.revision ?? 0)) {
+      return;
+    }
     const wasBusy = this.isLocked();
     this.current.set(state);
     if (wasBusy && state.session.phase === 'idle' && state.session.message) {

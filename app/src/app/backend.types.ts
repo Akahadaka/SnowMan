@@ -40,6 +40,8 @@ export interface InstallPlan {
   warnings: string[];
   /** The mod's own readme, if it ships one. */
   readme: string;
+  /** Can do harm (program code, complete game files), so it stays off until the user turns it on. */
+  optIn: boolean;
 }
 
 export interface LibraryMod {
@@ -93,6 +95,8 @@ export interface AccountState {
 }
 
 export interface AppState {
+  /** Grows with every snapshot. Events and command results can arrive out of order. */
+  revision: number;
   settings: Settings;
   profiles: Profile[];
   activeProfileId: string;
@@ -102,6 +106,8 @@ export interface AppState {
   /** False until the install path has been verified on disk. */
   gameReady: boolean;
   gameProblem: string;
+  /** The last session could not put the game's files back; `restore_game` tries again. */
+  needsRestore: boolean;
   dataPath: string;
   appVersion: string;
 }

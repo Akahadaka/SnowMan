@@ -1,7 +1,9 @@
 //! Combines several mods' versions of one text file, using the game's own version as the reference.
 
-use diffy::{ConflictStyle, MergeOptions};
+use imara_diff::intern::InternedInput;
+use imara_diff::{diff, Algorithm};
 use std::collections::HashMap;
+use std::ops::Range;
 
 const MAX_TEXT: usize = 8 << 20;
 
@@ -36,18 +38,15 @@ pub fn merge_versions(original: &[u8], versions: &[Vec<u8>]) -> Option<Merged> {
     let (first, rest) = versions.split_first()?;
     let mut merged = first.clone();
     let mut clean = true;
-    let checkable = is_balanced(&original) && versions.iter().all(|v| is_balanced(v));
+    // Some authors' own files have faults the game accepts; merging must not add any.
+    let checks: Vec<fn(&str) -> bool> = [is_balanced as fn(&str) -> bool, has_unique_attributes]
+        .into_iter()
+        .filter(|check| check(&original) && versions.iter().all(|v| check(v)))
+        .collect();
     for next in rest {
-        let mut options = MergeOptions::new();
-        options.set_conflict_style(ConflictStyle::Merge);
-        let mut candidate = match options.merge(&original, &merged, next) {
-            Ok(text) => text,
-            Err(conflicted) => {
-                clean = false;
-                keep_theirs(&conflicted)
-            }
-        };
-        if checkable && !is_balanced(&candidate) {
+        let (mut candidate, without_conflict) = merge_lines(&original, &merged, next);
+        clean &= without_conflict;
+        if !checks.iter().all(|check| check(&candidate)) {
             // Line-based merging broke the XML; the later mod wins outright.
             clean = false;
             candidate.clone_from(next);
@@ -60,35 +59,107 @@ pub fn merge_versions(original: &[u8], versions: &[Vec<u8>]) -> Option<Merged> {
     })
 }
 
-/// Resolves conflict markers in favour of the second side.
-fn keep_theirs(text: &str) -> String {
-    #[derive(PartialEq)]
-    enum Side {
-        Both,
-        Ours,
-        Theirs,
-    }
-    let mut side = Side::Both;
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        match side {
-            Side::Both if line.starts_with("<<<<<<< ") => side = Side::Ours,
-            Side::Ours if line.starts_with("=======") => side = Side::Theirs,
-            Side::Theirs if line.starts_with(">>>>>>> ") => side = Side::Both,
-            Side::Ours => {}
-            Side::Both | Side::Theirs => out.push_str(line),
-        }
-    }
-    out
+/// A run of lines in the original and what one version has in its place.
+struct Hunk<'a> {
+    old: Range<usize>,
+    new: &'a [&'a str],
 }
 
-/// Checks that tags open and close in order. The game's files are not strict XML, so nothing else is
-/// checked.
-fn is_balanced(text: &str) -> bool {
-    let mut open: Vec<&str> = Vec::new();
+fn hunks<'a>(old: &[&str], new: &'a [&'a str]) -> Vec<Hunk<'a>> {
+    let mut input = InternedInput::default();
+    input.update_before(old.iter().copied());
+    input.update_after(new.iter().copied());
+    let mut found = Vec::new();
+    // Histogram stays fast when almost every line differs, as in regenerated files.
+    diff(
+        Algorithm::Histogram,
+        &input,
+        |old: Range<u32>, new_range: Range<u32>| {
+            found.push(Hunk {
+                old: old.start as usize..old.end as usize,
+                new: &new[new_range.start as usize..new_range.end as usize],
+            });
+        },
+    );
+    found
+}
+
+fn collide(a: &Range<usize>, b: &Range<usize>) -> bool {
+    if a.is_empty() || b.is_empty() {
+        // Two insertions at one place, or one at the edge of a change, have no clear order.
+        a.start <= b.end && b.start <= a.end
+    } else {
+        a.start < b.end && b.start < a.end
+    }
+}
+
+/// Three-way merge. Where both sides changed the same lines differently, `theirs` is used and the
+/// second result is false.
+fn merge_lines(original: &str, ours: &str, theirs: &str) -> (String, bool) {
+    fn lines(text: &str) -> Vec<&str> {
+        text.split_inclusive('\n').collect()
+    }
+    let (old, ours, theirs) = (lines(original), lines(ours), lines(theirs));
+    let (ours, theirs) = (hunks(&old, &ours), hunks(&old, &theirs));
+    // One side's version of a stretch of the original.
+    let render = |span: &Range<usize>, side: &[Hunk]| -> String {
+        let mut at = span.start;
+        let mut out = String::new();
+        for hunk in side {
+            out.extend(old[at..hunk.old.start].iter().copied());
+            out.extend(hunk.new.iter().copied());
+            at = hunk.old.end;
+        }
+        out.extend(old[at..span.end].iter().copied());
+        out
+    };
+
+    let (mut i, mut j, mut at) = (0, 0, 0);
+    let mut out = String::with_capacity(original.len());
+    let mut clean = true;
+    while i < ours.len() || j < theirs.len() {
+        let (from_i, from_j) = (i, j);
+        let starts = |h: Option<&Hunk>| h.map_or(usize::MAX, |h| h.old.start);
+        let mut span = if starts(ours.get(i)) <= starts(theirs.get(j)) {
+            i += 1;
+            ours[i - 1].old.clone()
+        } else {
+            j += 1;
+            theirs[j - 1].old.clone()
+        };
+        // Take in everything that touches the stretch, from either side.
+        loop {
+            if ours.get(i).is_some_and(|h| collide(&span, &h.old)) {
+                span.end = span.end.max(ours[i].old.end);
+                i += 1;
+            } else if theirs.get(j).is_some_and(|h| collide(&span, &h.old)) {
+                span.end = span.end.max(theirs[j].old.end);
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        out.extend(old[at..span.start].iter().copied());
+        at = span.end;
+        let (mine, other) = (&ours[from_i..i], &theirs[from_j..j]);
+        if other.is_empty() {
+            out.push_str(&render(&span, mine));
+        } else {
+            let text = render(&span, other);
+            clean &= mine.is_empty() || render(&span, mine) == text;
+            out.push_str(&text);
+        }
+    }
+    out.extend(old[at..].iter().copied());
+    (out, clean)
+}
+
+/// The text of every tag, without brackets. Comments and declarations are skipped. The last item is an
+/// error if the markup ends in the middle of something.
+fn tags(text: &str) -> impl Iterator<Item = std::result::Result<&str, ()>> {
     let mut rest = text;
-    while let Some(at) = rest.find('<') {
-        rest = &rest[at..];
+    std::iter::from_fn(move || loop {
+        rest = &rest[rest.find('<')?..];
         let skip = [
             ("<!--", "-->"),
             ("<![CDATA[", "]]>"),
@@ -98,44 +169,71 @@ fn is_balanced(text: &str) -> bool {
         .iter()
         .find(|(start, _)| rest.starts_with(start));
         if let Some((_, end)) = skip {
-            match rest.find(end) {
-                Some(close) => rest = &rest[close + end.len()..],
-                None => return false,
-            }
+            let Some(close) = rest.find(end) else {
+                rest = "";
+                return Some(Err(()));
+            };
+            rest = &rest[close + end.len()..];
             continue;
         }
         let mut quote = None;
-        let end = rest
-            .char_indices()
-            .skip(1)
-            .find(|&(_, c)| match (quote, c) {
-                (Some(q), c) if q == c => {
-                    quote = None;
-                    false
-                }
-                (None, '"' | '\'') => {
-                    quote = Some(c);
-                    false
-                }
-                (None, '>') => true,
-                _ => false,
-            });
-        let Some((end, _)) = end else { return false };
+        let end = rest.char_indices().skip(1).find(|&(_, c)| {
+            match quote {
+                Some(q) if q == c => quote = None,
+                None if c == '"' || c == '\'' => quote = Some(c),
+                None => return c == '>',
+                Some(_) => {}
+            }
+            false
+        });
+        let Some((end, _)) = end else {
+            rest = "";
+            return Some(Err(()));
+        };
         let tag = &rest[1..end];
         rest = &rest[end + 1..];
-        let name = |t: &'_ str| {
-            t.find(|c: char| c.is_whitespace() || c == '/')
-                .unwrap_or(t.len())
-        };
+        return Some(Ok(tag));
+    })
+}
+
+fn is_balanced(text: &str) -> bool {
+    let mut open: Vec<&str> = Vec::new();
+    for tag in tags(text) {
+        let Ok(tag) = tag else { return false };
         if let Some(closing) = tag.strip_prefix('/') {
             if open.pop() != Some(closing.trim()) {
                 return false;
             }
         } else if !tag.ends_with('/') {
-            open.push(&tag[..name(tag)]);
+            open.push(tag.split_whitespace().next().unwrap_or_default());
         }
     }
     open.is_empty()
+}
+
+fn has_unique_attributes(text: &str) -> bool {
+    tags(text).flatten().all(|tag| !repeats_an_attribute(tag))
+}
+
+fn repeats_an_attribute(tag: &str) -> bool {
+    let mut names = Vec::new();
+    let mut rest = tag;
+    while let Some((before, after)) = rest.split_once('=') {
+        let name = before.split_whitespace().last().unwrap_or_default();
+        if names.contains(&name) {
+            return true;
+        }
+        names.push(name);
+        let value = after.trim_start();
+        let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            return false;
+        };
+        let Some((_, next)) = value[1..].split_once(quote) else {
+            return false;
+        };
+        rest = next;
+    }
+    false
 }
 
 /// The game's language files: one `KEY<tabs>"text"` per line, in UTF-16 or UTF-8.
@@ -232,7 +330,6 @@ mod tests {
         let (text, clean) = merge(&[a, b]);
         assert!(!clean);
         assert!(text.contains("x=\"9\"") && text.contains("y=\"2\""));
-        assert!(!text.contains("<<<<") && !text.contains("===="));
     }
 
     #[test]
@@ -247,6 +344,31 @@ mod tests {
     }
 
     #[test]
+    fn neighbouring_lines_and_equal_changes_merge_cleanly() {
+        let (text, clean) = merge_lines("a\nb\nc\n", "A\nb\nc\n", "a\nB\nc\n");
+        assert_eq!((text.as_str(), clean), ("A\nB\nc\n", true));
+        let (text, clean) = merge_lines("a\nb\n", "a\nx\nb\n", "a\nx\nb\nc\n");
+        assert_eq!((text.as_str(), clean), ("a\nx\nb\nc\n", true));
+        // Deleting what the other changed is a real conflict.
+        let (text, clean) = merge_lines("a\nb\nc\n", "a\nc\n", "a\nB\nc\n");
+        assert_eq!((text.as_str(), clean), ("a\nB\nc\n", false));
+        assert_eq!(merge_lines("a", "a", "b"), ("b".to_string(), true));
+    }
+
+    #[test]
+    fn files_that_differ_everywhere_do_not_take_long() {
+        let version = |n: usize| -> Vec<u8> {
+            (0..12_000)
+                .map(|i| format!("<A v=\"{n}-{}\"/>\n", i * n))
+                .collect::<String>()
+                .into()
+        };
+        let started = std::time::Instant::now();
+        assert!(merge_versions(&version(1), &[version(2), version(3)]).is_some());
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
     fn binary_files_are_not_merged() {
         assert!(merge_versions(b"\0\x01", &[b"\0\x02".to_vec(), b"\0\x03".to_vec()]).is_none());
     }
@@ -256,6 +378,8 @@ mod tests {
         assert!(is_balanced("<?xml?><!-- <x> --><A b=\"a>b\"><C/></A>"));
         assert!(!is_balanced("<A><B></A></B>"));
         assert!(!is_balanced("<A>"));
+        assert!(has_unique_attributes("<A x=\"x=1 y=2\" y='1'/>"));
+        assert!(!has_unique_attributes("<A x=\"1\"\n y=\"1\"\n x = \"2\"/>"));
     }
 
     #[test]

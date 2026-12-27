@@ -12,6 +12,7 @@ use std::time::Duration;
 
 pub const GAME_ID: i64 = 306;
 const API: &str = "https://g-306.modapi.io/v1";
+const NOT_FOUND: &str = "This mod is no longer on mod.io.";
 pub const PAGE_SIZE: u32 = 100;
 /// Set at build time for official releases, so that players need no key of their own.
 const BUILT_IN_KEY: Option<&str> = option_env!("MODIO_API_KEY");
@@ -79,7 +80,7 @@ fn send(request: RequestBuilder) -> Result<Response> {
         StatusCode::UNAUTHORIZED => {
             "mod.io did not accept the sign-in or API key. Check it in Settings.".into()
         }
-        StatusCode::NOT_FOUND => "This mod is no longer on mod.io.".into(),
+        StatusCode::NOT_FOUND => NOT_FOUND.into(),
         StatusCode::TOO_MANY_REQUESTS => "mod.io is busy. Try again in a minute.".into(),
         _ => format!(
             "mod.io answered with an error ({}). {detail}",
@@ -229,7 +230,14 @@ pub fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, u64)) -> R
     if !is_modio_address(url) {
         return Err("This mod has no download on mod.io.".into());
     }
-    let mut response = send(CLIENT.get(url).header("X-Modio-Platform", "Windows"))?;
+    let mut response =
+        send(CLIENT.get(url).header("X-Modio-Platform", "Windows")).map_err(|e| {
+            if e == NOT_FOUND {
+                "This file has been replaced on mod.io. Refresh the catalogue and try again.".into()
+            } else {
+                e
+            }
+        })?;
     let total = response.content_length().unwrap_or(0);
     let mut file = std::fs::File::create(dest).context(|| "Cannot save the download")?;
     let mut buffer = vec![0; 1 << 18];

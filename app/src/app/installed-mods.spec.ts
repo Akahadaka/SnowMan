@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createTestMod, createTestState } from './backend.test-data';
-import { filterInstalledMods, findActiveProfile, listInstalledMods } from './installed-mods';
+import {
+  filterInstalledMods,
+  findActiveProfile,
+  listInstalledMods,
+  listModsOutsideProfile,
+} from './installed-mods';
 
 const state = createTestState([
   createTestMod('a', { name: 'Mud &amp; Tyres', author: 'Ivan', tags: ['Truck'] }),
@@ -29,6 +34,16 @@ describe('listInstalledMods', () => {
     const lost = createTestState([], { activeProfileId: 'nope' });
     expect(findActiveProfile(lost)).toBeNull();
     expect(listInstalledMods(lost)).toEqual([]);
+  });
+});
+
+describe('listModsOutsideProfile', () => {
+  it('offers usable mods from other profiles', () => {
+    const broken = createTestMod('broken');
+    broken.plan.strategy = 'unsupported';
+    const other = createTestState([createTestMod('here'), createTestMod('elsewhere'), broken]);
+    other.profiles[0].mods = other.profiles[0].mods.slice(0, 1);
+    expect(listModsOutsideProfile(other).map((mod) => mod.key)).toEqual(['elsewhere']);
   });
 });
 

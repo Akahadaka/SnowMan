@@ -25,6 +25,14 @@ export function listInstalledMods(state: AppState): InstalledMod[] {
   });
 }
 
+/** Usable library mods that the active profile does not have. */
+export function listModsOutsideProfile(state: AppState): LibraryMod[] {
+  const inProfile = new Set(findActiveProfile(state)?.mods.map((mod) => mod.key));
+  return state.library.filter(
+    (mod) => !inProfile.has(mod.key) && mod.plan.strategy !== 'unsupported',
+  );
+}
+
 export function needsAttention(item: InstalledMod): boolean {
   return (
     item.mod.updateAvailable ||

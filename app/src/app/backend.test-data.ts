@@ -14,7 +14,14 @@ export function createTestMod(key: string, patch: Partial<LibraryMod> = {}): Lib
     tags: [],
     installedAt: '2026-01-01T00:00:00Z',
     sizeBytes: 1,
-    plan: { strategy: 'pakOverlay', components: [], confidence: 1, warnings: [], readme: '' },
+    plan: {
+      strategy: 'pakOverlay',
+      components: [],
+      confidence: 1,
+      warnings: [],
+      readme: '',
+      optIn: false,
+    },
     updateAvailable: false,
     ...patch,
   };
@@ -26,6 +33,8 @@ export function createTestState(
   patch: Partial<AppState> = {},
 ): AppState {
   return {
+    revision: 0,
+    needsRestore: false,
     settings: {
       installPath: 'C:\\Games\\SnowRunner',
       store: 'steam',

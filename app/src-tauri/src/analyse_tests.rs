@@ -194,6 +194,7 @@ fn recognises_a_complete_game_pak() {
     let p = plan(&["put in paks/initial.pak"]);
     assert_eq!(p.strategy, Strategy::WholePak);
     assert_eq!(entries(&p.components[0]), ["whole:initial.pak"]);
+    assert!(p.opt_in);
     assert!(!p.warnings.is_empty());
 }
 
@@ -214,6 +215,8 @@ fn puts_reshade_beside_the_game() {
             "game:reshade-shaders/Shaders/a.fx"
         ]
     );
+    assert!(p.opt_in, "a DLL is code");
+    assert!(!plan(&["My ReShade preset.ini"]).opt_in);
 }
 
 #[test]

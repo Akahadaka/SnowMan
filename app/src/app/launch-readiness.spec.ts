@@ -33,6 +33,14 @@ describe('describeLaunchReadiness', () => {
     });
   });
 
+  it('asks for a restore before anything else', () => {
+    const state = createTestState([createTestMod('a')], { needsRestore: true });
+    expect(describeLaunchReadiness(state)).toMatchObject({
+      canStartModded: false,
+      canStartVanilla: false,
+    });
+  });
+
   it('blocks both launches during a session, whatever else is wrong', () => {
     const state = createTestState([createTestMod('a')], {
       gameReady: false,

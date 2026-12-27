@@ -37,6 +37,9 @@ export function describeLaunchReadiness(state: AppState): LaunchReadiness {
   if (state.session.phase !== 'idle') {
     return blocked(state.session.message || describePhase(state.session.phase), false);
   }
+  if (state.needsRestore) {
+    return blocked('Mods from the last session are still in the game files.', false);
+  }
   if (!state.gameReady) {
     return blocked(state.gameProblem || 'SnowMan does not know where SnowRunner is yet.', true);
   }

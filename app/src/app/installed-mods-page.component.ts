@@ -5,6 +5,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@a
 import { RouterLink } from '@angular/router';
 import { AppStateStore } from './app-state.store';
 import type { ImportResult } from './backend.types';
+import { DecodeEntitiesPipe } from './decode-entities.pipe';
 import { DeployPreviewDialogComponent } from './deploy-preview-dialog.component';
 import { DIALOGS } from './dialog.bridge';
 import { pluralise } from './display-format';
@@ -19,6 +20,7 @@ import { NotificationStore } from './notification.store';
 @Component({
   selector: 'app-installed-mods-page',
   imports: [
+    DecodeEntitiesPipe,
     CdkDrag,
     CdkDropList,
     CdkMenu,

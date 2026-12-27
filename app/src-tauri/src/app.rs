@@ -47,6 +47,8 @@ pub struct App {
     busy: Mutex<HashSet<String>>,
     /// Held while mod files or the game's files are changed.
     files: Mutex<()>,
+    /// Number of the last state snapshot. Held while one is taken.
+    revision: Mutex<u64>,
     emit: Emit,
 }
 
@@ -125,6 +127,7 @@ impl App {
             session: Mutex::default(),
             busy: Mutex::default(),
             files: Mutex::default(),
+            revision: Mutex::default(),
             data,
             documents,
             secret_service,
@@ -184,6 +187,8 @@ impl App {
     // ----- state
 
     pub fn state(&self) -> AppState {
+        let mut revision = lock(&self.revision);
+        *revision += 1;
         let library = lock(&self.library).clone();
         let session = lock(&self.session).clone();
         let credentials = lock(&self.credentials).clone();
@@ -197,6 +202,8 @@ impl App {
                     .is_some_and(|c| c.installable && c.file_id > item.file_id);
         }
         AppState {
+            revision: *revision,
+            needs_restore: session.phase == SessionPhase::Idle && deploy::has_journal(&self.data),
             settings: library.settings,
             profiles: library.profiles,
             active_profile_id: library.active_profile_id,
@@ -908,7 +915,8 @@ impl App {
             }
         }
         if running {
-            self.set_session(SessionPhase::Running, modded, "The game is running");
+            self.log("The game is running");
+            self.set_session(SessionPhase::Running, modded, "");
             // Steam can start the game twice; only a lasting absence means it was closed.
             let mut absent = 0;
             while absent < 3 {
@@ -977,7 +985,7 @@ impl App {
             return false;
         }
         if game::is_running() {
-            self.set_session(SessionPhase::Running, true, "The game is running");
+            self.set_session(SessionPhase::Running, true, "");
             return true;
         }
         self.log("Restoring after an interrupted session");

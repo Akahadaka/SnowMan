@@ -45,6 +45,7 @@ export function planFor(strategy: Strategy, patch: Partial<InstallPlan> = {}): I
     confidence: 0.95,
     warnings: [],
     readme: '',
+    optIn: strategy === 'wholePak',
     ...patch,
   };
 }
@@ -214,7 +215,9 @@ export function createFakeState(scenario: string): AppState {
     gameReady: isFound && !isBroken,
     gameProblem: isBroken ? 'initial.pak was not found in the game folder.' : '',
     dataPath: 'C:\\Users\\driver\\AppData\\Roaming\\SnowMan',
-    appVersion: '0.13.0-dev',
+    needsRestore: scenario === 'unrestored',
+    revision: 0,
+    appVersion: '0.2.0-dev',
   };
 }
 

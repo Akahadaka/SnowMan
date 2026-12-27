@@ -116,6 +116,8 @@ pub struct AccountState {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
+    /// Grows with every snapshot. Events and command results can arrive out of order.
+    pub revision: u64,
     pub settings: Settings,
     pub profiles: Vec<Profile>,
     pub active_profile_id: String,
@@ -124,6 +126,7 @@ pub struct AppState {
     pub account: AccountState,
     pub game_ready: bool,
     pub game_problem: String,
+    pub needs_restore: bool,
     pub data_path: String,
     pub app_version: String,
 }

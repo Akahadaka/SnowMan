@@ -25,7 +25,8 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  *
  * Open the app with `?fake=<scenario>` to start somewhere else:
  * `setup` (game not found), `empty` (nothing installed, no catalogue, no credentials),
- * `broken` (the game folder is wrong) or `running` (a modded session is open).
+ * `broken` (the game folder is wrong), `running` (a modded session is open) or `unrestored` (the last
+ * session's files could not be put back).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -278,7 +279,10 @@ class FakeBackend implements BackendBridge {
       return this.state;
     },
     restore_game: async () => {
-      this.patch({ session: { phase: 'restoring', modded: true, message: '' } });
+      this.patch({
+        needsRestore: false,
+        session: { phase: 'restoring', modded: true, message: '' },
+      });
       await wait(1500);
       return this.setSession({ phase: 'idle', modded: false, message: 'Game files restored.' });
     },
@@ -304,7 +308,7 @@ class FakeBackend implements BackendBridge {
   }
 
   private patch(patch: Partial<AppState>): AppState {
-    this.state = { ...this.state, ...patch };
+    this.state = { ...this.state, ...patch, revision: this.state.revision + 1 };
     this.emit('state-changed', this.state);
     return this.state;
   }

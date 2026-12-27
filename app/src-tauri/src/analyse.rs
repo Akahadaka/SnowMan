@@ -76,6 +76,9 @@ pub struct InstallPlan {
     pub confidence: f32,
     pub warnings: Vec<String>,
     pub readme: String,
+    /// Can do harm, so the mod stays off until the user turns it on.
+    #[serde(default)]
+    pub opt_in: bool,
 }
 
 impl InstallPlan {
@@ -260,6 +263,7 @@ fn unsupported(reason: &str, archive: &Archive, confidence: f32) -> InstallPlan 
         confidence,
         warnings: vec![reason.to_string()],
         readme: archive.readme.to_string(),
+        opt_in: false,
     }
 }
 
@@ -460,6 +464,7 @@ fn plan_mod_paks(archive: &Archive, paks: &[&Payload]) -> Option<InstallPlan> {
         confidence: 0.95,
         warnings: Vec::new(),
         readme: archive.readme.to_string(),
+        opt_in: false,
     })
 }
 
@@ -474,7 +479,8 @@ fn plan_game_paks(archive: &Archive, paks: &[&Payload], index: &GameIndex) -> In
     // A pak with only a few entries is a patch, not a full replacement from an older game version.
     let partial = by_folder.values().flatten().all(|f| {
         (archive.list_pak)(f.source).is_some_and(|entries| {
-            entries.len() * 2 < index.pak_size(&file_name(&f.path).to_lowercase())
+            let whole = index.pak_size(&file_name(&f.path).to_lowercase());
+            entries.len() * 10 < whole && !entries.iter().any(|e| e == "pak.load_list")
         })
     });
     let strategy = if partial {
@@ -528,6 +534,7 @@ fn plan_game_paks(archive: &Archive, paks: &[&Payload], index: &GameIndex) -> In
         confidence: if partial { 0.8 } else { 0.4 },
         warnings,
         readme: archive.readme.to_string(),
+        opt_in: !partial,
     }
 }
 
@@ -589,9 +596,10 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
     };
 
     let mut warnings = Vec::new();
+    let opt_in = !loaders.is_empty();
     let components = if !loaders.is_empty() {
         warnings.push(
-            "This mod adds program code that the game loads (a DLL). Only use it if you trust the author."
+            "This mod adds program code that the game loads (a DLL). Only use it if you trust the author. It is off until you turn it on."
                 .to_string(),
         );
         let roots: Vec<String> = loaders.into_iter().collect();
@@ -645,6 +653,7 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
         confidence: 0.75,
         warnings,
         readme: archive.readme.to_string(),
+        opt_in,
     })
 }
 
@@ -925,6 +934,7 @@ fn plan_overlay(archive: &Archive, files: &[&Payload], index: &GameIndex) -> Opt
         },
         warnings,
         readme: archive.readme.to_string(),
+        opt_in: dump,
     })
 }
 

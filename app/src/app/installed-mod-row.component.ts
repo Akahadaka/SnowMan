@@ -99,9 +99,10 @@ export class InstalledModRowComponent {
     const isConfirmed = await this.prompts.confirm({
       title: `Uninstall ${this.name()}?`,
       message:
-        this.item().mod.modioId > 0
+        'This removes it from every profile. To keep it for others, switch it off instead. ' +
+        (this.item().mod.modioId > 0
           ? 'You can install it again from the Online page.'
-          : 'It was imported from your computer, so you need the original file to get it back.',
+          : 'It was imported from your computer, so you need the original file to get it back.'),
       confirmLabel: 'Uninstall',
       isDangerous: true,
     });

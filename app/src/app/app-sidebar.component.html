@@ -64,6 +64,16 @@
           <a class="link font-semibold" routerLink="/settings">Open Settings</a>
         }
       </p>
+      @if (store.state()?.needsRestore) {
+        <button
+          type="button"
+          class="btn btn-warning btn-sm"
+          [disabled]="store.isPending('restore_game')"
+          (click)="store.restoreGame()"
+        >
+          Restore game files
+        </button>
+      }
     </div>
   }
 
