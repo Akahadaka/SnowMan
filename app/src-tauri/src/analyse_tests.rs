@@ -270,6 +270,18 @@ fn different_game_paks_belong_together() {
     assert_eq!(p.components[1].kind, ComponentKind::Addon);
     assert!(!p.components[1].default_on);
 
+    let p = plan(&["Extra fuel/initial.pak", "Extra looks/shared.pak"]);
+    assert_eq!(p.components.len(), 1, "extras alone are the mod");
+    assert_eq!(p.components[0].files.len(), 2);
+
+    let p = plan(&["v1/initial.pak", "v2/initial.pak", "Optional/shared.pak"]);
+    let extra = &p.components[0];
+    assert_eq!(
+        (extra.kind, extra.default_on),
+        (ComponentKind::Addon, false)
+    );
+    assert_eq!(p.components.len(), 3);
+
     let p = plan(&["1/initial.pak", "2/initial.pak", "2/shared.pak"]);
     let kinds: Vec<_> = p.components.iter().map(|c| c.kind).collect();
     assert_eq!(kinds, [ComponentKind::Variant, ComponentKind::Variant]);

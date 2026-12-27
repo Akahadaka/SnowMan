@@ -97,7 +97,7 @@ impl Library {
         self.mods.iter().find(|m| m.key == key)
     }
 
-    fn profile(&self, id: &str) -> Option<&Profile> {
+    pub fn profile(&self, id: &str) -> Option<&Profile> {
         self.profiles.iter().find(|p| p.id == id)
     }
 

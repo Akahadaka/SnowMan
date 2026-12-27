@@ -378,5 +378,12 @@ fn an_interrupted_session_can_be_given_up() {
     w.app.set_session(SessionPhase::Idle, false, "");
     assert!(w.app.state().needs_restore);
     assert!(!w.app.forget_session().unwrap().needs_restore);
-    assert!(w.app.data.join("journal.forgotten.json").is_file());
+    let is_kept = |e: fs::DirEntry| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with("journal.forgotten-")
+    };
+    assert!(fs::read_dir(&w.app.data)
+        .unwrap()
+        .any(|e| is_kept(e.unwrap())));
 }

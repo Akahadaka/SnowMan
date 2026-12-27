@@ -563,3 +563,45 @@ fn mods_from_the_games_own_browser_are_off_during_a_session() {
     world.apply(&[]).unwrap();
     assert!(!has_journal(&world.path("data")), "nothing to undo");
 }
+
+#[test]
+fn giving_up_still_undoes_what_it_can() {
+    let world = World::new();
+    let data = world.path("data");
+    let own = world.path("game/Sources/Bin/dxgi.dll");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::create_dir_all(data.join("backups/session")).unwrap();
+    fs::write(&own, "mod").unwrap();
+    fs::write(data.join("backups/session/0000"), "own").unwrap();
+    let missing = ('E'..='Z')
+        .map(|letter| PathBuf::from(format!("{letter}:\\")))
+        .find(|root| !root.exists())
+        .unwrap();
+    let journal = Journal {
+        ops: vec![
+            Op::File {
+                path: own.clone(),
+                backup: Some(data.join("backups/session/0000")),
+                source: None,
+            },
+            Op::Folder {
+                path: missing.join("game"),
+            },
+        ],
+        is_complete: true,
+    };
+    write_journal(&data, &journal).unwrap();
+    assert!(restore(&data).is_err());
+    assert_eq!(fs::read_to_string(&own).unwrap(), "mod");
+
+    forget(&data).unwrap();
+    assert!(!has_journal(&data));
+    assert_eq!(fs::read_to_string(&own).unwrap(), "own");
+    assert!(!data.join("backups/session").exists());
+    let kept: Vec<_> = fs::read_dir(data.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().path().join("0000"))
+        .filter(|p| p.is_file())
+        .collect();
+    assert_eq!(kept.len(), 1);
+}

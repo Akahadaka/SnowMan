@@ -575,16 +575,19 @@ fn plan_game_paks(archive: &Archive, paks: &[&Payload], index: &GameIndex) -> In
     for pak in by_folder.values().flatten() {
         *seen.entry(file_name(&pak.path).to_lowercase()).or_default() += 1;
     }
+    let all: Vec<String> = by_folder.keys().cloned().collect();
+    let common = common_folder(&all);
     let (versions, shared): (Vec<_>, Vec<_>) = by_folder.into_iter().partition(|(_, files)| {
         files
             .iter()
             .any(|f| seen[&file_name(&f.path).to_lowercase()] > 1)
     });
-    let all: Vec<String> = shared.iter().map(|(folder, _)| folder.clone()).collect();
-    let common = common_folder(&all);
+    let is_extra = |folder: &str| OPTIONAL.is_match(&folder[common.len()..]);
+    // Extras need something to be extra to. On their own they are the mod.
+    let has_main = !versions.is_empty() || shared.iter().any(|(folder, _)| !is_extra(folder));
     let (extras, main): (Vec<_>, Vec<_>) = shared
         .into_iter()
-        .partition(|(folder, _)| OPTIONAL.is_match(&folder[common.len()..]));
+        .partition(|(folder, _)| has_main && is_extra(folder));
     let mut components = Vec::new();
     if !main.is_empty() {
         let files: Vec<&&Payload> = main.into_iter().flat_map(|(_, files)| files).collect();

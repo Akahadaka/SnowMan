@@ -43,7 +43,7 @@ export class AppSidebarComponent {
     const isConfirmed = await this.prompts.confirm({
       title: 'Give up on restoring?',
       message:
-        'Only do this if restoring keeps failing, for example because the drive with the game is gone. SnowMan forgets what it changed, so mods may stay in the game files. Afterwards, let Steam verify the files of the game.',
+        'Only do this if restoring keeps failing, for example because the drive with the game is gone. SnowMan undoes what it still can and forgets the rest, so mods may stay in the game files. Afterwards, let Steam verify the files of the game.',
       confirmLabel: 'Give up on restoring',
       isDangerous: true,
     });

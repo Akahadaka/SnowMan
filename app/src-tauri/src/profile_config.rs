@@ -8,9 +8,14 @@ use serde_json::{json, Map, Value};
 
 const KEYS: [&str; 3] = ["modStateList", "modDependencies", "areModsPermitted"];
 
-/// The previous value of every key this module touches; `None` where the key did not exist.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SavedKeys(Vec<(String, Option<Value>)>);
+pub struct SavedKeys {
+    /// The previous value of every key that was replaced; `None` where the key did not exist.
+    keys: Vec<(String, Option<Value>)>,
+    /// Mods that were only switched off. The rest of the list belongs to the game.
+    #[serde(default)]
+    switched_off: Vec<i64>,
+}
 
 fn parse(bytes: &[u8]) -> Result<Value> {
     let end = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
@@ -36,11 +41,13 @@ fn write(root: &Value, original: &[u8]) -> Result<Vec<u8>> {
 pub fn enable_mods(bytes: &[u8], ids: &[i64], known: &[i64]) -> Result<(Vec<u8>, SavedKeys)> {
     let mut root = parse(bytes)?;
     let user = section(&mut root)?;
-    let saved = SavedKeys(
-        KEYS.iter()
+    let saved = SavedKeys {
+        keys: KEYS
+            .iter()
             .map(|k| ((*k).to_string(), user.get(*k).cloned()))
             .collect(),
-    );
+        switched_off: Vec::new(),
+    };
 
     let mut states: Vec<Value> = ids
         .iter()
@@ -68,30 +75,39 @@ pub fn enable_mods(bytes: &[u8], ids: &[i64], known: &[i64]) -> Result<(Vec<u8>,
     Ok((write(&root, bytes)?, saved))
 }
 
+fn mod_states(user: &mut Map<String, Value>) -> impl Iterator<Item = &mut Value> {
+    user.get_mut("modStateList")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+}
+
 /// Turns off every mod that was switched on in the game itself. `None` if there is none.
 pub fn disable_mods(bytes: &[u8]) -> Result<Option<(Vec<u8>, SavedKeys)>> {
     let mut root = parse(bytes)?;
-    let user = section(&mut root)?;
-    let previous = user.get("modStateList").cloned();
-    let mut found = false;
-    let states = user.get_mut("modStateList").and_then(Value::as_array_mut);
-    for state in states.into_iter().flatten() {
+    let mut switched_off = Vec::new();
+    for state in mod_states(section(&mut root)?) {
         if state["modState"] == json!(true) {
-            state["modState"] = json!(false);
-            found = true;
+            if let Some(id) = state["modId"].as_i64() {
+                state["modState"] = json!(false);
+                switched_off.push(id);
+            }
         }
     }
-    if !found {
+    if switched_off.is_empty() {
         return Ok(None);
     }
-    let saved = SavedKeys(vec![("modStateList".into(), previous)]);
+    let saved = SavedKeys {
+        keys: Vec::new(),
+        switched_off,
+    };
     Ok(Some((write(&root, bytes)?, saved)))
 }
 
 pub fn restore(bytes: &[u8], saved: &SavedKeys) -> Result<Vec<u8>> {
     let mut root = parse(bytes)?;
     let user = section(&mut root)?;
-    for (key, value) in &saved.0 {
+    for (key, value) in &saved.keys {
         match value {
             Some(value) => {
                 user.insert(key.clone(), value.clone());
@@ -100,6 +116,12 @@ pub fn restore(bytes: &[u8], saved: &SavedKeys) -> Result<Vec<u8>> {
             None => {
                 user.shift_remove(key);
             }
+        }
+    }
+    for state in mod_states(user) {
+        let id = state["modId"].as_i64();
+        if id.is_some_and(|id| saved.switched_off.contains(&id)) {
+            state["modState"] = json!(true);
         }
     }
     write(&root, bytes)
@@ -142,6 +164,19 @@ mod tests {
             .unwrap()
             .contains("\"modState\":true"));
         assert_eq!(restore(&off, &saved).unwrap(), on);
+
+        // In the game, 7 was unsubscribed and 5 switched on.
+        let played = String::from_utf8(off)
+            .unwrap()
+            .replace(r#"{"modId":7,"modState":false},"#, "")
+            .replace(
+                r#""modId":5,"modState":false"#,
+                r#""modId":5,"modState":true"#,
+            );
+        assert_eq!(
+            restore(played.as_bytes(), &saved).unwrap(),
+            played.as_bytes()
+        );
     }
 
     #[test]

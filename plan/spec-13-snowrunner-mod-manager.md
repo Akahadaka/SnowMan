@@ -70,7 +70,7 @@ testing Windows Defender reported malware in one published mod's `.asi` file.
   build, on a sandbox copy of the game with a stand-in `SnowRunner.exe`. Every game file was
   byte-identical afterwards, also when the app was killed in mid-session or a file was locked at
   the end. Online install, import, profile sharing and closing the window were driven through the UI.
-- **Automated:** 96 Rust tests and 72 UI tests.
+- **Automated:** 97 Rust tests and 72 UI tests.
 
 ## Not verified yet
 

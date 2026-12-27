@@ -666,10 +666,26 @@ fn switch_off_game_mods(places: &Places) -> Option<(Vec<u8>, SavedKeys)> {
     check_writable(config).is_ok().then_some(change)
 }
 
-/// Gives up on restoring. The journal is kept under another name, for whoever has to help.
+/// Gives up on a session that cannot be restored. What can still be undone is. The journal and the
+/// backups are kept under other names, where no later session touches them.
 pub fn forget(data: &Path) -> Result<()> {
-    fs::rename(data.join(JOURNAL), data.join("journal.forgotten.json"))
-        .context(|| "Cannot set the journal aside")
+    let path = data.join(JOURNAL);
+    let bytes = fs::read(&path).context(|| "Cannot read the journal")?;
+    if let Ok(journal) = serde_json::from_slice::<Journal>(&bytes) {
+        for op in journal.ops.iter().rev() {
+            if !drive_is_missing(op.path()) {
+                let _ = undo(op, journal.is_complete, &mut Vec::new());
+            }
+        }
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%3f");
+    let backups = data.join("backups").join("session");
+    let kept = data.join("backups").join(format!("forgotten-{stamp}"));
+    missing_is_fine(fs::rename(&backups, &kept)).context(|| "Cannot set the backups aside")?;
+    fs::rename(&path, data.join(format!("journal.forgotten-{stamp}.json"))).map_err(|error| {
+        let _ = fs::rename(&kept, &backups);
+        format!("Cannot set the journal aside: {error}")
+    })
 }
 
 /// Puts everything back. Returns notes for the user; an error leaves the rest for another attempt.

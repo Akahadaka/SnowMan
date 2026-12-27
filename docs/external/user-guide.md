@@ -22,6 +22,7 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 | See what mods do to each other | **Installed mods** > **Check conflicts** |
 | Play with mods | **Start modded** |
 | Play without mods | **Start vanilla**. Mods you switched on in the game itself are off for that session too |
+| Use the game's own mod browser | Do it in a vanilla session. Changes made there in a modded session are not kept |
 | Keep mods up to date | **Installed mods** > **Update all**. SnowMan refreshes its list of online mods once a day |
 | Share your setup | **Manage profiles**, export the profile and send the code |
 

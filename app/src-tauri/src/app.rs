@@ -720,6 +720,13 @@ impl App {
         };
         let mut result = ImportResult::default();
         let profile = state.active_profile_id;
+        let names = |library: &Library| -> Vec<(String, String)> {
+            let mods = library.profile(&profile).map_or(&[][..], |p| &p.mods);
+            mods.iter()
+                .filter_map(|m| Some((m.key.clone(), library.find(&m.key)?.name.clone())))
+                .collect()
+        };
+        let before = names(&lock(&self.library));
         let mut seen = HashSet::new();
         for item in outdated {
             // It may have been uninstalled while the others were being updated.
@@ -730,16 +737,19 @@ impl App {
             let outcome =
                 self.install_one_modio(item.modio_id, None)
                     .and_then(|has_dependencies| {
-                        if has_dependencies {
+                        // A mod that is off needs nothing.
+                        if has_dependencies && lock(&self.library).is_enabled(&profile, &item.key) {
                             seen.insert(item.modio_id);
                             self.add_dependencies(item.modio_id, &profile, &mut seen)?;
                         }
                         Ok(())
                     });
+            let is_left_off = was_on && !lock(&self.library).is_enabled(&profile, &item.key);
+            if is_left_off {
+                result.left_off.push(item.name.clone());
+            }
             match outcome {
-                Ok(()) if was_on && !lock(&self.library).is_enabled(&profile, &item.key) => {
-                    result.left_off.push(item.name);
-                }
+                Ok(()) if is_left_off => {}
                 Ok(()) => result.installed.push(item.name),
                 Err(error) => result.failed.push(ImportFailure {
                     name: item.name,
@@ -747,6 +757,19 @@ impl App {
                 }),
             }
         }
+        // Mods that an update needs and that were not in the profile yet.
+        let library = lock(&self.library);
+        for (key, name) in names(&library) {
+            if before.iter().any(|(known, _)| *known == key) {
+                continue;
+            }
+            if library.is_enabled(&profile, &key) {
+                result.installed.push(name);
+            } else {
+                result.left_off.push(name);
+            }
+        }
+        drop(library);
         Ok(result)
     }
 
