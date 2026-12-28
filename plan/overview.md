@@ -18,7 +18,7 @@ Build a safe, profile-based SnowRunner mod manager for Windows first, with archi
 - Desktop shell: Tauri
 - Core engine: Rust
 - Frontend: Angular + TypeScript + Signals
-- UI system: Angular Material + CDK
+- UI system: Tailwind + DaisyUI + Angular CDK
 
 ## Delivery Model
 - Spec Driven Development (SDD): each iteration starts with an acceptance spec.
@@ -61,8 +61,8 @@ Build a safe, profile-based SnowRunner mod manager for Windows first, with archi
 - Iteration 10: Guided onboarding flow
 - Iteration 11: mod.io catalog browse/search
 - Iteration 12: mod.io auth and install flow
-- Iteration 13: Deployment planner + conflict checks
-- Iteration 14: Release hardening and packaging
+- Iteration 13: A working SnowRunner mod manager (replaces the deploy path of 06-09 and folds in the
+  planned iterations 13 "Deployment planner + conflict checks" and 14 "Release hardening")
 
 ## Planning File Conventions
 - `plan/overview.md`: master direction and governance

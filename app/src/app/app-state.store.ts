@@ -1,0 +1,450 @@
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { BACKEND, describeError, type CommandParams, type CommandResult } from './backend.bridge';
+import type {
+  AppState,
+  Commands,
+  DeployPreview,
+  DetectedGame,
+  ImportResult,
+  LibraryMod,
+  Settings,
+  SharedProfilePreview,
+  TaskProgress,
+} from './backend.types';
+import { hasOptions } from './component-selection';
+import { decodeHtmlEntities } from './html-entities';
+import { findActiveProfile, listInstalledMods, listModsOutsideProfile } from './installed-mods';
+import { describeLaunchReadiness } from './launch-readiness';
+import { moveProfileMod } from './load-order';
+import { NotificationStore } from './notification.store';
+
+/** Commands whose result is the whole new state. */
+type StateCommand = {
+  [N in keyof Commands]: Commands[N][1] extends AppState ? N : never;
+}[keyof Commands];
+
+export type OpenFolderTarget = Commands['open_folder'][0]['which'];
+
+export interface ImportReport {
+  title: string;
+  result: ImportResult;
+}
+
+export const modioKey = (modioId: number): string => `modio-${modioId}`;
+
+/**
+ * Mirrors the backend's state and wraps every command that changes it.
+ *
+ * Actions never reject: a failure becomes a notification and the action resolves to `false`, or
+ * `null` where it would return a value.
+ */
+@Injectable({ providedIn: 'root' })
+export class AppStateStore {
+  private readonly backend = inject(BACKEND);
+  private readonly notifications = inject(NotificationStore);
+
+  private readonly current = signal<AppState | null>(null);
+  private readonly taskMap = signal<ReadonlyMap<string, TaskProgress>>(new Map());
+  private readonly pendingKeys = signal<ReadonlySet<string>>(new Set());
+  private readonly loadFailure = signal('');
+  private readonly openReports = signal<readonly ImportReport[]>([]);
+  /** Opening the same file again is a new request, so equal codes count as a change. */
+  private readonly importCode = signal<string | null>(null, { equal: () => false });
+  private settingsQueue: Promise<unknown> = Promise.resolve();
+  private isListening = false;
+
+  readonly state = this.current.asReadonly();
+  readonly loadError = this.loadFailure.asReadonly();
+  /** Unfinished and failed tasks by key. Finished ones are removed. */
+  readonly tasks = this.taskMap.asReadonly();
+
+  /** What long jobs did, oldest first. Kept here, because the page that started one may be gone. */
+  readonly reports = this.openReports.asReadonly();
+
+  /** The profile code to import, empty to ask for one, or `null` while the dialog is closed. */
+  readonly importRequest = this.importCode.asReadonly();
+
+  readonly activeProfile = computed(() => {
+    const state = this.current();
+    return state ? findActiveProfile(state) : null;
+  });
+  readonly installedMods = computed(() => {
+    const state = this.current();
+    return state ? listInstalledMods(state) : [];
+  });
+  /** Mods that only other profiles use. */
+  readonly modsOutsideProfile = computed(() => {
+    const state = this.current();
+    return state ? listModsOutsideProfile(state) : [];
+  });
+  readonly installedByModioId = computed(
+    () =>
+      new Map(
+        this.installedMods()
+          .filter((item) => item.mod.modioId > 0)
+          .map((item) => [item.mod.modioId, item]),
+      ),
+  );
+  readonly launchReadiness = computed(() => {
+    const state = this.current();
+    return state ? describeLaunchReadiness(state) : null;
+  });
+  readonly sessionPhase = computed(() => this.current()?.session.phase ?? 'idle');
+  /** While a session is open the game's files belong to it, so mods must not change. */
+  readonly isLocked = computed(() => this.sessionPhase() !== 'idle');
+  readonly updateCount = computed(
+    () => this.installedMods().filter((item) => item.mod.updateAvailable).length,
+  );
+
+  async load(): Promise<void> {
+    this.loadFailure.set('');
+    try {
+      if (!this.isListening) {
+        // Listen first, so a change between the two calls is not missed.
+        await this.backend.listenTo('state-changed', (state) => this.applyState(state));
+        await this.backend.listenTo('progress', (task) => this.applyProgress(task));
+        await this.backend.listenTo('profile-opened', () => void this.takeOpenedProfile());
+        this.isListening = true;
+      }
+      this.applyState(await this.backend.invokeCommand('get_state'));
+      await this.takeOpenedProfile();
+    } catch (error) {
+      this.loadFailure.set(describeError(error));
+    }
+  }
+
+  /** True while the given task key or command name is in progress. */
+  isPending(key: string): boolean {
+    return this.pendingKeys().has(key) || this.isTaskRunning(key);
+  }
+
+  // Launching
+
+  launch(modded: boolean): Promise<boolean> {
+    return this.change('launch_game', 'launch_game', { modded });
+  }
+
+  restoreGame(): Promise<boolean> {
+    return this.change('restore_game', 'restore_game');
+  }
+
+  forgetSession(): Promise<boolean> {
+    return this.change('forget_session', 'forget_session');
+  }
+
+  previewDeploy(): Promise<DeployPreview | null> {
+    return this.ask('preview_deploy', 'preview_deploy');
+  }
+
+  // Profiles
+
+  selectProfile(id: string): Promise<boolean> {
+    return this.change('select_profile', 'select_profile', { id });
+  }
+
+  createProfile(name: string): Promise<boolean> {
+    return this.change('create_profile', 'create_profile', { name });
+  }
+
+  renameProfile(id: string, name: string): Promise<boolean> {
+    return this.change('rename_profile', 'rename_profile', { id, name });
+  }
+
+  duplicateProfile(id: string, name: string): Promise<boolean> {
+    return this.change('duplicate_profile', 'duplicate_profile', { id, name });
+  }
+
+  deleteProfile(id: string): Promise<boolean> {
+    return this.change('delete_profile', 'delete_profile', { id });
+  }
+
+  exportProfile(id: string): Promise<string | null> {
+    return this.ask('export_profile', 'export_profile', { id });
+  }
+
+  saveProfileFile(id: string, path: string): Promise<boolean> {
+    return this.succeeds('save_profile_file', 'save_profile_file', { id, path });
+  }
+
+  readProfileFile(path: string): Promise<string | null> {
+    return this.ask('read_profile_file', 'read_profile_file', { path });
+  }
+
+  /** Resolves to a sentence if the code is not usable, since that is no surprise while typing. */
+  async inspectProfile(code: string): Promise<SharedProfilePreview | string> {
+    try {
+      return await this.backend.invokeCommand('inspect_profile', { code });
+    } catch (error) {
+      return describeError(error);
+    }
+  }
+
+  openImport(code = ''): void {
+    this.importCode.set(code);
+  }
+
+  closeImport(): void {
+    this.importCode.set(null);
+  }
+
+  importProfile(code: string, name: string): Promise<boolean> {
+    return this.reportOn('Import profile', 'import_profile', { code, name });
+  }
+
+  // Mods
+
+  setModEnabled(key: string, enabled: boolean): Promise<boolean> {
+    return this.change('set_mod_enabled', `enable:${key}`, { key, enabled });
+  }
+
+  /** Mods that can do harm stay off until the user turns them on knowingly. */
+  addToProfile(mod: LibraryMod): Promise<boolean> {
+    return this.setModEnabled(mod.key, !mod.plan.optIn);
+  }
+
+  setAllEnabled(enabled: boolean): Promise<boolean> {
+    return this.change('set_all_enabled', 'set_all_enabled', { enabled });
+  }
+
+  setModSelection(key: string, selected: string[] | null): Promise<boolean> {
+    return this.change('set_mod_selection', `select:${key}`, { key, selected });
+  }
+
+  /** Reorders at once, so a dropped row does not jump back while the backend saves. */
+  async moveMod(key: string, toIndex: number): Promise<boolean> {
+    const before = this.current();
+    if (!before) {
+      return false;
+    }
+
+    const optimistic: AppState = {
+      ...before,
+      profiles: before.profiles.map((profile) =>
+        profile.id === before.activeProfileId
+          ? { ...profile, mods: moveProfileMod(profile.mods, key, toIndex) }
+          : profile,
+      ),
+    };
+    this.current.set(optimistic);
+
+    const moved = await this.change('move_mod', `move:${key}`, { key, toIndex });
+    if (!moved && this.current() === optimistic) {
+      this.current.set(before);
+    }
+    return moved;
+  }
+
+  removeMod(key: string): Promise<boolean> {
+    return this.change('remove_mod', key, { key });
+  }
+
+  async installMod(modioId: number): Promise<boolean> {
+    const isNew = !this.installedByModioId().has(modioId);
+    const isInstalled = await this.change('install_modio', modioKey(modioId), { modioId });
+    const mod = this.installedByModioId().get(modioId)?.mod;
+    if (isInstalled && isNew && mod && hasOptions(mod.plan)) {
+      const name = decodeHtmlEntities(mod.name);
+      this.notifications.info(`${name} has options. Choose them on the Installed page.`);
+    }
+    return isInstalled;
+  }
+
+  updateAllMods(): Promise<boolean> {
+    return this.reportOn('Update all mods', 'update_all');
+  }
+
+  findLocalMod(path: string): Promise<string | null> {
+    return this.ask('find_local_mod', 'find_local_mod', { path });
+  }
+
+  importLocalMod(path: string, replace: boolean): Promise<boolean> {
+    return this.change('import_local', 'import_local', { path, replace });
+  }
+
+  importGameMods(): Promise<boolean> {
+    return this.reportOn('Import mods from the game', 'import_game_mods');
+  }
+
+  closeReport(): void {
+    this.openReports.update((reports) => reports.slice(1));
+  }
+
+  // Settings and account
+
+  detectGames(): Promise<DetectedGame[] | null> {
+    return this.ask('detect_games', 'detect_games');
+  }
+
+  /**
+   * Saves some settings, keeping the rest. The backend takes the whole object, so saves are queued
+   * to stop two quick changes from undoing each other.
+   */
+  updateSettings(patch: Partial<Settings>): Promise<boolean> {
+    const save = this.settingsQueue.then(() => {
+      const settings = this.current()?.settings;
+      return settings
+        ? this.change('update_settings', 'update_settings', { settings: { ...settings, ...patch } })
+        : false;
+    });
+    this.settingsQueue = save;
+    return save;
+  }
+
+  setApiKey(apiKey: string): Promise<boolean> {
+    return this.change('set_api_key', 'set_api_key', { apiKey });
+  }
+
+  requestEmailCode(email: string): Promise<boolean> {
+    return this.succeeds('request_email_code', 'request_email_code', { email });
+  }
+
+  exchangeEmailCode(email: string, code: string): Promise<boolean> {
+    return this.change('exchange_email_code', 'exchange_email_code', { email, code });
+  }
+
+  signOut(): Promise<boolean> {
+    return this.change('sign_out', 'sign_out');
+  }
+
+  // Opening things outside the app
+
+  async openFolder(which: OpenFolderTarget, key?: string): Promise<void> {
+    await this.run('open_folder', 'open_folder', key === undefined ? { which } : { which, key });
+  }
+
+  async openUrl(url: string): Promise<void> {
+    await this.run('open_url', 'open_url', { url });
+  }
+
+  async openSteamDownloads(): Promise<void> {
+    await this.run('open_steam_downloads', 'open_steam_downloads');
+  }
+
+  readLog(): Promise<string | null> {
+    return this.ask('read_log', 'read_log');
+  }
+
+  // Plumbing
+
+  private async takeOpenedProfile(): Promise<void> {
+    const code = await this.ask('take_opened_profile', 'take_opened_profile');
+    if (code) {
+      this.openImport(code);
+    }
+  }
+
+  private async succeeds<N extends keyof Commands>(
+    name: N,
+    pendingKey: string,
+    ...params: CommandParams<N>
+  ): Promise<boolean> {
+    return (await this.run(name, pendingKey, ...params)) !== undefined;
+  }
+
+  private async change<N extends StateCommand>(
+    name: N,
+    pendingKey: string,
+    ...params: CommandParams<N>
+  ): Promise<boolean> {
+    const result = await this.run(name, pendingKey, ...params);
+    if (result === undefined) {
+      return false;
+    }
+    this.applyState(result as AppState);
+    return true;
+  }
+
+  private async ask<N extends keyof Commands>(
+    name: N,
+    pendingKey: string,
+    ...params: CommandParams<N>
+  ): Promise<CommandResult<N> | null> {
+    return (await this.run(name, pendingKey, ...params)) ?? null;
+  }
+
+  /** For commands that change the state but return a report about it instead. */
+  private async reportOn<N extends 'import_profile' | 'update_all' | 'import_game_mods'>(
+    title: string,
+    name: N,
+    ...params: CommandParams<N>
+  ): Promise<boolean> {
+    const result = await this.run(name, name, ...params);
+    const state = await this.run('get_state', 'get_state');
+    if (state) {
+      this.applyState(state);
+    }
+    if (!result) {
+      return false;
+    }
+    this.openReports.update((reports) => [...reports, { title, result }]);
+    return true;
+  }
+
+  /** Resolves to `undefined` if the command failed. */
+  private async run<N extends keyof Commands>(
+    name: N,
+    pendingKey: string,
+    ...params: CommandParams<N>
+  ): Promise<CommandResult<N> | undefined> {
+    this.dropTask(pendingKey);
+    this.setPending(pendingKey, true);
+    try {
+      return await this.backend.invokeCommand(name, ...params);
+    } catch (error) {
+      this.notifications.error(describeError(error));
+      return undefined;
+    } finally {
+      this.setPending(pendingKey, false);
+      if (this.isTaskRunning(pendingKey)) {
+        // The command is over, so a task that never reported its end must not spin forever.
+        this.dropTask(pendingKey);
+      }
+    }
+  }
+
+  private applyState(state: AppState): void {
+    if (state.revision < (this.current()?.revision ?? 0)) {
+      return;
+    }
+    const wasBusy = this.isLocked();
+    this.current.set(state);
+    if (wasBusy && state.session.phase === 'idle' && state.session.message) {
+      if (state.needsRestore) {
+        this.notifications.error(state.session.message);
+      } else {
+        this.notifications.info(state.session.message);
+      }
+    }
+  }
+
+  private applyProgress(task: TaskProgress): void {
+    if (task.phase === 'done') {
+      this.dropTask(task.key);
+    } else {
+      this.taskMap.update((tasks) => new Map(tasks).set(task.key, task));
+    }
+  }
+
+  private isTaskRunning(key: string): boolean {
+    const task = this.taskMap().get(key);
+    return task !== undefined && task.phase !== 'failed';
+  }
+
+  private dropTask(key: string): void {
+    if (this.taskMap().has(key)) {
+      this.taskMap.update((tasks) => new Map([...tasks].filter(([other]) => other !== key)));
+    }
+  }
+
+  private setPending(key: string, isPending: boolean): void {
+    this.pendingKeys.update((keys) => {
+      const next = new Set(keys);
+      if (isPending) {
+        next.add(key);
+      } else {
+        next.delete(key);
+      }
+      return next;
+    });
+  }
+}

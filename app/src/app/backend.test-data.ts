@@ -1,0 +1,67 @@
+import type { AppState, LibraryMod } from './backend.types';
+
+export function createTestMod(key: string, patch: Partial<LibraryMod> = {}): LibraryMod {
+  return {
+    key,
+    name: key,
+    summary: '',
+    author: 'Someone',
+    modioId: 0,
+    fileId: 0,
+    version: '1.0',
+    thumbnailUrl: '',
+    profileUrl: '',
+    tags: [],
+    installedAt: '2026-01-01T00:00:00Z',
+    sizeBytes: 1,
+    plan: {
+      strategy: 'pakOverlay',
+      components: [],
+      confidence: 1,
+      warnings: [],
+      readme: '',
+      optIn: false,
+    },
+    updateAvailable: false,
+    ...patch,
+  };
+}
+
+/** A ready-to-launch state whose active profile holds one enabled mod per library entry. */
+export function createTestState(
+  library: LibraryMod[] = [],
+  patch: Partial<AppState> = {},
+): AppState {
+  return {
+    revision: 0,
+    needsRestore: false,
+    settings: {
+      installPath: 'C:\\Games\\SnowRunner',
+      store: 'steam',
+      modsPath: '',
+      profileConfigPath: '',
+      launchMode: 'store',
+      smartMerge: true,
+      backupSaves: true,
+    },
+    profiles: [
+      {
+        id: 'p1',
+        name: 'Default',
+        createdAt: '2026-01-01T00:00:00Z',
+        mods: library.map((mod) => ({ key: mod.key, enabled: true, selected: null })),
+      },
+    ],
+    activeProfileId: 'p1',
+    library,
+    session: { phase: 'idle', modded: false, message: '' },
+    account: { signedIn: false, email: '', hasApiKey: true, hasBuiltInKey: false },
+    gameReady: true,
+    gameProblem: '',
+    modsPathProblem: '',
+    gameUpdate: 'none',
+    dataPath: '',
+    appVersion: '0.0.0',
+    ...patch,
+  };
+}

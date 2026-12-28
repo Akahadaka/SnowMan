@@ -1,0 +1,77 @@
+# Architecture
+
+Tauri 2. All state and file work is in Rust (`app/src-tauri/src`); the Angular UI (`app/src/app`)
+shows a snapshot (`AppState`) and sends commands. The contract is `backend.types.ts` and `model.rs`:
+change both together.
+
+| Module | Job |
+|---|---|
+| `lib.rs` | Tauri commands, one instance only, no exit during a modded session |
+| `app.rs` | Ties the rest together; testable without a window |
+| `library.rs` | Settings, profiles, mods, profile codes (`state.json`) |
+| `game.rs`, `game_index.rs` | Finds the game, sees Steam's updates of it, and lists what its paks contain |
+| `archive.rs` | Unpacks untrusted zip, RAR and 7z files |
+| `analyse.rs` | Chooses the install strategy from the files alone |
+| `option_notes.rs` | Gives each option the readme of its own folder |
+| `merge.rs` | Three-way merge against the game's own file |
+| `deploy.rs`, `pak.rs` | Prepares, applies and restores a session |
+| `profile_config.rs` | Switches mod.io paks on in the game's own `user_profile.cfg` |
+| `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
+
+## How a mod is installed
+
+`analyse.rs` never reads the readme. It resolves each file against the index of the game's paks, then
+groups files by the folder they were rooted at. Folders that write the same targets are variants,
+folders below another root are optional extras. The strategies are listed in
+[spec 13](../../plan/spec-13-snowrunner-mod-manager.md).
+
+## How a session stays reversible
+
+1. `prepare` merges all mods in memory. Nothing is changed yet.
+2. The journal is written to the data folder: original length and tail hash of each pak, and every
+   file that will be added or replaced.
+3. Paks are changed by appending new entries and a new central directory. The original bytes stay.
+4. Restoring cuts the pak to its original length and checks the tail hash. If the game was updated in
+   the meantime, the file is left alone. The same goes for a `.dll`, `.asi` or `.exe` that is no longer
+   the one SnowMan wrote. Other loose files are always put back, as the game may write to them.
+5. The journal is deleted last. If it exists at start-up, the session is restored first.
+
+## Updates of the game
+
+`game::update_state` reads `StateFlags` in Steam's `appmanifest_1465360.acf`: 2 is a waiting update,
+1024 a running one. Either blocks Start modded. A thread polls it for the UI, and renews the plans of
+all mods once any pak has changed, all stayed the same for two polls and none is being written. It
+waits while a session is open.
+
+While a modded session waits for the game to start, two polls in a row that find a running update end
+the session and restore. That is safe while Steam downloads, because Steam replaces the files last and
+restoring leaves replaced paks alone.
+
+## Shared profiles
+
+A code is `SNOWMAN1:` and the compressed `SharedProfile`; a `.snowman` file holds the same text. Each
+mod carries its mod.io file id, and the options are written out. A file id of 0 comes from an older
+code and means the newest file. Downloads by file id are public, so neither key nor catalogue is
+needed. `inspect_profile` compares a code with the library without downloading anything.
+
+## Icon
+
+`src/assets/snowman-logo.svg` is the only source. After changing it, run
+`npx tauri icon src/assets/snowman-logo.svg` in `app` and delete the `android` and `ios` folders.
+
+## Working on it
+
+```sh
+cd app
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared
+npx tauri dev              # the real app
+npm test && npm run lint && npm run format:check
+cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
+```
+
+- Set `SNOWMAN_DATA_DIR` to use a separate data folder and separate credentials. **Do this for every
+  manual test**, together with a copy of the game folder.
+- Score the analyser against a folder of real mods with the ignored test `corpus_score`
+  (`analyse_tests.rs` explains the inputs).
+- Set `MODIO_API_KEY` at build time to include a key. The release workflow takes it from the
+  repository secret of the same name.

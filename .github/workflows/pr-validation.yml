@@ -57,6 +57,12 @@ jobs:
         with:
           workspaces: app/src-tauri -> target
 
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+
       - name: Run Rust tests
         run: cargo test
 

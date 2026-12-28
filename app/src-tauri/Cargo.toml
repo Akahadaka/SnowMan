@@ -1,17 +1,18 @@
 [package]
-name = "app"
-version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+name = "snowman"
+version = "0.2.0"
+description = "SnowMan, a mod manager for SnowRunner"
+authors = ["Andrew Nash"]
 edition = "2021"
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+# The name of the program that players see: SnowMan.exe.
+[[bin]]
+name = "SnowMan"
+path = "src/main.rs"
 
 [lib]
-# The `_lib` suffix may seem redundant but it is necessary
-# to make the lib name unique and wouldn't conflict with the bin name.
-# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "app_lib"
+# Must differ from the program's name, see https://github.com/rust-lang/cargo/issues/8519
+name = "snowman_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -21,9 +22,30 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
-zip = "2"
+tauri-plugin-single-instance = "2"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crc32fast = "1"
+flate2 = "1"
+imara-diff = "0.1"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sevenz-rust2 = { version = "0.13", default-features = false, features = ["util", "bzip2", "deflate", "ppmd"] }
+sha2 = "0.10"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+unrar = "0.5"
+zip = { version = "2", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma"] }
 
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+winreg = "0.55"
+
+[dev-dependencies]
+tempfile = "3"
+
+# mods are compressed and hashed on every start; keep that fast in dev builds too
+[profile.dev.package."*"]
+opt-level = 2

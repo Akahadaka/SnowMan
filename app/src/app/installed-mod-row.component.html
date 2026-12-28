@@ -1,0 +1,128 @@
+<div class="flex items-center gap-3 p-2 pr-3" [class.opacity-60]="isBusy()">
+  <span
+    class="hidden cursor-grab px-0.5 text-base-content/50 min-[840px]:inline-flex"
+    title="Drag to change the load order"
+    cdkDragHandle
+  >
+    <app-icon class="size-5" name="grip" />
+  </span>
+  <input
+    #enabled
+    type="checkbox"
+    role="switch"
+    class="toggle toggle-primary toggle-sm shrink-0"
+    [attr.aria-label]="'Use ' + name()"
+    [checked]="item().enabled"
+    [disabled]="store.isLocked()"
+    (change)="toggle(enabled)"
+  />
+  <app-mod-thumbnail
+    class="h-12 w-20 rounded"
+    [class.grayscale]="!item().enabled"
+    [url]="item().mod.thumbnailUrl"
+  />
+
+  <div class="min-w-0 flex-1">
+    <h2 class="truncate font-semibold" [title]="name()">{{ name() }}</h2>
+    <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-base-content/70">
+      <span
+        class="badge badge-sm"
+        [class.badge-outline]="isInstallable()"
+        [class.badge-error]="!isInstallable()"
+        >{{ strategyLabel() }}</span
+      >
+      @if (options(); as summary) {
+        <button
+          type="button"
+          class="badge badge-sm gap-1"
+          [class.badge-primary]="!summary.isReviewed"
+          [class.badge-outline]="summary.isReviewed"
+          [attr.aria-expanded]="isExpanded()"
+          (click)="isExpanded.set(!isExpanded())"
+        >
+          <app-icon class="size-3" name="settings" />
+          @if (summary.isReviewed) {
+            {{ summary.on }} of {{ summary.total }} options on
+          } @else {
+            {{ summary.total === 1 ? '1 option' : summary.total + ' options' }} to choose
+          }
+        </button>
+      }
+      @if (item().mod.version) {
+        <span>{{ item().mod.version }}</span>
+      }
+      @if (item().mod.author) {
+        <span class="truncate">by {{ item().mod.author | decodeEntities }}</span>
+      }
+    </p>
+    @if (taskText()) {
+      <p class="mt-0.5 text-xs" role="status">{{ taskText() }}</p>
+    } @else if (notice()) {
+      <p class="mt-0.5 flex items-center gap-1 text-xs">
+        <app-icon class="size-3.5 text-warning" name="alert" />
+        <span class="truncate" [title]="notice()">{{ notice() }}</span>
+      </p>
+    }
+  </div>
+
+  @if (item().mod.updateAvailable) {
+    <button
+      type="button"
+      class="btn btn-primary btn-xs"
+      [attr.aria-label]="'Update ' + name()"
+      [disabled]="store.isLocked() || isBusy()"
+      (click)="update()"
+    >
+      <app-icon class="size-3" name="refresh" /> Update
+    </button>
+  }
+
+  <div class="flex shrink-0 items-center">
+    <button
+      #up
+      type="button"
+      class="btn btn-square btn-ghost btn-sm"
+      title="Move up"
+      [attr.aria-label]="'Move ' + name() + ' up'"
+      [disabled]="!canMoveUp() || store.isLocked()"
+      (click)="move(-1)"
+    >
+      <app-icon name="arrowUp" />
+    </button>
+    <button
+      #down
+      type="button"
+      class="btn btn-square btn-ghost btn-sm"
+      title="Move down"
+      [attr.aria-label]="'Move ' + name() + ' down'"
+      [disabled]="!canMoveDown() || store.isLocked()"
+      (click)="move(1)"
+    >
+      <app-icon name="arrowDown" />
+    </button>
+    <button
+      type="button"
+      class="btn btn-square btn-ghost btn-sm"
+      title="Uninstall"
+      [attr.aria-label]="'Uninstall ' + name()"
+      [disabled]="store.isLocked() || isBusy()"
+      (click)="uninstall()"
+    >
+      <app-icon name="trash" />
+    </button>
+    <button
+      type="button"
+      class="btn btn-square btn-ghost btn-sm"
+      title="Options and details"
+      [attr.aria-label]="'Options and details for ' + name()"
+      [attr.aria-expanded]="isExpanded()"
+      (click)="isExpanded.set(!isExpanded())"
+    >
+      <app-icon class="transition-transform" [class.rotate-180]="isExpanded()" name="chevronDown" />
+    </button>
+  </div>
+</div>
+
+@if (isExpanded()) {
+  <app-installed-mod-details class="block border-t border-base-300 p-4" [item]="item()" />
+}

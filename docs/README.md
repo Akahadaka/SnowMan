@@ -3,17 +3,11 @@
 This folder stores documentation updated after each iteration.
 
 ## Internal Docs
-- Architecture notes
-- Development workflows
-- Testing strategy
-- Release and operations guidance
+- [Architecture, session safety and development](internal/architecture.md)
 - PR workflow and checklist template: `.github/pull_request_template.md`
 
 ## External Docs
-- End-user setup guides
-- Feature guides
-- Troubleshooting
-- Changelog and release notes
+- [User guide and troubleshooting](external/user-guide.md)
 
 ## Update Rule
 After each completed iteration:
@@ -23,4 +17,4 @@ After each completed iteration:
 
 ## Current Baseline
 - Active baseline branch pattern: `feature/<iter>-<slug>` from `develop`
-- Iteration 09 spec: `plan/spec-09-local-mod-import-metadata.md`
+- Active spec: `plan/spec-13-snowrunner-mod-manager.md`

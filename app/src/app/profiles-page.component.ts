@@ -1,249 +1,78 @@
-import { Component } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
-import { getProfiles, updateProfile } from './profiles.persistence';
-import type { Profile } from './profile.types';
-import { createNamedProfile, selectActiveProfile } from './profiles-page.logic';
-import {
-  loadSettings,
-  saveSettings,
-  type AppSettings,
-  type StorageLike,
-} from './settings.persistence';
-import { STORE_OPTIONS, GAME_OPTIONS } from './game-context';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { AppStateStore } from './app-state.store';
+import type { Profile } from './backend.types';
+import { pluralise } from './display-format';
+import { IconComponent } from './icon.component';
+import { suggestCopyName } from './profile-names';
+import { ProfileShareDialogComponent } from './profile-share-dialog.component';
+import { PromptDialogService } from './prompt-dialog.service';
 
 @Component({
   selector: 'app-profiles-page',
-  standalone: true,
-  imports: [FormsModule],
-  template: `
-    <div class="flex flex-col h-full">
-      <header class="bg-primary text-primary-content px-8 py-7">
-        <h1 class="text-3xl font-bold mb-1 mt-0">Profile selection</h1>
-        <p class="m-0 text-sm opacity-90">Profiles help to organise mods easily</p>
-      </header>
-
-      <div class="flex items-center gap-4 px-8 py-2 bg-base-200 border-b border-base-300">
-        <button type="button" class="btn btn-ghost btn-sm" (click)="backToGameSelect()">
-          ← Back to game selection
-        </button>
-        <span class="text-sm text-base-content/60">{{ gameLabel }} · {{ storeLabel }}</span>
-      </div>
-
-      <div class="flex flex-col gap-3 p-8 overflow-auto">
-        @if (profiles.length === 0) {
-          <p class="text-base-content/60 text-sm">
-            No profiles yet. Create one below to get started.
-          </p>
-        }
-
-        @for (profile of profiles; track profile.id) {
-          <div
-            class="card card-compact bg-base-100 border max-w-3xl"
-            [class.border-primary]="profile.id === activeProfileId"
-            [class.border-base-300]="profile.id !== activeProfileId"
-          >
-            <div class="card-body flex-row items-center gap-3">
-              @if (editingProfileId === profile.id) {
-                <input
-                  class="input input-bordered input-sm flex-1"
-                  type="text"
-                  [(ngModel)]="editingProfileName"
-                  (keydown.enter)="saveEdit()"
-                  (keydown.escape)="cancelEdit()"
-                />
-                <div class="flex gap-2">
-                  <button type="button" class="btn btn-primary btn-sm" (click)="saveEdit()">
-                    Save
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-sm" (click)="cancelEdit()">
-                    Cancel
-                  </button>
-                </div>
-              } @else {
-                <span class="font-semibold flex-1 text-base-content">
-                  {{ profile.name }}
-                  @if (profile.id === activeProfileId) {
-                    <span class="badge badge-primary badge-outline badge-sm px-2 ml-2">Active</span>
-                  }
-                </span>
-                <div class="flex gap-2">
-                  <button
-                    type="button"
-                    class="btn btn-primary btn-sm"
-                    (click)="openProfile(profile.id)"
-                  >
-                    Open
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-sm" (click)="startEdit(profile)">
-                    Rename
-                  </button>
-                </div>
-              }
-            </div>
-          </div>
-        }
-
-        <div class="join max-w-3xl mt-2">
-          <input
-            id="profileName"
-            name="profileName"
-            type="text"
-            class="input input-bordered join-item flex-1"
-            [(ngModel)]="newProfileName"
-            placeholder="New profile name…"
-          />
-          <button type="button" class="btn btn-primary join-item" (click)="createProfile()">
-            Create new
-          </button>
-        </div>
-        @if (statusMessage) {
-          <p class="text-sm text-base-content/60 mt-1">{{ statusMessage }}</p>
-        }
-      </div>
-    </div>
-  `,
+  imports: [IconComponent, ProfileShareDialogComponent],
+  templateUrl: './profiles-page.component.html',
+  host: { class: 'flex h-full flex-col' },
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ProfilesPageComponent {
-  settings: AppSettings;
-  profiles: Profile[] = [];
-  activeProfileId: string | null = null;
-  newProfileName = '';
-  statusMessage = '';
-  editingProfileId: string | null = null;
-  editingProfileName = '';
+  protected readonly store = inject(AppStateStore);
+  private readonly prompts = inject(PromptDialogService);
 
-  get gameLabel(): string {
-    return (
-      GAME_OPTIONS.find((g) => g.id === this.settings.selectedGameId)?.label ??
-      this.settings.selectedGameId
-    );
+  protected readonly profiles = computed(() => this.store.state()?.profiles ?? []);
+  protected readonly activeProfileId = computed(() => this.store.state()?.activeProfileId);
+  /** The profile whose share dialog is open. */
+  protected readonly shared = signal<Profile | null>(null);
+
+  protected describe(profile: Profile): string {
+    const enabled = profile.mods.filter((mod) => mod.enabled).length;
+    return `${pluralise(profile.mods.length, 'mod')}, ${enabled} enabled`;
   }
 
-  get storeLabel(): string {
-    return (
-      STORE_OPTIONS.find((s) => s.id === this.settings.selectedStoreId)?.label ??
-      this.settings.selectedStoreId
-    );
-  }
-
-  get activeProfileName(): string {
-    return this.profiles.find((profile) => profile.id === this.activeProfileId)?.name ?? '';
-  }
-
-  private readonly storage: StorageLike;
-
-  constructor(private readonly router: Router) {
-    this.storage = this.resolveStorage();
-    this.settings = loadSettings(this.storage);
-    this.refreshProfiles();
-  }
-
-  backToGameSelect(): void {
-    void this.router.navigate(['/game-select']);
-  }
-
-  openProfile(profileId: string): void {
-    if (!profileId) {
-      this.statusMessage = 'Select a profile first.';
-      return;
+  protected async create(): Promise<void> {
+    const name = await this.askName('New profile', 'Create', '');
+    if (name) {
+      await this.store.createProfile(name);
     }
-
-    if (profileId !== this.activeProfileId) {
-      this.setActiveProfile(profileId, false);
-    }
-
-    void this.router.navigate(['/mods']);
   }
 
-  createProfile(): void {
-    const result = createNamedProfile(
-      this.settings,
-      this.settings.selectedStoreId,
-      this.settings.selectedGameId,
-      this.newProfileName,
+  protected async rename(profile: Profile): Promise<void> {
+    const name = await this.askName('Rename profile', 'Rename', profile.name);
+    if (name && name !== profile.name) {
+      await this.store.renameProfile(profile.id, name);
+    }
+  }
+
+  protected async duplicate(profile: Profile): Promise<void> {
+    const suggestion = suggestCopyName(
+      profile.name,
+      this.profiles().map((other) => other.name),
     );
-
-    if (!result.created || !result.profile) {
-      this.statusMessage = 'Enter a non-empty profile name.';
-      return;
+    const name = await this.askName('Duplicate profile', 'Duplicate', suggestion);
+    if (name) {
+      await this.store.duplicateProfile(profile.id, name);
     }
-
-    this.settings = result.settings;
-    saveSettings(this.storage, this.settings);
-    this.newProfileName = '';
-    this.statusMessage = `Created profile '${result.profile.name}'.`;
-    this.refreshProfiles();
   }
 
-  startEdit(profile: Profile): void {
-    this.editingProfileId = profile.id;
-    this.editingProfileName = profile.name;
-  }
-
-  saveEdit(): void {
-    const id = this.editingProfileId;
-    const name = this.editingProfileName.trim();
-    if (!id || !name) {
-      this.cancelEdit();
-      return;
+  protected async remove(profile: Profile): Promise<void> {
+    const isConfirmed = await this.prompts.confirm({
+      title: `Delete “${profile.name}”?`,
+      message:
+        'Its mod list, load order and options are lost. To keep a copy, share it first and save the file.',
+      confirmLabel: 'Delete',
+      isDangerous: true,
+    });
+    if (isConfirmed) {
+      await this.store.deleteProfile(profile.id);
     }
-    this.settings = updateProfile(
-      this.settings,
-      this.settings.selectedStoreId,
-      this.settings.selectedGameId,
-      id,
-      { name },
-    );
-    saveSettings(this.storage, this.settings);
-    this.editingProfileId = null;
-    this.editingProfileName = '';
-    this.refreshProfiles();
   }
 
-  cancelEdit(): void {
-    this.editingProfileId = null;
-    this.editingProfileName = '';
-  }
-
-  setActiveProfile(profileId: string, updateMessage = true): void {
-    this.settings = selectActiveProfile(
-      this.settings,
-      this.settings.selectedStoreId,
-      this.settings.selectedGameId,
-      profileId,
-    );
-    saveSettings(this.storage, this.settings);
-    if (updateMessage) {
-      this.statusMessage = 'Active profile updated.';
-    }
-    this.refreshProfiles();
-  }
-
-  private refreshProfiles(): void {
-    this.profiles = getProfiles(
-      this.settings,
-      this.settings.selectedStoreId,
-      this.settings.selectedGameId,
-    );
-    this.activeProfileId =
-      this.settings.stores[this.settings.selectedStoreId]?.games[this.settings.selectedGameId]
-        ?.activeProfileId ?? null;
-  }
-
-  private resolveStorage(): StorageLike {
-    if (typeof localStorage !== 'undefined') {
-      return localStorage;
-    }
-
-    let fallbackValue: string | null = null;
-    return {
-      getItem(): string | null {
-        return fallbackValue;
-      },
-      setItem(_key: string, value: string): void {
-        fallbackValue = value;
-      },
-    };
+  private askName(title: string, confirmLabel: string, value: string): Promise<string | null> {
+    return this.prompts.askText({
+      title,
+      confirmLabel,
+      value,
+      message: '',
+      inputLabel: 'Profile name',
+    });
   }
 }

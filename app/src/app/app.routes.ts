@@ -1,17 +1,33 @@
 import { Routes } from '@angular/router';
-import { DiscoveryLoadingPageComponent } from './discovery-loading-page.component';
-import { GameSelectPageComponent } from './game-select-page.component';
-import { ModsPageComponent } from './mods-page.component';
-import { ProfilesPageComponent } from './profiles-page.component';
-import { SettingsPageComponent } from './settings-page.component';
-import { StoreSelectPageComponent } from './store-select-page.component';
 
 export const routes: Routes = [
-  { path: '', redirectTo: 'game-select', pathMatch: 'full' },
-  { path: 'game-select', component: GameSelectPageComponent },
-  { path: 'store-select', component: StoreSelectPageComponent },
-  { path: 'discovery-loading', component: DiscoveryLoadingPageComponent },
-  { path: 'profiles', component: ProfilesPageComponent },
-  { path: 'mods', component: ModsPageComponent },
-  { path: 'settings', component: SettingsPageComponent },
+  { path: '', redirectTo: 'installed', pathMatch: 'full' },
+  {
+    path: 'installed',
+    title: 'Installed mods – SnowMan',
+    loadComponent: () =>
+      import('./installed-mods-page.component').then((m) => m.InstalledModsPageComponent),
+  },
+  {
+    path: 'online',
+    title: 'Online mods – SnowMan',
+    loadComponent: () =>
+      import('./online-mods-page.component').then((m) => m.OnlineModsPageComponent),
+  },
+  {
+    path: 'profiles',
+    title: 'Profiles – SnowMan',
+    loadComponent: () => import('./profiles-page.component').then((m) => m.ProfilesPageComponent),
+  },
+  {
+    path: 'settings',
+    title: 'Settings – SnowMan',
+    loadComponent: () => import('./settings-page.component').then((m) => m.SettingsPageComponent),
+  },
+  {
+    path: 'help',
+    title: 'Help – SnowMan',
+    loadComponent: () => import('./help-page.component').then((m) => m.HelpPageComponent),
+  },
+  { path: '**', redirectTo: 'installed' },
 ];

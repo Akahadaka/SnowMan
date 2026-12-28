@@ -7,13 +7,7 @@ Review and prioritise at the end of the initial development phase.
 
 ## Game Discovery
 
-- **Scan Steam library folders for custom install locations**
-  Steam stores all user-configured library roots in `libraryfolders.vdf`
-  (typically `C:/Program Files (x86)/Steam/steamapps/libraryfolders.vdf`).
-  Parsing this file and appending `steamapps/common/<GameName>` to each root
-  would let us auto-discover installs on drives like `D:\SteamLibrary\`
-  without requiring the user to manually enter a path.
-  _Raised during Iteration 04._
+Nothing open. (Steam library folders are scanned since iteration 13.)
 
 ## Save Management
 
@@ -27,21 +21,6 @@ Review and prioritise at the end of the initial development phase.
   after launch.
   _Raised during Iteration 07._
 
-## Mod Compatibility
-
-- **Detect file-level conflicts between mods and smart-merge when possible**
-  When two mods both modify the same game file, detect whether their changes
-  can be cleanly merged (e.g. non-overlapping XML entries, purely additive
-  changes). If a clean merge is possible, automatically merge them and allow
-  both mods to co-exist in the same profile. If the changes are genuinely
-  incompatible, show a clear warning when the user attempts to add the
-  conflicting mod to a profile that already contains a mod touching the same
-  file. This conflict-warning behavior should be the default conservative
-  posture of the app — when in doubt, warn rather than silently overwrite.
-  Depends on the save file versioning / history system (see Save Management)
-  as baseline context for change detection.
-  _Raised during Iteration 07._
-
 ## mod.io Metadata and Updates
 
 - **Secure mod.io API key handling (temporary client key, then backend proxy)**
@@ -52,18 +31,6 @@ Review and prioritise at the end of the initial development phase.
   proxy that stores the real key server-side, enforces rate limits, and
   supports key rotation without shipping new client builds.
   _Raised during Iteration 11._
-
-- **Import mod.io metadata into local mod entries (English-first)**
-  For mods tracked by mod.io URL or mod ID, fetch and store canonical metadata
-  from mod.io (name, summary, description_plaintext, tags, stats, author,
-  profile_url, current modfile version, file_id, date_updated). Prefer English
-  text where available for local display and search indexing.
-
-  For manual-install mods (for example mods tagged `Manual` with install steps
-  in description), capture structured install guidance from description text and
-  mark the mod as manual-install so the UI can show recipe/checklist behavior
-  instead of one-click install expectations.
-  _Raised during Iteration 09._
 
 - **Monitor subscribed mods on app startup and auto-download updates**
   On app open, sync only the authenticated user's subscribed mods (not the full
@@ -76,3 +43,8 @@ Review and prioritise at the end of the initial development phase.
   patching steps without explicit user confirmation; instead show update-available
   state and required manual actions.
   _Raised during Iteration 09._
+
+- **Subscribe on mod.io when a mod is installed**
+  SnowMan places paks in the game's mod.io folder and enables them itself. If the game turns out to
+  remove mods that the account is not subscribed to, subscribe through the API (needs sign-in).
+  _Raised during Iteration 13._

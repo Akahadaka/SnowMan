@@ -1,0 +1,592 @@
+use super::*;
+use crate::pak::tests::write_pak;
+use crate::pak::Pak;
+use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt;
+
+const TRUCK: &str = "[media]/classes/trucks/a.xml";
+
+struct World {
+    dir: tempfile::TempDir,
+    app: App,
+}
+
+/// The app with a small pretend game. Nothing outside the temporary folder is touched.
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |p: &str| dir.path().join(p);
+    fs::create_dir_all(at("game/preload/paks/client")).unwrap();
+    fs::create_dir_all(at("game/Sources/Bin")).unwrap();
+    fs::create_dir_all(at("docs/Mods/.modio/mods/5")).unwrap();
+    fs::create_dir_all(at("saves")).unwrap();
+    fs::create_dir_all(at("data")).unwrap();
+    write_pak(
+        &at("game/preload/paks/client/initial.pak"),
+        &[
+            ("[media]\\classes\\trucks\\a.xml", b"<Truck/>"),
+            ("[media]\\classes\\trucks\\b.xml", b"<Truck/>"),
+        ],
+    );
+    fs::write(at("game/Sources/Bin/SnowRunner.exe"), "").unwrap();
+    fs::write(at("saves/user_profile.cfg"), "{\"UserProfile\":{}}\0").unwrap();
+    fs::write(at("docs/Mods/.modio/mods/5/pc.pak"), "pak").unwrap();
+    fs::write(
+        at("docs/Mods/.modio/mods/5/modio.json"),
+        r#"{"id":5,"name":"Game mod","modfile":{"id":1}}"#,
+    )
+    .unwrap();
+    // Written before the first start, so that the real game is not looked for.
+    let settings = Settings {
+        install_path: at("game").to_string_lossy().into(),
+        mods_path: at("docs/Mods").to_string_lossy().into(),
+        profile_config_path: at("saves/user_profile.cfg").to_string_lossy().into(),
+        ..Settings::default()
+    };
+    Library {
+        settings,
+        ..Library::load(&at("data")).unwrap()
+    }
+    .save(&at("data"))
+    .unwrap();
+    let app = App::new(
+        at("data"),
+        at("docs"),
+        "SnowMan test".into(),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    World { dir, app }
+}
+
+impl World {
+    fn archive(&self, name: &str, files: &[(&str, &str)]) -> String {
+        let path = self.dir.path().join(name);
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (file, text) in files {
+            zip.start_file(*file, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        path.to_string_lossy().into()
+    }
+
+    fn game_file(&self, entry: &str) -> String {
+        let pak = Pak::open(&self.dir.path().join("game/preload/paks/client/initial.pak")).unwrap();
+        let at = pak.lookup()[entry];
+        String::from_utf8(pak.read(&pak.entries[at]).unwrap()).unwrap()
+    }
+}
+
+#[test]
+fn imports_deploys_and_restores() {
+    let w = world();
+    let zip = w.archive(
+        "Better Truck.zip",
+        &[
+            ("Mild/[media]/classes/trucks/a.xml", "<Truck mild=\"1\"/>"),
+            ("Wild/[media]/classes/trucks/a.xml", "<Truck wild=\"1\"/>"),
+        ],
+    );
+    let state = w.app.import_local(&zip, true).unwrap();
+    assert!(state.game_ready);
+    let item = &state.library[0];
+    assert_eq!(item.name, "Better Truck");
+    assert_eq!(item.plan.components.len(), 2);
+    assert!(
+        item.plan.components.iter().all(|c| c.files.is_empty()),
+        "file lists stay out of the UI"
+    );
+    let wild = item
+        .plan
+        .components
+        .iter()
+        .find(|c| c.id.contains("wild"))
+        .unwrap()
+        .id
+        .clone();
+    let key = item.key.clone();
+    w.app
+        .edit(|l| l.set_selection(&key, Some(&[wild])))
+        .unwrap();
+
+    assert_eq!(w.app.preview_deploy().unwrap().paks, ["initial.pak"]);
+    w.app.begin_session(true).unwrap();
+    assert_eq!(w.game_file(TRUCK), "<Truck wild=\"1\"/>");
+    assert_eq!(w.app.session().phase, SessionPhase::Starting);
+
+    // Nothing may change underneath a running game.
+    assert!(w.app.remove_mod(&key).is_err());
+    assert!(w.app.import_local(&zip, true).is_err());
+    assert!(w.app.begin_session(true).is_err());
+    assert!(w.app.preview_deploy().is_err());
+
+    w.app.restore("done").unwrap();
+    assert_eq!(w.game_file(TRUCK), "<Truck/>");
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert_eq!(
+        archive::walk(&w.dir.path().join("data/backups/saves"))
+            .unwrap()
+            .len(),
+        1
+    );
+
+    assert!(w.app.remove_mod(&key).unwrap().library.is_empty());
+    assert!(!w.app.mod_folder(&key).exists());
+}
+
+#[test]
+fn a_restart_after_a_crash_restores_the_game() {
+    let w = world();
+    let zip = w.archive(
+        "T.zip",
+        &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
+    );
+    w.app.import_local(&zip, true).unwrap();
+    w.app.begin_session(true).unwrap();
+
+    let again = App::new(
+        w.app.data.clone(),
+        w.app.documents.clone(),
+        "SnowMan test".into(),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    assert!(again.begin_session(true).is_err());
+    assert!(!again.recover());
+    assert_eq!(w.game_file(TRUCK), "<Truck/>");
+    assert!(again.session().message.contains("interrupted"));
+    assert_eq!(again.state().library.len(), 1);
+}
+
+#[test]
+fn plans_are_renewed_when_the_game_is_updated() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("b.xml", "<Truck x=\"1\"/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    write_pak(
+        &w.dir.path().join("game/preload/paks/client/initial.pak"),
+        &[
+            ("[media]\\_dlc\\dlc_1\\classes\\trucks\\b.xml", b"<Truck/>"),
+            ("x", b"larger"),
+        ],
+    );
+    w.app.begin_session(true).unwrap();
+    assert_eq!(
+        w.game_file("[media]/_dlc/dlc_1/classes/trucks/b.xml"),
+        "<Truck x=\"1\"/>"
+    );
+    w.app.restore("").unwrap();
+}
+
+#[test]
+fn a_failed_import_leaves_the_old_version() {
+    let w = world();
+    let zip = w.archive(
+        "T.zip",
+        &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
+    );
+    let state = w.app.import_local(&zip, true).unwrap();
+    fs::write(&zip, "damaged").unwrap();
+    assert!(w.app.import_local(&zip, true).is_err());
+    assert!(w
+        .app
+        .mod_folder(&state.library[0].key)
+        .join("files")
+        .is_dir());
+    assert_eq!(w.app.state().library.len(), 1);
+    let hidden = fs::read_dir(w.app.data.join("mods"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+        .count();
+    assert_eq!(hidden, 0);
+}
+
+#[test]
+fn takes_over_mods_from_the_game() {
+    let w = world();
+    let result = w.app.import_game_mods().unwrap();
+    assert_eq!(result.installed, ["Game mod"]);
+    assert_eq!(w.app.state().library[0].plan.strategy, Strategy::ModioPak);
+    assert!(w.app.import_game_mods().unwrap().installed.is_empty());
+
+    w.app.begin_session(true).unwrap();
+    let profile = fs::read_to_string(w.dir.path().join("saves/user_profile.cfg")).unwrap();
+    assert!(profile.contains("{\"modId\":5,\"modState\":true}"));
+    w.app.restore("").unwrap();
+    // The game's own copy is still there.
+    assert!(w
+        .dir
+        .path()
+        .join("docs/Mods/.modio/mods/5/pc.pak")
+        .is_file());
+}
+
+#[test]
+fn local_mod_paks_get_a_number_and_a_record() {
+    let w = world();
+    let pak = w.dir.path().join("My truck.pak");
+    write_pak(&pak, &[("classes\\trucks\\mine.xml", b"<Truck/>")]);
+    w.app.import_local(&pak.to_string_lossy(), true).unwrap();
+    w.app.begin_session(true).unwrap();
+    let mods = w.dir.path().join("docs/Mods/.modio/mods");
+    let id = *deploy::installed_ids(&mods).last().unwrap();
+    assert!(id > LOCAL_ID_BASE);
+    let record: Value =
+        serde_json::from_slice(&fs::read(mods.join(format!("{id}/modio.json"))).unwrap()).unwrap();
+    assert_eq!(record["id"], json!(id));
+    assert_eq!(record["name"], json!("My truck"));
+    w.app.restore("").unwrap();
+    assert_eq!(deploy::installed_ids(&mods), [5]);
+}
+
+#[test]
+fn a_shared_profile_reports_what_it_cannot_fetch() {
+    let w = world();
+    let zip = w.archive(
+        "T.zip",
+        &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
+    );
+    w.app.import_local(&zip, true).unwrap();
+    w.app.import_game_mods().unwrap();
+    let id = w.app.state().active_profile_id;
+    let code = w.app.export_profile(&id).unwrap();
+    let preview = w.app.inspect_profile(&code).unwrap();
+    let status: Vec<SharedModStatus> = preview.mods.iter().map(|m| m.status).collect();
+    assert_eq!(preview.name, "Default");
+    assert_eq!(
+        status,
+        [SharedModStatus::Unavailable, SharedModStatus::Installed]
+    );
+    let result = w.app.import_profile(&code, "Shared").unwrap();
+    assert_eq!(result.installed, ["Game mod"]);
+    assert!(result.notes.is_empty());
+    assert_eq!(result.failed.len(), 1);
+    let state = w.app.state();
+    assert_eq!(state.profiles.len(), 2);
+    assert_ne!(state.active_profile_id, id);
+}
+
+#[test]
+fn folder_buttons_only_open_known_folders() {
+    let w = world();
+    assert!(w.app.folder("data", None).is_ok());
+    assert!(w.app.folder("saveBackups", None).is_ok());
+    assert!(w.app.folder("mod", Some("../..")).is_err());
+    assert!(w.app.folder("C:\\", None).is_err());
+}
+
+#[test]
+fn names_in_any_script_get_their_own_key() {
+    assert_ne!(local_key("Мод"), local_key("Дом"));
+    assert!(local_key("../..\\x")
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-'));
+}
+
+#[test]
+fn a_second_file_of_the_same_name_does_not_replace_the_first() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    assert_eq!(w.app.find_local_mod(&zip), None);
+    w.app.import_local(&zip, false).unwrap();
+    assert_eq!(w.app.find_local_mod(&zip).as_deref(), Some("T"));
+    w.app.import_local(&zip, false).unwrap();
+    let state = w.app.import_local(&zip, true).unwrap();
+    let names: Vec<&str> = state.library.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["T", "T (2)"]);
+
+    // Many mods are called pc.pak; the folder says more.
+    assert_eq!(
+        local_name(Path::new("C:\\Truck A\\pc.pak")).unwrap(),
+        "Truck A - pc"
+    );
+}
+
+#[test]
+fn an_update_does_not_change_which_profiles_have_the_mod() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    let state = w.app.import_local(&zip, true).unwrap();
+    let key = state.library[0].key.clone();
+    let first = state.active_profile_id;
+    w.app
+        .edit(|l| l.add_profile("Other", Vec::new()).map(|_| ()))
+        .unwrap();
+    let origin = Origin {
+        key,
+        name: "T".into(),
+        summary: String::new(),
+        author: String::new(),
+        modio_id: 0,
+        file_id: 2,
+        version: String::new(),
+        thumbnail_url: String::new(),
+        profile_url: String::new(),
+        tags: Vec::new(),
+        record: None,
+    };
+    let fill = |_: &Path, files: &Path| archive::import(Path::new(&zip), files);
+    w.app.install(&origin, None, fill).unwrap();
+    let mods_of = |id: &str| {
+        let state = w.app.state();
+        let profile = state.profiles.iter().find(|p| p.id == id).cloned();
+        profile.unwrap().mods.len()
+    };
+    let other = w.app.state().active_profile_id;
+    assert_eq!((mods_of(&first), mods_of(&other)), (1, 0));
+    // An installation goes to the profile it was started for, not the one that is active now.
+    w.app.edit(|l| l.select_profile(&first)).unwrap();
+    w.app.install(&origin, Some(&other), fill).unwrap();
+    assert_eq!((mods_of(&first), mods_of(&other)), (1, 1));
+    // That profile may be gone by then.
+    w.app.install(&origin, Some("gone"), fill).unwrap();
+}
+
+#[test]
+fn says_when_a_game_update_makes_a_mod_unusable_and_tries_again_later() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("b.xml", "<Truck x=\"1\"/>")]);
+    let state = w.app.import_local(&zip, true).unwrap();
+    let key = state.library[0].key.clone();
+    let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
+    let vanilla = fs::read(&pak).unwrap();
+    write_pak(&pak, &[("[media]\\classes\\trucks\\a.xml", b"<Truck/>")]);
+    let error = w.app.begin_session(true).unwrap_err();
+    assert!(error.contains("Switched off") && error.contains('T'));
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert!(w.app.set_enabled(&key, true).is_err());
+
+    fs::write(&pak, vanilla).unwrap();
+    let state = w.app.set_enabled(&key, true).unwrap();
+    assert!(state.profiles[0].mods[0].enabled);
+}
+
+#[test]
+fn vanilla_is_without_the_games_own_mods_too() {
+    let w = world();
+    let config = w.dir.path().join("saves/user_profile.cfg");
+    let on = "{\"UserProfile\":{\"modStateList\":[{\"modId\":5,\"modState\":true}]}}\0";
+    fs::write(&config, on).unwrap();
+    w.app.begin_session(false).unwrap();
+    assert!(!fs::read_to_string(&config).unwrap().contains("true"));
+    assert!(w.app.has_open_session(), "the window has to stay open");
+    w.app.restore("").unwrap();
+    assert_eq!(fs::read_to_string(&config).unwrap(), on);
+    assert!(!w.app.has_open_session());
+}
+
+#[test]
+fn an_interrupted_session_can_be_given_up() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    w.app.begin_session(true).unwrap();
+    assert!(w.app.forget_session().is_err(), "not while it is open");
+    w.app.set_session(SessionPhase::Idle, false, "");
+    assert!(w.app.state().needs_restore);
+    assert!(!w.app.forget_session().unwrap().needs_restore);
+    let is_kept = |e: fs::DirEntry| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with("journal.forgotten-")
+    };
+    assert!(fs::read_dir(&w.app.data)
+        .unwrap()
+        .any(|e| is_kept(e.unwrap())));
+}
+
+#[test]
+fn sees_that_a_shared_mod_has_another_version() {
+    let w = world();
+    w.app.import_game_mods().unwrap();
+    let id = w.app.state().active_profile_id;
+    let code = w.app.export_profile(&id).unwrap();
+    w.app
+        .edit(|l| {
+            l.mods[0].file_id = 9;
+            Ok(())
+        })
+        .unwrap();
+    let preview = w.app.inspect_profile(&code).unwrap();
+    assert_eq!(preview.mods[0].status, SharedModStatus::OtherVersion);
+}
+
+#[test]
+fn a_profile_file_can_be_saved_and_opened() {
+    let w = world();
+    let id = w.app.state().active_profile_id;
+    let path = w.dir.path().join("Co-op.snowman");
+    w.app
+        .save_profile_file(&id, &path.to_string_lossy())
+        .unwrap();
+    let code = w.app.export_profile(&id).unwrap();
+    assert_eq!(App::read_profile_file(&path).unwrap(), code);
+
+    assert_eq!(w.app.take_opened_profile().unwrap(), None);
+    w.app.open_profile_file(["--flag".into(), path].into_iter());
+    assert_eq!(w.app.take_opened_profile().unwrap(), Some(code));
+    assert_eq!(w.app.take_opened_profile().unwrap(), None, "only once");
+
+    let other = w.dir.path().join("other.snowman");
+    fs::write(&other, "something else").unwrap();
+    assert!(App::read_profile_file(&other).is_err());
+}
+
+#[test]
+fn takes_the_mods_out_when_steam_updates_the_game() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    // The way Steam lays out its library.
+    let steamapps = w.dir.path().join("steamapps");
+    let install = steamapps.join("common/SnowRunner");
+    fs::create_dir_all(steamapps.join("common")).unwrap();
+    fs::rename(w.dir.path().join("game"), &install).unwrap();
+    w.app
+        .edit(|l| {
+            l.settings.install_path = install.to_string_lossy().into();
+            Ok(())
+        })
+        .unwrap();
+    let set_steam_state = |flags: u32| {
+        let manifest = format!("\"AppState\" {{ \"StateFlags\" \"{flags}\" }}");
+        fs::write(steamapps.join("appmanifest_1465360.acf"), manifest).unwrap();
+    };
+    let pak = install.join("preload/paks/client/initial.pak");
+    let vanilla = fs::read(&pak).unwrap();
+
+    set_steam_state(6);
+    assert_eq!(w.app.state().game_update, GameUpdate::Waiting);
+    assert!(w.app.begin_session(true).unwrap_err().contains("waiting"));
+    assert_eq!(fs::read(&pak).unwrap(), vanilla);
+    w.app.begin_session(false).unwrap();
+    w.app.set_session(SessionPhase::Idle, false, "");
+
+    set_steam_state(4);
+    w.app.begin_session(true).unwrap();
+    assert_ne!(fs::read(&pak).unwrap(), vanilla);
+    set_steam_state(1030);
+    // Steam can hold a file at first. The session then goes on until the mods are out.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&pak)
+        .unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            assert_ne!(w.app.session().phase, SessionPhase::Idle);
+            drop(held);
+        });
+        w.app.follow_game(true, false);
+    });
+    assert_eq!(fs::read(&pak).unwrap(), vanilla);
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert_eq!(w.app.session().message, GAME_IS_UPDATED);
+
+    assert!(w.app.begin_session(true).unwrap_err().contains("update"));
+    assert!(!w.app.state().needs_restore);
+    set_steam_state(4);
+    w.app.begin_session(true).unwrap();
+    w.app.restore("").unwrap();
+}
+
+#[test]
+fn old_plans_are_renewed_without_a_session() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    let key = w.app.state().library[0].key.clone();
+    let file = w.app.mod_folder(&key).join("plan.json");
+    let make_old = || {
+        let mut plan: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        plan["game"] = "an older one".into();
+        fs::write(&file, plan.to_string()).unwrap();
+    };
+    let is_old = || fs::read_to_string(&file).unwrap().contains("an older one");
+
+    make_old();
+    w.app.renew_old_plans();
+    assert!(!is_old());
+
+    // A choice between options that are about to change is not saved.
+    make_old();
+    assert!(w.app.set_selection(&key, Some(&[])).is_err());
+    assert!(!is_old());
+    w.app.set_selection(&key, Some(&[])).unwrap();
+}
+
+#[test]
+fn a_shared_file_is_found_without_a_key_or_catalogue() {
+    let w = world();
+    let wanted: SharedMod = serde_json::from_str(
+        r#"{"id":77,"name":"Winch","file":1234,"version":"2.0","enabled":true}"#,
+    )
+    .unwrap();
+    let (entry, record) = w.app.look_up_file(&wanted).unwrap();
+    assert_eq!((entry.file_id, entry.version.as_str()), (1234, "2.0"));
+    assert!(entry.download_url.ends_with("/mods/77/files/1234/download"));
+    assert!(record.is_none());
+}
+
+#[test]
+fn mods_are_analysed_again_when_the_game_changes() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    let plan = w
+        .app
+        .mod_folder(&w.app.state().library[0].key)
+        .join("plan.json");
+    let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
+    let update_game = |seconds: u64| {
+        let file = fs::OpenOptions::new().write(true).open(&pak).unwrap();
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+        file.set_modified(time).unwrap();
+    };
+    let mut watch = GameWatch::default();
+    w.app.watch_game_version(&mut watch);
+    w.app.watch_game_version(&mut watch);
+    let first = fs::read(&plan).unwrap();
+
+    update_game(1_000_000_000);
+    w.app.watch_game_version(&mut watch);
+    assert_eq!(fs::read(&plan).unwrap(), first, "it may still be changing");
+    w.app.watch_game_version(&mut watch);
+    let second = fs::read(&plan).unwrap();
+    assert_ne!(second, first);
+
+    // Another pak can come last. While something still writes it, nothing is analysed.
+    let other = pak.with_file_name("shared_late.pak");
+    let writing = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&other)
+        .unwrap();
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    assert_eq!(fs::read(&plan).unwrap(), second, "a pak is being written");
+    drop(writing);
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    let last = fs::read(&plan).unwrap();
+    assert_ne!(last, second);
+    let second = last;
+
+    // Our own changes are not an update.
+    w.app.begin_session(true).unwrap();
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    assert_eq!(fs::read(&plan).unwrap(), second);
+    w.app.restore("").unwrap();
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    assert_eq!(fs::read(&plan).unwrap(), second);
+}

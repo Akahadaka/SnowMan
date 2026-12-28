@@ -1,309 +1,125 @@
-import { Component } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
-import {
-  getInstallPathForStore,
-  loadSettings,
-  mergeSettings,
-  saveSettings,
-  type AppSettings,
-  type StorageLike,
-} from './settings.persistence';
-import {
-  applySettingsPatch,
-  createInitialSettingsForm,
-  toSettingsPayload,
-  type SettingsFormValues,
-} from './settings-page.logic';
-import { pickDirectory } from './dialog.bridge';
-import {
-  ACTIVE_GAME_ID,
-  ACTIVE_STORE_ID,
-  GAME_OPTIONS,
-  STORE_OPTIONS,
-  type GameOption,
-  type StoreOption,
-} from './game-context';
-import { exchangeEmailCode, requestEmailCode } from './modio-auth.service';
-import { getModioApiKey } from './modio-config';
-
-const MODIO_GAME_ID = 306;
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { AppStateStore } from './app-state.store';
+import type { LaunchMode, Settings, StoreId } from './backend.types';
+import { DIALOGS } from './dialog.bridge';
+import { GameFinderComponent } from './game-finder.component';
+import { IconComponent } from './icon.component';
+import { ModioAccountPanelComponent } from './modio-account-panel.component';
+import { NotificationStore } from './notification.store';
+import { PathFieldComponent } from './path-field.component';
+import { STORE_NAMES, guessStore, settingsForStore } from './store-guess';
 
 @Component({
   selector: 'app-settings-page',
-  standalone: true,
-  imports: [FormsModule],
-  template: `
-    <div class="flex flex-col h-full">
-      <header class="bg-primary text-primary-content px-8 py-7">
-        <h1 class="text-3xl font-bold m-0">Settings</h1>
-      </header>
-
-      <div class="flex items-center gap-4 px-6 py-3 bg-base-200 border-b border-base-300">
-        <span class="font-semibold flex-1 text-base-content"
-          >{{ gameLabel }} &mdash; {{ storeLabel }}</span
-        >
-        <button type="button" class="btn btn-ghost btn-sm" (click)="changeGameOrStore()">
-          Change game / store
-        </button>
-      </div>
-
-      <form class="grid gap-4 p-6 max-w-2xl" (ngSubmit)="save()">
-        <label class="label-text font-semibold text-base-content" for="gameInstallPath"
-          >Install Path</label
-        >
-        <div class="flex gap-2">
-          <input
-            id="gameInstallPath"
-            name="gameInstallPath"
-            type="text"
-            class="input input-bordered flex-1"
-            [(ngModel)]="form.gameInstallPath"
-            placeholder="C:/Program Files (x86)/Steam/steamapps/common/SnowRunner"
-          />
-          <button
-            type="button"
-            class="btn btn-outline btn-neutral btn-sm"
-            (click)="browseInstallPath()"
-          >
-            Browse…
-          </button>
-        </div>
-
-        <label class="label cursor-pointer justify-start gap-3 w-fit">
-          <input
-            name="autoBackupOnDeploy"
-            type="checkbox"
-            class="checkbox checkbox-sm"
-            [(ngModel)]="form.autoBackupOnDeploy"
-          />
-          <span class="label-text">Auto backup before deploy</span>
-        </label>
-
-        <div class="flex items-center gap-3 mt-1">
-          <button type="submit" class="btn btn-primary">Save Settings</button>
-          <span
-            class="font-bold text-success transition-opacity duration-150"
-            [class.opacity-0]="saveState !== 'saved'"
-            [class.opacity-100]="saveState === 'saved'"
-            >Saved ✓</span
-          >
-        </div>
-      </form>
-
-      <div class="p-6 max-w-2xl border-t border-base-300">
-        <h2 class="text-base font-semibold mb-4 mt-0">mod.io Account</h2>
-
-        @if (settings.modioAccessToken) {
-          <div class="flex items-center gap-4">
-            <span class="text-sm text-base-content/70"
-              >Signed in as <strong>{{ settings.modioEmail || 'mod.io user' }}</strong></span
-            >
-            <button type="button" class="btn btn-outline btn-sm btn-error" (click)="modioSignOut()">
-              Sign out
-            </button>
-          </div>
-        } @else if (modioCodeSent) {
-          <p class="text-sm text-base-content/70 mb-3">
-            Enter the security code sent to <strong>{{ modioEmail }}</strong
-            >.
-          </p>
-          <div class="flex gap-2 items-end">
-            <div class="flex flex-col gap-1 flex-1">
-              <label class="label-text text-xs" for="modioCode">Security code</label>
-              <input
-                id="modioCode"
-                name="modioCode"
-                type="text"
-                class="input input-bordered input-sm"
-                [(ngModel)]="modioCode"
-                placeholder="e.g. 123456"
-                autocomplete="one-time-code"
-              />
-            </div>
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              [class.loading]="modioVerifying"
-              [disabled]="modioVerifying || !modioCode.trim()"
-              (click)="modioVerifyCode()"
-            >
-              {{ modioVerifying ? 'Verifying…' : 'Verify' }}
-            </button>
-          </div>
-          @if (modioError) {
-            <p class="text-sm text-error mt-2">{{ modioError }}</p>
-          }
-        } @else {
-          <div class="flex gap-2 items-end">
-            <div class="flex flex-col gap-1 flex-1">
-              <label class="label-text text-xs" for="modioEmail">Email address</label>
-              <input
-                id="modioEmail"
-                name="modioEmail"
-                type="email"
-                class="input input-bordered input-sm"
-                [(ngModel)]="modioEmail"
-                placeholder="you@example.com"
-                autocomplete="email"
-              />
-            </div>
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              [class.loading]="modioSending"
-              [disabled]="modioSending || !modioEmail.trim()"
-              (click)="modioRequestCode()"
-            >
-              {{ modioSending ? 'Sending…' : 'Send code' }}
-            </button>
-          </div>
-          @if (modioError) {
-            <p class="text-sm text-error mt-2">{{ modioError }}</p>
-          }
-        }
-      </div>
-    </div>
-  `,
-  styles: ``,
+  imports: [GameFinderComponent, IconComponent, ModioAccountPanelComponent, PathFieldComponent],
+  templateUrl: './settings-page.component.html',
+  host: { class: 'flex h-full flex-col' },
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SettingsPageComponent {
-  readonly storeOptions: ReadonlyArray<StoreOption> = STORE_OPTIONS;
-  readonly gameOptions: ReadonlyArray<GameOption> = GAME_OPTIONS;
+  protected readonly store = inject(AppStateStore);
+  private readonly dialogs = inject(DIALOGS);
+  private readonly notifications = inject(NotificationStore);
 
-  form: SettingsFormValues;
-  saveState: 'idle' | 'saved' = 'idle';
+  protected readonly settings = computed(() => this.store.state()?.settings);
+  protected readonly gameProblem = computed(() => {
+    const state = this.store.state();
+    return state && !state.gameReady
+      ? state.gameProblem || 'SnowRunner was not found in this folder.'
+      : '';
+  });
 
-  modioEmail = '';
-  modioCode = '';
-  modioCodeSent = false;
-  modioSending = false;
-  modioVerifying = false;
-  modioError = '';
+  /** What looking for the game in the chosen store came to. */
+  protected readonly storeNote = signal('');
 
-  private readonly storage: StorageLike;
-  settings: AppSettings;
-
-  constructor(private readonly router: Router) {
-    this.storage = this.resolveStorage();
-    const loaded = loadSettings(this.storage);
-    this.settings = mergeSettings(
-      {
-        selectedStoreId: ACTIVE_STORE_ID,
-        selectedGameId: ACTIVE_GAME_ID,
-      },
-      loaded,
-    );
-    saveSettings(this.storage, this.settings);
-    this.form = createInitialSettingsForm(this.settings);
+  protected setInstallPath(installPath: string): void {
+    this.storeNote.set('');
+    const store = guessStore(installPath);
+    // Many paths say nothing about the store. The user's own choice then stays.
+    void this.save(store === 'other' ? { installPath } : { installPath, store });
   }
 
-  get gameLabel(): string {
-    return (
-      GAME_OPTIONS.find((g) => g.id === this.settings.selectedGameId)?.label ??
-      this.settings.selectedGameId
-    );
-  }
-
-  get storeLabel(): string {
-    return (
-      STORE_OPTIONS.find((s) => s.id === this.settings.selectedStoreId)?.label ??
-      this.settings.selectedStoreId
-    );
-  }
-
-  changeGameOrStore(): void {
-    void this.router.navigate(['/game-select']);
-  }
-
-  save(): void {
-    this.settings = toSettingsPayload(this.form, this.settings);
-    saveSettings(this.storage, this.settings);
-
-    this.form = applySettingsPatch(this.form, {
-      gameInstallPath: getInstallPathForStore(
-        this.settings,
-        this.settings.selectedStoreId,
-        this.settings.selectedGameId,
-      ),
-      autoBackupOnDeploy: this.settings.autoBackupOnDeploy,
-    });
-    this.saveState = 'saved';
-  }
-
-  async browseInstallPath(): Promise<void> {
-    const selectedPath = await pickDirectory();
-
-    if (!selectedPath) {
+  /** Looks for the copy of the game from that store, and takes over its folders. */
+  protected async setStore(select: HTMLSelectElement): Promise<void> {
+    const store = select.value as StoreId;
+    this.storeNote.set('');
+    const patch = store === 'other' ? { store } : await this.findGame(store);
+    if (select.value !== store) {
+      // The arrow keys pass every store on the way. Only the last one counts.
       return;
     }
-
-    this.form = applySettingsPatch(this.form, {
-      gameInstallPath: selectedPath,
-    });
-    this.saveState = 'idle';
-  }
-
-  async modioRequestCode(): Promise<void> {
-    this.modioError = '';
-    this.modioSending = true;
-    try {
-      await requestEmailCode(this.modioEmail.trim(), MODIO_GAME_ID, getModioApiKey());
-      this.modioCodeSent = true;
-    } catch (e) {
-      this.modioError = e instanceof Error ? e.message : 'Failed to send code.';
-    } finally {
-      this.modioSending = false;
+    if (!(await this.save(patch))) {
+      select.value = this.settings()?.store ?? select.value;
+      this.storeNote.set('');
+      return;
     }
-  }
-
-  async modioVerifyCode(): Promise<void> {
-    this.modioError = '';
-    this.modioVerifying = true;
-    try {
-      const token = await exchangeEmailCode(
-        this.modioEmail.trim(),
-        this.modioCode.trim(),
-        MODIO_GAME_ID,
-        getModioApiKey(),
+    if (store !== 'other') {
+      this.storeNote.set(
+        'installPath' in patch
+          ? `Found SnowRunner in ${patch.installPath}.`
+          : `SnowRunner was not found on ${STORE_NAMES[store]}. Choose its folder below.`,
       );
-      this.settings = {
-        ...this.settings,
-        modioAccessToken: token,
-        modioEmail: this.modioEmail.trim(),
-      };
-      saveSettings(this.storage, this.settings);
-      this.modioCodeSent = false;
-      this.modioCode = '';
-    } catch (e) {
-      this.modioError = e instanceof Error ? e.message : 'Verification failed.';
-    } finally {
-      this.modioVerifying = false;
     }
   }
 
-  modioSignOut(): void {
-    this.settings = { ...this.settings, modioAccessToken: '', modioEmail: '' };
-    saveSettings(this.storage, this.settings);
-    this.modioEmail = '';
-    this.modioCode = '';
-    this.modioCodeSent = false;
-    this.modioError = '';
+  private async findGame(store: StoreId): Promise<Partial<Settings>> {
+    this.storeNote.set('Looking for SnowRunner…');
+    const games = await this.store.detectGames();
+    const state = this.store.state();
+    const game =
+      state && settingsForStore(store, games ?? [], state.settings, !!state.modsPathProblem);
+    return game ?? { store };
   }
 
-  private resolveStorage(): StorageLike {
-    if (typeof localStorage !== 'undefined') {
-      return localStorage;
+  protected async setLaunchMode(launchMode: LaunchMode, choices: HTMLElement): Promise<void> {
+    if (!(await this.save({ launchMode }))) {
+      for (const radio of choices.querySelectorAll('input')) {
+        radio.checked = radio.value === this.settings()?.launchMode;
+      }
     }
+  }
 
-    let fallbackValue: string | null = null;
-    return {
-      getItem(): string | null {
-        return fallbackValue;
-      },
-      setItem(_key: string, value: string): void {
-        fallbackValue = value;
-      },
-    };
+  /** The switch follows the store, so a refused change never leaves it showing the wrong state. */
+  protected toggle(setting: 'smartMerge' | 'backupSaves', checkbox: HTMLInputElement): void {
+    const isOn = checkbox.checked;
+    checkbox.checked = !isOn;
+    void this.save({ [setting]: isOn });
+  }
+
+  protected async browseInstallPath(): Promise<void> {
+    const path = await this.dialogs.pickFolder(
+      'Choose the SnowRunner folder',
+      this.settings()?.installPath,
+    );
+    if (path) {
+      this.setInstallPath(path);
+    }
+  }
+
+  protected async browseModsPath(): Promise<void> {
+    const modsPath = await this.dialogs.pickFolder(
+      'Choose the folder for mod.io mods',
+      this.settings()?.modsPath,
+    );
+    if (modsPath) {
+      await this.save({ modsPath });
+    }
+  }
+
+  protected async browseProfileConfig(): Promise<void> {
+    const profileConfigPath = await this.dialogs.pickProfileConfig(
+      this.settings()?.profileConfigPath,
+    );
+    if (profileConfigPath) {
+      await this.save({ profileConfigPath });
+    }
+  }
+
+  protected async save(patch: Partial<Settings>): Promise<boolean> {
+    const isSaved = await this.store.updateSettings(patch);
+    if (isSaved) {
+      this.notifications.success('Settings saved.');
+    }
+    return isSaved;
   }
 }

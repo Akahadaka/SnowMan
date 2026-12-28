@@ -1,0 +1,193 @@
+<header class="border-b border-base-300 px-6 pb-4 pt-5">
+  <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+    <div class="min-w-0">
+      <h1 class="text-2xl font-bold">Installed mods</h1>
+      <p class="truncate text-sm text-base-content/70">{{ summary() }}</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button
+        type="button"
+        class="btn btn-outline btn-sm"
+        [disabled]="store.isLocked() || isImporting()"
+        [cdkMenuTriggerFor]="importMenu"
+      >
+        @if (isImporting()) {
+          <span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+          Importing…
+        } @else {
+          <app-icon name="upload" /> Import <app-icon name="chevronDown" />
+        }
+      </button>
+      <button
+        type="button"
+        class="btn btn-outline btn-sm"
+        [disabled]="!store.installedMods().length || store.isLocked()"
+        (click)="isPreviewOpen.set(true)"
+      >
+        <app-icon name="layers" /> Check conflicts
+      </button>
+      @if (store.updateCount(); as updates) {
+        <button
+          type="button"
+          class="btn btn-primary btn-sm"
+          [disabled]="store.isLocked() || isUpdating()"
+          (click)="updateAll()"
+        >
+          @if (isUpdating()) {
+            <span class="loading loading-spinner loading-xs" aria-hidden="true"></span> Updating…
+          } @else {
+            <app-icon name="refresh" /> Update all ({{ updates }})
+          }
+        </button>
+      }
+    </div>
+  </div>
+
+  @if (store.installedMods().length) {
+    <div class="mt-4 flex flex-wrap items-center gap-2">
+      <input
+        #filter
+        type="search"
+        class="input input-sm input-bordered min-w-40 flex-1"
+        placeholder="Filter by name, author or tag"
+        aria-label="Filter installed mods"
+        [value]="filterText()"
+        (input)="filterText.set(filter.value)"
+      />
+      <select
+        #status
+        class="select select-bordered select-sm"
+        aria-label="Show"
+        (change)="setStatus(status.value)"
+      >
+        <option value="all" [selected]="filterStatus() === 'all'">All mods</option>
+        <option value="enabled" [selected]="filterStatus() === 'enabled'">Enabled</option>
+        <option value="disabled" [selected]="filterStatus() === 'disabled'">Disabled</option>
+        <option value="attention" [selected]="filterStatus() === 'attention'">
+          Needs attention
+        </option>
+      </select>
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        [disabled]="store.isLocked()"
+        (click)="store.setAllEnabled(true)"
+      >
+        Enable all
+      </button>
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        [disabled]="store.isLocked()"
+        (click)="store.setAllEnabled(false)"
+      >
+        Disable all
+      </button>
+    </div>
+  }
+</header>
+
+<div class="min-h-0 flex-1 overflow-y-auto px-6 py-4" cdkScrollable>
+  @if (visibleMods().length) {
+    <p class="mb-3 text-sm text-base-content/70">
+      Mods load from top to bottom. If two change the same thing, the lower one wins.
+    </p>
+    <ul
+      class="grid grid-cols-[minmax(0,1fr)] gap-2"
+      aria-label="Load order"
+      cdkDropList
+      [cdkDropListDisabled]="store.isLocked()"
+      (cdkDropListDropped)="drop($event)"
+    >
+      @for (
+        item of visibleMods();
+        track item.key;
+        let i = $index, isFirst = $first, isLast = $last
+      ) {
+        <li class="rounded-lg bg-base-100" cdkDrag cdkDragLockAxis="y">
+          <app-installed-mod-row
+            [item]="item"
+            [canMoveUp]="!isFirst"
+            [canMoveDown]="!isLast"
+            (moved)="move(i, i + $event)"
+          />
+        </li>
+      }
+    </ul>
+  } @else if (store.installedMods().length) {
+    <div class="grid justify-items-center gap-3 py-16 text-center">
+      <p>No installed mod matches this filter.</p>
+      <button type="button" class="btn btn-outline btn-sm" (click)="clearFilter()">
+        Show all mods
+      </button>
+    </div>
+  } @else {
+    <div class="mx-auto grid max-w-md justify-items-center gap-4 py-20 text-center">
+      <app-icon class="size-12 text-primary" name="package" />
+      <h2 class="text-xl font-bold">No mods in this profile yet</h2>
+      <p class="text-base-content/80">
+        Find mods online and install them with one click, or import a file you already downloaded.
+      </p>
+      <div class="flex flex-wrap justify-center gap-2">
+        <a class="btn btn-primary btn-sm" routerLink="/online">
+          <app-icon name="globe" /> Browse online mods
+        </a>
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          [disabled]="store.isLocked() || isImporting()"
+          (click)="importFile()"
+        >
+          Import a file…
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (store.modsOutsideProfile().length) {
+    <details class="mt-6 rounded-lg border border-base-300">
+      <summary class="cursor-pointer px-4 py-3 text-sm font-semibold">
+        In your other profiles ({{ store.modsOutsideProfile().length }})
+      </summary>
+      <ul class="border-t border-base-300">
+        @for (mod of store.modsOutsideProfile(); track mod.key) {
+          <li class="flex items-center gap-3 px-4 py-2 text-sm">
+            <span class="min-w-0 flex-1 truncate">{{ mod.name | decodeEntities }}</span>
+            <button
+              type="button"
+              class="btn btn-outline btn-xs"
+              [attr.aria-label]="'Add ' + (mod.name | decodeEntities) + ' to this profile'"
+              [disabled]="store.isLocked()"
+              (click)="store.addToProfile(mod)"
+            >
+              Add
+            </button>
+          </li>
+        }
+      </ul>
+    </details>
+  }
+</div>
+
+<p class="sr-only" aria-live="polite">{{ announcement() }}</p>
+
+<ng-template #importMenu>
+  <div
+    class="grid w-64 gap-0.5 rounded-lg border border-base-300 bg-base-100 p-1.5 text-sm shadow-lg"
+    cdkMenu
+  >
+    <button type="button" class="menu-action" cdkMenuItem (cdkMenuItemTriggered)="importFile()">
+      <app-icon name="package" /> Import file…
+    </button>
+    <button type="button" class="menu-action" cdkMenuItem (cdkMenuItemTriggered)="importFolder()">
+      <app-icon name="folder" /> Import folder…
+    </button>
+    <button type="button" class="menu-action" cdkMenuItem (cdkMenuItemTriggered)="importFromGame()">
+      <app-icon name="download" /> Import mods from the game
+    </button>
+  </div>
+</ng-template>
+
+@if (isPreviewOpen()) {
+  <app-deploy-preview-dialog (closed)="isPreviewOpen.set(false)" />
+}

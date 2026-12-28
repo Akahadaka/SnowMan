@@ -1,0 +1,120 @@
+<div class="grid gap-5">
+  @if (account()?.signedIn) {
+    <div class="flex flex-wrap items-center gap-3">
+      <p class="min-w-0 flex-1 break-words">
+        Signed in{{ account()?.email ? ' as ' : '' }}<strong>{{ account()?.email }}</strong>
+      </p>
+      <button
+        type="button"
+        class="btn btn-outline btn-sm"
+        [disabled]="store.isPending('sign_out')"
+        (click)="store.signOut()"
+      >
+        Sign out
+      </button>
+    </div>
+  } @else if (codeSentTo()) {
+    <form class="grid gap-1" (submit)="verifyCode($event, code.value)">
+      <label class="font-semibold" for="modio-code">Security code</label>
+      <p id="modio-code-hint" class="text-sm text-base-content/70">
+        mod.io sent a five-character code to {{ codeSentTo() }}. It can take a minute.
+      </p>
+      <div class="mt-1 flex flex-wrap gap-2">
+        <input
+          #code
+          id="modio-code"
+          type="text"
+          class="input input-sm input-bordered w-40 uppercase"
+          autocomplete="one-time-code"
+          maxlength="12"
+          spellcheck="false"
+          aria-describedby="modio-code-hint"
+        />
+        <button
+          type="submit"
+          class="btn btn-primary btn-sm"
+          [disabled]="store.isPending('exchange_email_code')"
+        >
+          {{ store.isPending('exchange_email_code') ? 'Checking…' : 'Sign in' }}
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" (click)="codeSentTo.set('')">
+          Use another address
+        </button>
+      </div>
+    </form>
+  } @else {
+    <form class="grid gap-1" (submit)="sendCode($event, email.value)">
+      <label class="font-semibold" for="modio-email">Sign in with email</label>
+      <p id="modio-email-hint" class="text-sm text-base-content/70">
+        @if (canUseEmail()) {
+          mod.io sends you a code. No password needed.
+        } @else {
+          Optional, once you have saved an API key.
+        }
+      </p>
+      <div class="mt-1 flex flex-wrap gap-2">
+        <input
+          #email
+          id="modio-email"
+          type="email"
+          class="input input-sm input-bordered min-w-0 flex-1"
+          autocomplete="email"
+          placeholder="you@example.com"
+          aria-describedby="modio-email-hint"
+          [disabled]="!canUseEmail()"
+        />
+        <button
+          type="submit"
+          class="btn btn-primary btn-sm"
+          [disabled]="!canUseEmail() || store.isPending('request_email_code')"
+        >
+          {{ store.isPending('request_email_code') ? 'Sending…' : 'Email me a code' }}
+        </button>
+      </div>
+    </form>
+  }
+
+  <form class="grid gap-1" [class.order-first]="!canUseEmail()" (submit)="saveKey($event, key)">
+    <label class="font-semibold" for="modio-key">API key</label>
+    <p id="modio-key-hint" class="text-sm text-base-content/70">
+      Get one for free from
+      <button type="button" class="link link-primary" (click)="openKeyPage()">
+        mod.io/me/access</button
+      >, under “API access”.
+      @if (account()?.hasApiKey) {
+        <span class="font-semibold text-base-content">A key is saved.</span>
+      }
+    </p>
+    <div class="mt-1 flex flex-wrap gap-2">
+      <input
+        #key
+        id="modio-key"
+        type="password"
+        class="input input-sm input-bordered min-w-0 flex-1"
+        autocomplete="off"
+        spellcheck="false"
+        aria-describedby="modio-key-hint"
+        [placeholder]="account()?.hasApiKey ? 'Paste a new key to replace it' : 'Paste your key'"
+      />
+      <button
+        type="submit"
+        class="btn btn-sm"
+        [class.btn-primary]="!canUseEmail()"
+        [class.btn-outline]="canUseEmail()"
+        [disabled]="store.isPending('set_api_key')"
+      >
+        Save key
+      </button>
+      @if (account()?.hasApiKey) {
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          [disabled]="store.isPending('set_api_key')"
+          (click)="store.setApiKey('')"
+        >
+          Remove key
+        </button>
+      }
+    </div>
+  </form>
+</div>
