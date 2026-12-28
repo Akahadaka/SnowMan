@@ -41,8 +41,9 @@ folders below another root are optional extras. The strategies are listed in
 `game::detect` lists every installation it finds, and checks the files on disk before it does.
 
 - **Steam**: all library folders in `libraryfolders.vdf`.
-- **Epic's new launcher**: the installed programs of Windows (`Uninstall` in the registry, for the user and
-  for the PC). It alone writes an `EpicAppId` there, `namespace:item:app`, next to `InstallLocation`.
+- **Epic's new launcher**: the installed programs of Windows (`Uninstall` in the registry). It
+  writes an `EpicAppId` there, `namespace:item:app`, next to `InstallLocation`. So far it was only seen to do so
+  for the user (HKCU); the entries for the whole PC (HKLM) are read as a precaution.
 - **Epic's old launcher**: the `.item` files in `ProgramData/Epic/EpicGamesLauncher/Data/Manifests`. The new
   one no longer writes them.
 

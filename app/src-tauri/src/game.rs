@@ -94,11 +94,6 @@ fn game_mods_path(documents: &Path) -> PathBuf {
     my_games(documents).join("base/Mods")
 }
 
-/// The same path for a folder, however it is spelled, as long as it exists.
-fn resolve(folder: &Path) -> PathBuf {
-    fs::canonicalize(folder).unwrap_or_else(|_| folder.into())
-}
-
 /// The game never looks in any other folder, so mods packed as `.pak` would silently do nothing.
 pub fn mods_path_problem(mods_path: &str, documents: &Path) -> String {
     let own = game_mods_path(documents);
@@ -111,6 +106,11 @@ pub fn mods_path_problem(mods_path: &str, documents: &Path) -> String {
         "SnowRunner does not use this folder, so mods packed as .pak files would not load. Its own folder is {}.",
         text(Some(own))
     )
+}
+
+/// The same path for a folder, however it is spelled, as long as it exists.
+fn resolve(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| folder.into())
 }
 
 fn my_games(documents: &Path) -> PathBuf {
