@@ -4,20 +4,27 @@ import type {
   AppState,
   Commands,
   DeployPreview,
-  DetectedGame,
   ImportResult,
   LibraryMod,
   ModVersion,
   ModVersions,
   Settings,
   SharedProfilePreview,
+  StoreId,
   TaskProgress,
 } from './backend.types';
 import { hasOptions } from './component-selection';
 import { decodeHtmlEntities } from './html-entities';
 import { findActiveProfile, listInstalledMods, listModsOutsideProfile } from './installed-mods';
+import {
+  describeSwitchLock,
+  findActiveInstallation,
+  nameActiveGame,
+  nameSessionGame,
+} from './installations';
 import { describeLaunchReadiness } from './launch-readiness';
 import { moveProfileMod } from './load-order';
+import { announceNewInstallations } from './new-installations';
 import { NotificationStore } from './notification.store';
 
 /** Commands whose result is the whole new state. */
@@ -52,7 +59,7 @@ export class AppStateStore {
   private readonly openReports = signal<readonly ImportReport[]>([]);
   /** Opening the same file again is a new request, so equal codes count as a change. */
   private readonly importCode = signal<string | null>(null, { equal: () => false });
-  private settingsQueue: Promise<unknown> = Promise.resolve();
+  private installationQueue: Promise<unknown> = Promise.resolve();
   private isListening = false;
 
   readonly state = this.current.asReadonly();
@@ -87,6 +94,26 @@ export class AppStateStore {
           .map((item) => [item.mod.modioId, item]),
       ),
   );
+  readonly installations = computed(() => this.current()?.installations ?? []);
+  readonly activeInstallation = computed(() => {
+    const state = this.current();
+    return state ? findActiveInstallation(state) : null;
+  });
+  /** How sentences call the game that the next launch changes: “the Steam game”. */
+  readonly activeGame = computed(() => {
+    const state = this.current();
+    return state ? nameActiveGame(state) : '';
+  });
+  /** The same for the game that a session has changed, which stays the same if another is active. */
+  readonly sessionGame = computed(() => {
+    const state = this.current();
+    return state ? nameSessionGame(state) : '';
+  });
+  /** Why the installations cannot be changed now, or empty. */
+  readonly switchLock = computed(() => {
+    const state = this.current();
+    return state ? describeSwitchLock(state) : '';
+  });
   readonly launchReadiness = computed(() => {
     const state = this.current();
     return state ? describeLaunchReadiness(state) : null;
@@ -296,23 +323,32 @@ export class AppStateStore {
 
   // Settings and account
 
-  detectGames(): Promise<DetectedGame[] | null> {
-    return this.ask('detect_games', 'detect_games');
+  /** Looks for the game again. Resolves to false if that failed, not if nothing was found. */
+  detectGames(): Promise<boolean> {
+    return this.inOrder(() => this.change('detect_games', 'detect_games'));
   }
 
-  /**
-   * Saves some settings, keeping the rest. The backend takes the whole object, so saves are queued
-   * to stop two quick changes from undoing each other.
-   */
+  selectInstallation(id: string): Promise<boolean> {
+    return this.inOrder(() => this.change('select_installation', 'select_installation', { id }));
+  }
+
+  addInstallation(installPath: string, store: StoreId): Promise<boolean> {
+    const params = { installPath, store };
+    return this.inOrder(() => this.change('add_installation', 'add_installation', params));
+  }
+
+  removeInstallation(id: string): Promise<boolean> {
+    return this.inOrder(() => this.change('remove_installation', 'remove_installation', { id }));
+  }
+
+  /** Saves some settings, keeping the rest. */
   updateSettings(patch: Partial<Settings>): Promise<boolean> {
-    const save = this.settingsQueue.then(() => {
+    return this.inOrder(async () => {
       const settings = this.current()?.settings;
       return settings
         ? this.change('update_settings', 'update_settings', { settings: { ...settings, ...patch } })
         : false;
     });
-    this.settingsQueue = save;
-    return save;
   }
 
   setApiKey(apiKey: string): Promise<boolean> {
@@ -350,6 +386,16 @@ export class AppStateStore {
   }
 
   // Plumbing
+
+  /**
+   * The backend takes the settings as a whole, and they belong to the active installation. One
+   * change at a time stops quick ones from undoing each other or reaching the wrong installation.
+   */
+  private inOrder(change: () => Promise<boolean>): Promise<boolean> {
+    const result = this.installationQueue.then(change);
+    this.installationQueue = result;
+    return result;
+  }
 
   private async takeOpenedProfile(): Promise<void> {
     const code = await this.ask('take_opened_profile', 'take_opened_profile');
@@ -433,6 +479,10 @@ export class AppStateStore {
     }
     const wasBusy = this.isLocked();
     this.current.set(state);
+    const news = announceNewInstallations(state);
+    if (news) {
+      this.notifications.info(news);
+    }
     if (wasBusy && state.session.phase === 'idle' && state.session.message) {
       if (state.needsRestore) {
         this.notifications.error(state.session.message);

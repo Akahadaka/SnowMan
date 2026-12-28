@@ -68,7 +68,12 @@ pub struct Pak {
 
 impl Pak {
     pub fn open(path: &Path) -> Result<Self> {
-        let mut file = File::open(path).context(|| format!("Cannot open {}", path.display()))?;
+        let file = File::open(path).context(|| format!("Cannot open {}", path.display()))?;
+        Self::read_from(file, path)
+    }
+
+    /// Reads the directory of a pak that is open already.
+    pub fn read_from(mut file: File, path: &Path) -> Result<Self> {
         let len = file.metadata().context(|| "Cannot read pak size")?.len();
         let (offset, size, count) = find_directory(&mut file, len)
             .context(|| format!("{} is not a valid pak file", path.display()))?;

@@ -1,7 +1,7 @@
 import { computed } from '@angular/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TestBridge, createStore, deferred } from './backend.test-bridge';
-import { createTestMod, createTestState } from './backend.test-data';
+import { TestBridge, createStore, deferred, stubLocalStorage } from './backend.test-bridge';
+import { createTestMod, createTestState, epicGame, steamGame } from './backend.test-data';
 import type { AppState, Settings, TaskProgress } from './backend.types';
 import { AppStateStore } from './app-state.store';
 
@@ -29,8 +29,14 @@ const messages = (notifications: { notifications(): readonly { message: string }
   notifications.notifications().map((entry) => entry.message);
 
 describe('AppStateStore', () => {
-  beforeEach(() => void vi.useFakeTimers());
-  afterEach(() => void vi.useRealTimers());
+  beforeEach(() => {
+    vi.useFakeTimers();
+    stubLocalStorage();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it('loads the state and then follows the backend', async () => {
     const { backend, store } = await setUp();
@@ -38,7 +44,7 @@ describe('AppStateStore', () => {
 
     backend.emit('state-changed', {
       ...initial,
-      session: { phase: 'running', modded: true, message: '' },
+      session: { phase: 'running', modded: true, message: '', game: 'Steam' },
     });
     expect(store.isLocked()).toBe(true);
   });
@@ -91,6 +97,46 @@ describe('AppStateStore', () => {
       store.updateSettings({ launchMode: 'direct' }),
     ]);
     expect(store.state()?.settings).toMatchObject({ smartMerge: false, launchMode: 'direct' });
+  });
+
+  it('does not save the folders of one game over those of the next', async () => {
+    const { backend, store } = await setUp();
+    const onEpic: AppState = {
+      ...initial,
+      installations: [steamGame, epicGame],
+      activeInstallationId: epicGame.id,
+      settings: { ...initial.settings, store: 'epic', installPath: epicGame.installPath },
+    };
+    const switched = deferred<AppState>();
+    backend.on('select_installation', () => switched.promise);
+    backend.on('update_settings', ({ settings }: { settings: Settings }) => ({
+      ...onEpic,
+      settings,
+    }));
+
+    const both = Promise.all([
+      store.selectInstallation(epicGame.id),
+      store.updateSettings({ smartMerge: false }),
+    ]);
+    switched.resolve(onEpic);
+    expect(await both).toEqual([true, true]);
+    expect(backend.callsTo('update_settings')).toEqual([
+      { settings: { ...onEpic.settings, smartMerge: false } },
+    ]);
+  });
+
+  it('announces a game that appears, but only once', async () => {
+    const { backend, store, notifications } = await setUp();
+    const found = { ...initial, installations: [steamGame, epicGame] };
+    backend.on('detect_games', () => found);
+    expect(await store.detectGames()).toBe(true);
+    backend.emit('state-changed', found);
+    expect(messages(notifications)).toEqual([
+      'SnowRunner was also found on Epic. Switch above the profile.',
+    ]);
+
+    const restarted = await setUp(found);
+    expect(messages(restarted.notifications)).toEqual([]);
   });
 
   it('tracks a task until it is done', async () => {
@@ -215,11 +261,11 @@ describe('AppStateStore', () => {
   it('announces how a session ended', async () => {
     const { backend, store, notifications } = await setUp({
       ...initial,
-      session: { phase: 'restoring', modded: true, message: '' },
+      session: { phase: 'restoring', modded: true, message: '', game: 'Steam' },
     });
     backend.emit('state-changed', {
       ...initial,
-      session: { phase: 'idle', modded: false, message: 'Game files restored' },
+      session: { phase: 'idle', modded: false, message: 'Game files restored', game: 'Steam' },
     });
     expect(store.isLocked()).toBe(false);
     expect(messages(notifications)).toEqual(['Game files restored']);

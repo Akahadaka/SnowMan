@@ -7,6 +7,26 @@ struct World {
     game: GameFolders,
 }
 
+/// Restores while no other game runs.
+fn restore(data: &Path) -> Result<Vec<String>> {
+    super::restore(data, &InUse::default()).map(|restored| restored.notes)
+}
+
+/// Another game runs, which has its own profile file.
+fn other_runs() -> InUse {
+    InUse {
+        mods_folder: true,
+        profiles: vec!["E:\\user_profile.dat".into()],
+    }
+}
+
+fn owner() -> JournalGame {
+    JournalGame {
+        store: StoreId::Epic,
+        install_path: "E:\\SnowRunner".into(),
+    }
+}
+
 const TRUCK: &[u8] =
     b"<Truck>\r\n\t<Fuel x=\"1\"/>\r\n\t<Gap/>\r\n\t<Gap2/>\r\n\t<Gear y=\"1\"/>\r\n</Truck>\r\n";
 
@@ -80,6 +100,8 @@ impl World {
                 game: &self.game,
                 mods_path: docs.to_str().unwrap(),
                 profile_config_path: config.to_str().unwrap(),
+                owner: owner(),
+                called: "the game",
             },
         )?;
         Ok(preview)
@@ -236,8 +258,11 @@ fn a_failed_deploy_puts_everything_back() {
         game: &world.game,
         mods_path: docs.to_str().unwrap(),
         profile_config_path: config.to_str().unwrap(),
+        owner: owner(),
+        called: "the game",
     };
     assert!(apply(prepared, &places).is_err());
+    restore(&data).unwrap();
     assert!(!has_journal(&data));
     assert_eq!(world.state(), before);
 }
@@ -484,8 +509,11 @@ fn a_failed_deploy_leaves_the_mods_own_settings_alone() {
         game: &world.game,
         mods_path: docs.to_str().unwrap(),
         profile_config_path: config.to_str().unwrap(),
+        owner: owner(),
+        called: "the game",
     };
     assert!(apply(prepared, &places).is_err());
+    restore(&world.path("data")).unwrap();
     assert_eq!(fs::read(mods[1].root.join("e.ini")).unwrap(), b"after");
 }
 
@@ -590,6 +618,7 @@ fn giving_up_still_undoes_what_it_can() {
                 path: missing.join("game"),
             },
         ],
+        game: None,
         is_complete: true,
         notes: Vec::new(),
     };
@@ -683,4 +712,101 @@ fn a_note_survives_a_second_attempt_at_restoring() {
     assert!(notes[0].contains("b.dll"), "{notes:?}");
     assert_eq!(fs::read_to_string(&a).unwrap(), "before");
     assert_eq!(fs::read_to_string(&b).unwrap(), "updated");
+}
+
+#[test]
+fn the_shared_folder_waits_while_another_game_runs() {
+    let world = World::new();
+    let data = world.path("data");
+    let before = world.state();
+    world.apply(&one_of_each(&world)).unwrap();
+    let is_shared = |path: &Path| path.starts_with(world.path("game/docs"));
+    let shared = |state: HashMap<PathBuf, u32>| -> HashMap<PathBuf, u32> {
+        state.into_iter().filter(|(p, _)| is_shared(p)).collect()
+    };
+    let own = |state: HashMap<PathBuf, u32>| -> HashMap<PathBuf, u32> {
+        state.into_iter().filter(|(p, _)| !is_shared(p)).collect()
+    };
+    let during = world.state();
+    assert_ne!(shared(during.clone()), shared(before.clone()));
+    assert!(!is_only_mods_folder_left(&data));
+
+    // Also a second time, as after a restart of SnowMan.
+    for _ in 0..2 {
+        assert!(super::restore(&data, &other_runs()).unwrap().is_waiting);
+        assert_eq!(own(world.state()), own(before.clone()));
+        assert_eq!(shared(world.state()), shared(during.clone()));
+        assert!(has_journal(&data) && is_only_mods_folder_left(&data));
+        assert_eq!(journal_game(&data), Some(owner()));
+    }
+    let restored = super::restore(&data, &InUse::default()).unwrap();
+    assert!(!restored.is_waiting);
+    assert_eq!(world.state(), before);
+    assert!(!has_journal(&data));
+}
+
+#[test]
+fn a_failure_is_not_mistaken_for_waiting() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let world = World::new();
+    let data = world.path("data");
+    let before = world.state();
+    world.apply(&one_of_each(&world)).unwrap();
+    // The update replaced this one, which has to be told in the end.
+    let pak = world.game.paks.join("initial.pak");
+    write_pak(&pak, &[("[media]\\classes\\trucks\\a.xml", b"<Newer/>")]);
+    let updated = fs::read(&pak).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(world.game.bin.join("dxgi.dll"))
+        .unwrap();
+    assert!(super::restore(&data, &other_runs()).is_err());
+    assert!(!is_only_mods_folder_left(&data));
+    drop(held);
+    let restored = super::restore(&data, &other_runs()).unwrap();
+    assert!(restored.is_waiting && restored.notes[0].contains("game update"));
+    let restored = super::restore(&data, &InUse::default()).unwrap();
+    assert!(restored.notes[0].contains("game update"), "not forgotten");
+    let mut after = world.state();
+    assert_eq!(after.remove(&pak), Some(crc32fast::hash(&updated)));
+    assert!(after.iter().all(|(path, sum)| before[path] == *sum));
+}
+
+#[test]
+fn a_journal_without_a_game_is_from_an_older_snowman() {
+    let world = World::new();
+    let data = world.path("data");
+    let before = world.state();
+    world.apply(&one_of_each(&world)).unwrap();
+    let path = data.join(JOURNAL);
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("game").is_some());
+    fs::write(&path, json.to_string()).unwrap();
+    assert_eq!(journal_game(&data), None);
+    restore(&data).unwrap();
+    assert_eq!(world.state(), before);
+}
+
+#[test]
+fn says_whether_the_profile_file_changed() {
+    let world = World::new();
+    let places_and = |mods: &[DeployMod]| {
+        let docs = world.path("game/docs");
+        let config = world.path("game/user_profile.cfg");
+        let places = Places {
+            data: &world.path("data"),
+            game: &world.game,
+            mods_path: docs.to_str().unwrap(),
+            profile_config_path: config.to_str().unwrap(),
+            owner: owner(),
+            called: "the game",
+        };
+        let changed = apply(prepare(mods, &world.game.paks, true).unwrap(), &places);
+        restore(&world.path("data")).unwrap();
+        changed.unwrap()
+    };
+    let mods = one_of_each(&world);
+    assert!(!places_and(&mods[..1]));
+    assert!(places_and(&mods));
 }

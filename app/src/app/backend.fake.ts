@@ -1,12 +1,19 @@
 import type { AppBridges } from './app.config';
 import type { BackendBridge, CommandName, CommandResult } from './backend.bridge';
-import { createFakeCatalog, createFakeState, planFor } from './backend.fake-data';
+import {
+  FAKE_INSTALLATIONS,
+  createFakeCatalog,
+  createFakeGameSettings,
+  createFakeState,
+  planFor,
+} from './backend.fake-data';
 import type {
   AppState,
   BackendEvents,
   CatalogMod,
   Commands,
   ImportResult,
+  Installation,
   LibraryMod,
   ModVersion,
   Profile,
@@ -38,7 +45,8 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * `setup` (game not found), `empty` (nothing installed, no catalogue, no credentials),
  * `broken` (the game folder is wrong), `running` (a modded session is open), `unrestored` (the last
  * session's files could not be put back), `update` or `updating` (Steam has or installs an update of
- * the game), or `shared` (started by opening a shared profile).
+ * the game), `shared` (started by opening a shared profile), `two` (Steam and Epic, Steam in use),
+ * `choose` (both, none in use yet), or `waiting` (the Mods folder waits for the other game).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -60,6 +68,11 @@ class FakeBackend implements BackendBridge {
   private catalog: CatalogMod[];
   private syncedAt: number;
   private openedProfile: string | null;
+  /** What each installation keeps while another one is active. */
+  private readonly gameSettings = new Map<
+    string,
+    ReturnType<typeof createFakeGameSettings> & { lastProfileId: string }
+  >();
   private readonly listeners = new Map<string, Set<(payload: never) => void>>();
 
   constructor(scenario: string) {
@@ -87,31 +100,69 @@ class FakeBackend implements BackendBridge {
 
     detect_games: async () => {
       await wait(700);
-      return [
-        {
-          store: 'steam',
-          installPath: 'D:\\SteamLibrary\\steamapps\\common\\SnowRunner',
-          modsPath: 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\Mods',
-          profileConfigPath:
-            'C:\\Program Files (x86)\\Steam\\userdata\\1234567\\1465360\\remote\\user_profile.cfg',
-        },
-        {
-          store: 'epic',
-          installPath: 'C:\\Program Files\\Epic Games\\SnowRunner',
-          modsPath: 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\Mods',
-          profileConfigPath:
-            'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\storage\\user_profile.dat',
-        },
-      ];
+      const { installations } = this.state;
+      const isKnown = (id: string) => installations.some((game) => game.id === id);
+      return this.patch({
+        installations: [
+          ...installations,
+          ...FAKE_INSTALLATIONS.filter((game) => !isKnown(game.id)),
+        ],
+      });
+    },
+    select_installation: ({ id }) => {
+      this.requireIdle();
+      return this.activate(id);
+    },
+    add_installation: ({ installPath, store }) => {
+      this.requireIdle();
+      const { installations } = this.state;
+      const known = installations.find(
+        (game) => game.installPath.toLowerCase() === installPath.toLowerCase(),
+      );
+      if (known) {
+        return this.activate(known.id);
+      }
+      const id = crypto.randomUUID();
+      this.setInstallations([
+        ...installations,
+        { id, store, installPath, name: '', isFound: true, isDetected: false },
+      ]);
+      return this.activate(id);
+    },
+    remove_installation: ({ id }) => {
+      this.requireIdle();
+      const { isDetected, isFound } = this.findInstallation(id);
+      if (isDetected && isFound) {
+        throw 'SnowMan found this game by itself, so it stays in the list.';
+      }
+      this.gameSettings.delete(id);
+      const left = this.state.installations.filter((game) => game.id !== id);
+      this.setInstallations(left);
+      return id === this.state.activeInstallationId
+        ? this.activate(left.length === 1 ? left[0].id : '')
+        : this.state;
     },
 
     update_settings: ({ settings }) => {
-      const isReady = settings.installPath.toLowerCase().includes('snowrunner');
-      return this.patch({
-        settings,
-        gameReady: isReady,
-        gameProblem: isReady ? '' : `initial.pak was not found in ${settings.installPath}.`,
-      });
+      this.requireIdle();
+      const active = this.state.installations.find(
+        (game) => game.id === this.state.activeInstallationId,
+      );
+      if (!active) {
+        const { modsPath, smartMerge, backupSaves } = settings;
+        return this.patch({
+          settings: { ...this.state.settings, modsPath, smartMerge, backupSaves },
+        });
+      }
+      if (active.isDetected) {
+        const { store, installPath } = active;
+        return this.patch({ settings: { ...settings, store, installPath } });
+      }
+      const { store } = settings;
+      this.setInstallations(
+        this.state.installations.map((game) => (game === active ? { ...game, store } : game)),
+      );
+      return this.patch({ settings });
     },
 
     create_profile: ({ name }) => this.addProfile(name, []),
@@ -378,10 +429,8 @@ class FakeBackend implements BackendBridge {
       return this.state;
     },
     restore_game: async () => {
-      this.patch({
-        needsRestore: false,
-        session: { phase: 'restoring', modded: true, message: '' },
-      });
+      this.patch({ needsRestore: false });
+      this.setSession({ phase: 'restoring', modded: true, message: '' });
       await wait(1500);
       return this.setSession({ phase: 'idle', modded: false, message: 'Game files restored.' });
     },
@@ -415,8 +464,63 @@ class FakeBackend implements BackendBridge {
     return this.state;
   }
 
-  private setSession(session: Session): AppState {
-    return this.patch({ session });
+  private setSession(session: Omit<Session, 'game'>): AppState {
+    return this.patch({ session: { ...session, game: this.state.session.game } });
+  }
+
+  private requireIdle(): void {
+    if (this.state.session.phase !== 'idle' || this.state.needsRestore) {
+      throw 'Wait until the game has closed and its files are restored.';
+    }
+  }
+
+  private findInstallation(id: string): Installation {
+    const game = this.state.installations.find((candidate) => candidate.id === id);
+    if (!game) {
+      throw 'That installation is no longer in the list.';
+    }
+    return game;
+  }
+
+  /** Names them by store, with the folder where two have the same. */
+  private setInstallations(games: Installation[]): void {
+    const names = { steam: 'Steam', epic: 'Epic', other: 'Other' };
+    this.patch({
+      installations: games.map((game) => {
+        const isAlone = games.filter((other) => other.store === game.store).length === 1;
+        const name = names[game.store];
+        return { ...game, name: isAlone ? name : `${name} (${game.installPath})` };
+      }),
+    });
+  }
+
+  /** Puts the settings of the active installation away and takes out those of another one. */
+  private activate(id: string): AppState {
+    const { installations, activeInstallationId, activeProfileId, profiles, settings } = this.state;
+    if (installations.some((game) => game.id === activeInstallationId)) {
+      const { store, installPath, profileConfigPath, launchMode } = settings;
+      this.gameSettings.set(activeInstallationId, {
+        store,
+        installPath,
+        profileConfigPath,
+        launchMode,
+        lastProfileId: activeProfileId,
+      });
+    }
+    const game = id ? this.findInstallation(id) : undefined;
+    const { lastProfileId, ...own } = this.gameSettings.get(id) ?? {
+      ...createFakeGameSettings(game),
+      lastProfileId: '',
+    };
+    const hasProfile = profiles.some((profile) => profile.id === lastProfileId);
+    return this.patch({
+      activeInstallationId: id,
+      activeProfileId: hasProfile ? lastProfileId : activeProfileId,
+      settings: { ...settings, ...own },
+      session: { ...this.state.session, game: game?.name ?? '' },
+      gameReady: !!game?.isFound,
+      gameProblem: game && !game.isFound ? `initial.pak was not found in ${game.installPath}.` : '',
+    });
   }
 
   private findProfile(id: string): Profile {
@@ -568,7 +672,11 @@ class FakeBackend implements BackendBridge {
       this.setSession({ phase: 'deploying', modded, message: 'Patching initial.pak' });
       await wait(1500);
     }
-    this.setSession({ phase: 'starting', modded, message: 'Waiting for Steam to start the game' });
+    this.setSession({
+      phase: 'starting',
+      modded,
+      message: `Waiting for the ${this.state.session.game} game to start`,
+    });
     await wait(1500);
     this.setSession({ phase: 'running', modded, message: '' });
   }

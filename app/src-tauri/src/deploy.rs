@@ -5,9 +5,9 @@
 
 use crate::analyse::{PlanFile, Target};
 use crate::error::{Context, Result};
-use crate::game::GameFolders;
+use crate::game::{self, GameFolders};
 use crate::merge::{merge_strings, merge_versions, same_content};
-use crate::model::{DeployPreview, FileConflict};
+use crate::model::{DeployPreview, FileConflict, StoreId};
 use crate::pak::{normalise, patch, Content, Pak, PakEntry, PakSnapshot, Replacement};
 use crate::profile_config::{self, SavedKeys};
 use serde::{Deserialize, Serialize};
@@ -427,7 +427,8 @@ enum Op {
     Folder {
         path: PathBuf,
     },
-    /// A mod folder that is entirely ours; removed with its contents.
+    /// A mod folder that is entirely ours; removed with its contents. All installations of the game
+    /// share the folder it is in.
     ModFolder {
         path: PathBuf,
     },
@@ -438,6 +439,21 @@ enum Op {
 }
 
 impl Op {
+    fn is_in_mods_folder(&self) -> bool {
+        matches!(self, Self::ModFolder { .. })
+    }
+
+    fn is_in_use(&self, in_use: &InUse) -> bool {
+        match self {
+            Self::ModFolder { .. } => in_use.mods_folder,
+            Self::Profile { path, .. } => {
+                let path = game::resolve(path);
+                in_use.profiles.iter().any(|p| game::resolve(p) == path)
+            }
+            _ => false,
+        }
+    }
+
     fn path(&self) -> &Path {
         match self {
             Self::Pak { snapshot } => &snapshot.path,
@@ -449,10 +465,21 @@ impl Op {
     }
 }
 
+/// The installation that a session belongs to. Not by its id, which means nothing without the list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalGame {
+    pub store: StoreId,
+    pub install_path: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Journal {
     ops: Vec<Op>,
+    /// Missing in the journal of an older SnowMan.
+    #[serde(default)]
+    game: Option<JournalGame>,
     /// Every change was made, so the game may have written to the deployed files.
     #[serde(default)]
     is_complete: bool,
@@ -467,10 +494,28 @@ pub struct Places<'a> {
     pub game: &'a GameFolders,
     pub mods_path: &'a str,
     pub profile_config_path: &'a str,
+    pub owner: JournalGame,
+    /// What messages call the game.
+    pub called: &'a str,
 }
 
 pub fn has_journal(data: &Path) -> bool {
     data.join(JOURNAL).is_file()
+}
+
+fn read_journal(data: &Path) -> Result<Journal> {
+    let bytes = fs::read(data.join(JOURNAL)).context(|| "Cannot read the journal")?;
+    serde_json::from_slice(&bytes).context(|| "The restore journal is damaged")
+}
+
+/// The installation that has to be restored, if there is one and the journal names it.
+pub fn journal_game(data: &Path) -> Option<JournalGame> {
+    read_journal(data).ok()?.game
+}
+
+/// Whether the game itself is back to normal and only the shared Mods folder has to be tidied.
+pub fn is_only_mods_folder_left(data: &Path) -> bool {
+    read_journal(data).is_ok_and(|j| j.ops.iter().all(Op::is_in_mods_folder))
 }
 
 /// Writes a file so that it is either completely there or not at all.
@@ -543,21 +588,14 @@ fn check_writable(path: &Path) -> Result<()> {
         .context(|| format!("{} cannot be changed", path.display()))
 }
 
-/// Applies the prepared changes. On failure everything already changed is put back.
-pub fn apply(prepared: Prepared, places: &Places) -> Result<()> {
+/// Applies the prepared changes. Returns whether that changed the game's profile file.
+///
+/// After a failure there can be a journal, and then the caller has to restore: only it knows which
+/// games run.
+pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
     if has_journal(places.data) {
         return Err("The previous session has not been restored yet.".into());
     }
-    let result = apply_steps(prepared, places);
-    if let Err(error) = &result {
-        if let Err(restore_error) = restore(places.data) {
-            return Err(format!("{error} Restoring also failed: {restore_error}"));
-        }
-    }
-    result
-}
-
-fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
     let mut ops = Vec::new();
 
     for pak in prepared.paks.keys() {
@@ -619,7 +657,10 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
         let installed = modio_folder(places.mods_path)?;
         let config = Path::new(places.profile_config_path);
         if places.profile_config_path.is_empty() || !config.is_file() {
-            return Err("The game's profile file was not found, so mod paks cannot be switched on. Start the game once, then check the path in Settings.".into());
+            return Err(format!(
+                "The profile file of {0} was not found, so mod paks cannot be switched on. Start {0} once without mods first. If that does not help, check the path in Settings.",
+                places.called
+            ));
         }
         check_writable(config)?;
         let before = fs::read(config).context(|| "Cannot read the game's profile")?;
@@ -664,12 +705,13 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
         new_profile = Some((path, after));
     }
     if ops.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     // Nothing has been changed up to here, and nothing may be before the journal is on disk.
     let mut journal = Journal {
         ops,
+        game: Some(places.owner.clone()),
         is_complete: false,
         notes: Vec::new(),
     };
@@ -690,11 +732,14 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
             sync_file(dest).context(|| format!("Cannot write {}", dest.display()))?;
         }
     }
+    let mut is_profile_changed = false;
     if let Some((path, bytes)) = new_profile {
+        is_profile_changed = fs::read(&path).is_ok_and(|before| before != bytes);
         write_atomic(&path, &bytes)?;
     }
     journal.is_complete = true;
-    write_journal(places.data, &journal)
+    write_journal(places.data, &journal)?;
+    Ok(is_profile_changed)
 }
 
 /// Mods switched on in the game's own browser load whatever SnowMan does, unless they are turned off
@@ -728,17 +773,35 @@ pub fn forget(data: &Path) -> Result<()> {
     })
 }
 
-/// Puts everything back. Returns notes for the user; an error leaves the rest for another attempt.
-pub fn restore(data: &Path) -> Result<Vec<String>> {
+/// What another installation that runs has in common with the one of the session.
+#[derive(Debug, Default)]
+pub struct InUse {
+    pub mods_folder: bool,
+    /// The profile files of the others. Two copies from one store have the same one, and a game writes
+    /// the list of mods that it read at its start back into it.
+    pub profiles: Vec<PathBuf>,
+}
+
+#[derive(Debug, Default)]
+pub struct Restored {
+    /// For the user.
+    pub notes: Vec<String>,
+    /// What was in use has to be put back later.
+    pub is_waiting: bool,
+}
+
+/// Puts everything back. The steps for what is in use stay in the journal. An error leaves the rest for
+/// another attempt.
+pub fn restore(data: &Path, in_use: &InUse) -> Result<Restored> {
     let path = data.join(JOURNAL);
     if !path.is_file() {
-        return Ok(Vec::new());
+        return Ok(Restored::default());
     }
-    let bytes = fs::read(&path).context(|| "Cannot read the journal")?;
-    let mut journal: Journal =
-        serde_json::from_slice(&bytes).context(|| "The restore journal is damaged")?;
+    let mut journal = read_journal(data)?;
+    let is_kept = |op: &Op| op.is_in_use(in_use);
     // A missing drive looks the same as deleted files, but its files still hold the mods.
-    if let Some(op) = journal.ops.iter().find(|op| drive_is_missing(op.path())) {
+    let mut now = journal.ops.iter().filter(|op| !is_kept(op));
+    if let Some(op) = now.find(|op| drive_is_missing(op.path())) {
         return Err(format!(
             "The drive of {} is not connected. Connect it, under the same letter, to restore the game files.",
             op.path().display()
@@ -749,6 +812,10 @@ pub fn restore(data: &Path) -> Result<Vec<String>> {
     let mut failures = Vec::new();
     let mut remaining = Vec::new();
     while let Some(op) = journal.ops.pop() {
+        if is_kept(&op) {
+            remaining.push(op);
+            continue;
+        }
         match undo(&op, is_complete, &mut notes) {
             Ok(()) => {}
             Err(e) => {
@@ -757,20 +824,30 @@ pub fn restore(data: &Path) -> Result<Vec<String>> {
             }
         }
     }
-    if failures.is_empty() {
+    if remaining.is_empty() {
         fs::remove_file(&path).context(|| "Cannot remove the journal")?;
         let _ = fs::remove_dir_all(data.join("backups").join("session"));
-        return Ok(notes);
+        return Ok(Restored {
+            notes,
+            is_waiting: false,
+        });
     }
     remaining.reverse();
     write_journal(
         data,
         &Journal {
             ops: remaining,
+            game: journal.game,
             is_complete,
-            notes,
+            notes: notes.clone(),
         },
     )?;
+    if failures.is_empty() {
+        return Ok(Restored {
+            notes,
+            is_waiting: true,
+        });
+    }
     Err(failures.join(" "))
 }
 
@@ -992,7 +1069,7 @@ fn link_or_copy(source: &Path, dest: &Path) -> Result<()> {
 
 /// Checksums of every file below a folder, to show that a restore was complete.
 #[cfg(test)]
-fn fingerprint(folder: &Path) -> std::collections::HashMap<PathBuf, u32> {
+pub fn fingerprint(folder: &Path) -> std::collections::HashMap<PathBuf, u32> {
     crate::archive::walk(folder)
         .unwrap()
         .into_iter()

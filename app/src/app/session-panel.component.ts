@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { AppStateStore } from './app-state.store';
+import { capitalise } from './display-format';
 import { describePhase } from './launch-readiness';
 import { PromptDialogService } from './prompt-dialog.service';
 
@@ -41,28 +42,34 @@ export class SessionPanelComponent {
   private readonly prompts = inject(PromptDialogService);
 
   protected readonly phase = this.store.sessionPhase;
-  protected readonly title = computed(() => describePhase(this.phase()));
+  protected readonly title = computed(() => describePhase(this.phase(), this.store.sessionGame()));
   protected readonly canRestore = computed(
     () => this.phase() === 'running' || this.phase() === 'starting',
   );
   protected readonly message = computed(() => {
     const session = this.store.state()?.session;
+    const game = this.store.sessionGame();
+    if (this.phase() === 'running') {
+      const mods = session?.modded
+        ? `Mods are active in ${game}. Its files are restored when you quit it.`
+        : 'Playing without mods.';
+      // The message says that another game runs too. Then it matters most which one has the mods.
+      return `${mods} ${session?.message ?? ''}`.trim();
+    }
     if (session?.message) {
       return session.message;
     }
-    if (this.phase() !== 'running') {
-      return 'This can take a moment.';
+    if (this.phase() === 'waiting') {
+      return `${capitalise(game)} is back to normal. SnowMan tidies the Mods folder when the other game is closed.`;
     }
-    return session?.modded
-      ? 'Mods are active. Your game files are restored when you quit the game.'
-      : 'Playing without mods.';
+    return 'This can take a moment.';
   });
 
   protected async restore(): Promise<void> {
+    const game = this.store.sessionGame();
     const isConfirmed = await this.prompts.confirm({
-      title: 'Restore game files now?',
-      message:
-        'SnowMan normally does this when you quit the game. Quit SnowRunner first: taking the mods away while it runs can crash it.',
+      title: `Restore the files of ${game} now?`,
+      message: `SnowMan normally does this when you quit the game. Quit ${game} first: taking the mods away while it runs can crash it.`,
       confirmLabel: 'Restore now',
       isDangerous: true,
     });

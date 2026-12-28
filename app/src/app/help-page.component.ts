@@ -45,23 +45,23 @@ export class HelpPageComponent {
   protected readonly labels = STRATEGY_LABELS;
   protected readonly log = signal<string | null>(null);
   protected readonly isLoadingLog = computed(() => this.store.isPending('read_log'));
-  /** Files are being written during these phases, so a restore would only get in the way. */
+  /** SnowMan is at work on the files in these phases, or restores them as soon as it can. */
   protected readonly canRestore = computed(
     () =>
       !this.store.isPending('restore_game') &&
-      this.store.sessionPhase() !== 'deploying' &&
-      this.store.sessionPhase() !== 'restoring',
+      !['deploying', 'restoring', 'waiting'].includes(this.store.sessionPhase()),
   );
 
   protected async restore(): Promise<void> {
+    const game = this.store.sessionGame();
     const isConfirmed = await this.prompts.confirm({
-      title: 'Restore game files?',
-      message:
-        'This takes out everything SnowMan put into the game. Quit SnowRunner first. Your profiles and installed mods stay as they are.',
+      title: `Restore the files of ${game}?`,
+      message: `This takes out everything SnowMan put into ${game}. Quit it first. Your profiles and installed mods stay as they are.`,
       confirmLabel: 'Restore game files',
     });
-    if (isConfirmed && (await this.store.restoreGame())) {
-      this.notifications.success('Your game files are as they were before modding.');
+    // A session that is still open says by itself how it ends.
+    if (isConfirmed && (await this.store.restoreGame()) && !this.store.isLocked()) {
+      this.notifications.success(`The files of ${game} are as they were before modding.`);
     }
   }
 

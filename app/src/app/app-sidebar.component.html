@@ -10,6 +10,40 @@
     </div>
   </div>
 
+  @if (onlyGame(); as game) {
+    <p class="break-words text-sm">
+      <span class="text-xs font-semibold">Game:</span> {{ describeInstallation(game) }}
+    </p>
+  } @else if (store.installations().length) {
+    <div>
+      <label class="mb-1 block text-xs font-semibold" for="active-game">Game</label>
+      <select
+        #gameSelect
+        id="active-game"
+        class="select select-bordered select-sm w-full"
+        [attr.aria-describedby]="store.switchLock() ? 'game-lock' : null"
+        [disabled]="!!store.switchLock()"
+        (change)="selectGame(gameSelect)"
+      >
+        @if (!store.activeInstallation()) {
+          <option value="" disabled selected>Choose a game</option>
+        }
+        @for (game of store.installations(); track game.id) {
+          <option
+            [value]="game.id"
+            [disabled]="!game.isFound"
+            [selected]="game.id === store.activeInstallation()?.id"
+          >
+            {{ describeInstallation(game) }}
+          </option>
+        }
+      </select>
+      @if (store.switchLock(); as reason) {
+        <p id="game-lock" class="mt-1 text-xs opacity-80">{{ reason }}</p>
+      }
+    </div>
+  }
+
   <div>
     <div class="mb-1 flex items-baseline justify-between text-xs">
       <label class="font-semibold" for="active-profile">Profile</label>

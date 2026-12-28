@@ -2,6 +2,7 @@
 
 use crate::analyse::{ComponentKind, InstallPlan, Strategy};
 use crate::error::{Context, Result};
+use crate::installations::SavedInstallation;
 use crate::model::{LibraryMod, Profile, ProfileMod, Settings};
 use base64::Engine;
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
@@ -19,7 +20,11 @@ const NOT_INSTALLED: &str = "That mod is no longer installed.";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Library {
+    /// What all installations share, and a copy of the active one's values.
     pub settings: Settings,
+    pub installations: Vec<SavedInstallation>,
+    /// Id of the one that SnowMan works on. Empty until the player has chosen one of several.
+    pub active_installation: String,
     pub profiles: Vec<Profile>,
     pub active_profile_id: String,
     /// Every installed version of every mod.
@@ -109,6 +114,7 @@ impl Library {
             library.active_profile_id = library.profiles[0].id.clone();
         }
         library.settle_versions(data);
+        library.settle_installations();
         Ok(library)
     }
 
@@ -679,6 +685,7 @@ pub fn read_profile_code(code: &str) -> Result<SharedProfile> {
 mod tests {
     use super::*;
     use crate::analyse::Component;
+    use crate::model::{DetectedGame, LaunchMode, StoreId};
 
     fn item(key: &str, modio_id: i64, strategy: Strategy, options: &[(&str, &str)]) -> LibraryMod {
         LibraryMod {
@@ -1143,5 +1150,310 @@ mod tests {
         let again = Library::load(dir.path()).unwrap();
         assert_eq!(again.active().mods, old.active().mods);
         assert!(!dir.path().join("state.damaged.json").exists());
+    }
+
+    fn make_game(folder: &Path) -> String {
+        for (sub, file) in [
+            ("preload/paks/client", "initial.pak"),
+            ("Sources/Bin", "SnowRunner.exe"),
+        ] {
+            fs::create_dir_all(folder.join(sub)).unwrap();
+            fs::write(folder.join(sub).join(file), "").unwrap();
+        }
+        folder.to_string_lossy().into()
+    }
+
+    fn found(store: StoreId, install_path: &str, profile: &str) -> DetectedGame {
+        DetectedGame {
+            store,
+            launch_mode: LaunchMode::Store,
+            install_path: install_path.into(),
+            mods_path: "D:\\Mods".into(),
+            profile_config_path: profile.into(),
+        }
+    }
+
+    #[test]
+    fn the_one_installation_of_an_older_snowman_becomes_a_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut json = serde_json::to_value(library()).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("installations");
+        fields.remove("activeInstallation");
+        json["settings"]["installPath"] = "D:\\Game".into();
+        json["settings"]["store"] = "epic".into();
+        json["settings"]["profileConfigPath"] = "D:\\p.dat".into();
+        json["settings"]["launchMode"] = "direct".into();
+        json["settings"]["modsPath"] = "D:\\Mods".into();
+        json["settings"]["smartMerge"] = false.into();
+        fs::write(dir.path().join(FILE), json.to_string()).unwrap();
+
+        let l = Library::load(dir.path()).unwrap();
+        let [only] = &l.installations[..] else {
+            panic!("{:?}", l.installations);
+        };
+        assert_eq!(l.active_installation, only.id);
+        assert!(!only.id.is_empty());
+        assert_eq!(
+            (only.store, only.launch_mode),
+            (StoreId::Epic, LaunchMode::Direct)
+        );
+        assert_eq!(
+            (&*only.install_path, &*only.profile_config_path),
+            ("D:\\Game", "D:\\p.dat")
+        );
+        assert_eq!(only.last_profile_id, l.active_profile_id);
+        assert_eq!(
+            serde_json::to_value(&l.settings).unwrap(),
+            json["settings"],
+            "an older SnowMan can still read them"
+        );
+        assert_eq!((l.mods.len(), l.active().mods.len()), (3, 3));
+
+        // Again from the old file, and from the new one.
+        let again = Library::load(dir.path()).unwrap();
+        assert_eq!(again.installations, l.installations);
+        l.save(dir.path()).unwrap();
+        let saved = fs::read(dir.path().join(FILE)).unwrap();
+        Library::load(dir.path()).unwrap().save(dir.path()).unwrap();
+        assert_eq!(fs::read(dir.path().join(FILE)).unwrap(), saved);
+
+        // Without a game there is nothing to list.
+        json["settings"]["installPath"] = "".into();
+        fs::write(dir.path().join(FILE), json.to_string()).unwrap();
+        let empty = Library::load(dir.path()).unwrap();
+        assert!(empty.installations.is_empty() && empty.active_installation.is_empty());
+    }
+
+    #[test]
+    fn what_is_found_corrects_a_wrong_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = make_game(&dir.path().join("Game"));
+        let file = |name: &str| {
+            fs::write(dir.path().join(name), "").unwrap();
+            dir.path().join(name).to_string_lossy().into_owned()
+        };
+        let (cfg, dat) = (file("a.cfg"), file("b.dat"));
+        let old = |store: StoreId, profile: &str| {
+            let mut l = library();
+            l.settings.install_path = game.to_uppercase();
+            l.settings.store = store;
+            l.settings.profile_config_path = profile.into();
+            l.settings.mods_path = "D:\\Own".into();
+            l.settle_installations();
+            l.merge_found(&[found(StoreId::Steam, &game, &cfg)], true);
+            assert_eq!(l.installations.len(), 1, "the same folder");
+            assert!(l.installations[0].is_detected);
+            assert_eq!(l.settings.store, StoreId::Steam);
+            assert_eq!(l.settings.mods_path, "D:\\Own");
+            l.settings.profile_config_path
+        };
+        // Choosing Epic in the settings had put Epic's file beside Steam's folder.
+        assert_eq!(old(StoreId::Epic, &dat), cfg);
+        assert_eq!(old(StoreId::Steam, ""), cfg);
+        assert_eq!(old(StoreId::Steam, "D:\\gone.cfg"), cfg);
+        // Another account, chosen by the player.
+        let own = file("own.cfg");
+        assert_eq!(old(StoreId::Steam, &own), own);
+        assert_eq!(old(StoreId::Epic, &own), own);
+    }
+
+    #[test]
+    fn the_list_follows_what_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let games = ["Steam", "Epic"].map(|n| make_game(&dir.path().join(n)));
+        let steam = found(StoreId::Steam, &games[0], "");
+        let epic = found(StoreId::Epic, &games[1], "");
+        let both = [steam.clone(), epic.clone()];
+        let mut l = library();
+        l.merge_found(&both[..1], true);
+        assert_eq!(l.settings.install_path, games[0], "the only one is used");
+        assert_eq!(l.settings.mods_path, "D:\\Mods");
+        let ids =
+            |l: &Library| -> Vec<String> { l.installations.iter().map(|i| i.id.clone()).collect() };
+        let first = ids(&l);
+
+        // Installed later, first seen during a session.
+        l.merge_found(&both[1..], false);
+        assert!(l.installations.iter().all(|i| i.is_detected));
+        l.merge_found(&both, true);
+        assert_eq!(l.installations.len(), 2);
+        assert_eq!(ids(&l)[0], first[0]);
+        assert_eq!(
+            l.active_installation, first[0],
+            "the player has not switched"
+        );
+        let epic_id = ids(&l)[1].clone();
+        assert_ne!(epic_id, first[0]);
+        assert!(l.remove_installation(&epic_id).is_err(), "it is there");
+
+        // Uninstalled.
+        fs::remove_dir_all(&games[1]).unwrap();
+        l.merge_found(&both[..1], true);
+        let is_detected: Vec<bool> = l.installations.iter().map(|i| i.is_detected).collect();
+        assert_eq!(is_detected, [true, false]);
+        assert!(l.select_installation(&epic_id).is_err());
+        l.remove_installation(&epic_id).unwrap();
+        assert_eq!(ids(&l), first);
+
+        // The same one again is known by the same id.
+        make_game(&dir.path().join("Epic"));
+        l.merge_found(&both, true);
+        assert_eq!(ids(&l)[1], epic_id);
+        let mut new = library();
+        new.merge_found(&both, true);
+        assert_eq!(new.active_installation, "", "the player decides");
+        assert_eq!(new.settings.install_path, "");
+    }
+
+    #[test]
+    fn a_folder_inside_the_found_one_is_the_same_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("SnowRunner");
+        let inner = make_game(&root.join("en_us"));
+        let epic = found(StoreId::Epic, &root.to_string_lossy(), "");
+        let mut l = library();
+        l.settings.install_path.clone_from(&inner);
+        l.settings.store = StoreId::Epic;
+        l.settle_installations();
+        let id = l.active_installation.clone();
+        l.merge_found(std::slice::from_ref(&epic), false);
+        assert_eq!(l.installations.len(), 1);
+        assert_eq!(l.settings.install_path, inner, "not during a session");
+        l.merge_found(std::slice::from_ref(&epic), true);
+        assert_eq!(l.installations.len(), 1);
+        assert!(l.installations[0].is_detected);
+        assert_eq!(l.active_installation, id);
+        // The one that the store starts.
+        assert_eq!(l.settings.install_path, epic.install_path);
+        l.add_installation(&found(StoreId::Other, &inner, ""), false)
+            .unwrap();
+        assert_eq!(l.installations.len(), 1);
+    }
+
+    #[test]
+    fn each_installation_remembers_its_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let games = ["Steam", "Epic"].map(|n| make_game(&dir.path().join(n)));
+        let mut l = library();
+        let first = l.active_profile_id.clone();
+        l.merge_found(&[found(StoreId::Steam, &games[0], "")], true);
+        l.merge_found(&[found(StoreId::Epic, &games[1], "")], false);
+        let [steam, epic] = [0, 1].map(|at| l.installations[at].id.clone());
+
+        l.select_installation(&epic).unwrap();
+        assert_eq!(l.active_profile_id, first, "the first time it stays");
+        assert_eq!(l.settings.install_path, games[1]);
+        let second = l.add_profile("Epic", Vec::new()).unwrap();
+        l.select_installation(&epic).unwrap();
+        assert_eq!(l.active_profile_id, second, "nothing to switch");
+        l.select_installation(&steam).unwrap();
+        assert_eq!(l.active_profile_id, first);
+        l.select_installation(&epic).unwrap();
+        assert_eq!(l.active_profile_id, second);
+        l.select_installation(&steam).unwrap();
+        l.delete_profile(&second).unwrap();
+        l.select_installation(&epic).unwrap();
+        assert_eq!(l.active_profile_id, first, "that profile is gone");
+        assert!(l.select_installation("gone").is_err());
+        assert!(l.select_installation("").is_err());
+    }
+
+    #[test]
+    fn the_settings_change_the_active_installation_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let games = ["Steam", "Own", "Third"].map(|n| make_game(&dir.path().join(n)));
+        let mut l = library();
+        // Before anything is chosen, only what all share.
+        let new = Settings {
+            install_path: games[2].clone(),
+            mods_path: "D:\\M".into(),
+            smart_merge: false,
+            ..Settings::default()
+        };
+        l.change_settings(new.clone()).unwrap();
+        assert!(l.installations.is_empty() && !l.settings.smart_merge);
+        assert_eq!(
+            (&*l.settings.install_path, &*l.settings.mods_path),
+            ("", "D:\\M")
+        );
+
+        l.merge_found(&[found(StoreId::Steam, &games[0], "")], true);
+        let changed = Settings {
+            store: StoreId::Other,
+            profile_config_path: "D:\\p.cfg".into(),
+            launch_mode: LaunchMode::Direct,
+            ..new
+        };
+        l.change_settings(changed.clone()).unwrap();
+        assert_eq!(l.settings.store, StoreId::Steam);
+        assert_eq!(l.settings.install_path, games[0]);
+        assert_eq!(l.settings.profile_config_path, "D:\\p.cfg");
+        assert_eq!(l.installations[0].launch_mode, LaunchMode::Direct);
+
+        l.add_installation(&found(StoreId::Epic, &games[1], ""), false)
+            .unwrap();
+        l.change_settings(changed.clone()).unwrap();
+        assert_eq!(l.installations[1].store, StoreId::Other);
+        assert_eq!(l.settings.install_path, games[2]);
+        assert_eq!(l.installations[0].install_path, games[0]);
+        let taken = Settings {
+            install_path: games[0].to_uppercase(),
+            ..changed
+        };
+        assert!(l.clone().change_settings(taken).is_err());
+
+        // A listed folder is only made active, and the active one can be removed if it was not found.
+        l.add_installation(&found(StoreId::Epic, &games[0], ""), false)
+            .unwrap();
+        assert_eq!(
+            (l.installations.len(), l.settings.store),
+            (2, StoreId::Steam)
+        );
+        let own = l.installations[1].id.clone();
+        l.select_installation(&own).unwrap();
+        l.remove_installation(&own).unwrap();
+        assert_eq!(l.settings.install_path, games[0], "the last one is used");
+        assert!(l
+            .add_installation(&found(StoreId::Epic, "D:\\nothing", ""), false)
+            .is_err());
+    }
+
+    #[test]
+    fn installations_of_one_store_are_told_apart_by_their_folder() {
+        let mut l = library();
+        let name = |l: &Library, at: usize| {
+            let item = &l.installations[at];
+            let list = &l.installations;
+            let names = crate::installations::name_of(list, item.store, &item.install_path);
+            let phrase = crate::installations::phrase_of(list, item.store, &item.install_path);
+            (names, phrase)
+        };
+        l.merge_found(&[found(StoreId::Steam, "D:\\A", "")], true);
+        assert_eq!(name(&l, 0), ("Steam".into(), "the game".into()));
+        l.merge_found(&[found(StoreId::Epic, "D:\\B", "")], false);
+        assert_eq!(name(&l, 1), ("Epic".into(), "the Epic game".into()));
+        l.merge_found(&[found(StoreId::Epic, "D:\\C", "")], false);
+        assert_eq!(name(&l, 0).0, "Steam");
+        assert_eq!(name(&l, 1).1, "the Epic (D:\\B) game");
+        l.merge_found(&[found(StoreId::Other, "D:\\D", "")], false);
+        assert_eq!(name(&l, 3), ("Other".into(), "the game in D:\\D".into()));
+    }
+
+    #[test]
+    fn a_damaged_list_is_repaired() {
+        let mut l = library();
+        let games = ["A", "B", "C"].map(|n| found(StoreId::Steam, &format!("D:\\{n}"), ""));
+        l.merge_found(&games, true);
+        l.installations[1].id = l.installations[0].id.clone();
+        l.installations[2].id.clear();
+        l.active_installation = "gone".into();
+        l.settle_installations();
+        let mut ids: Vec<_> = l.installations.iter().map(|i| &i.id).collect();
+        assert!(ids.iter().all(|id| !id.is_empty()));
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(l.active_installation, "");
     }
 }

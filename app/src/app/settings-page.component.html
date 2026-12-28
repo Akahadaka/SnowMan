@@ -7,78 +7,70 @@
   <div class="min-h-0 flex-1 overflow-y-auto px-6 py-6">
     <div class="grid max-w-3xl gap-8">
       <section class="grid gap-5" aria-labelledby="settings-game">
-        <div>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="settings-game" class="text-lg font-bold">Game</h2>
-            <button
-              type="button"
-              class="btn btn-outline btn-sm"
-              [disabled]="store.isLocked() || store.isPending('detect_games')"
-              (click)="finder.find()"
-            >
-              <app-icon name="search" /> Find the game for me
-            </button>
-          </div>
-          <app-game-finder #finder />
+        <div class="grid gap-2">
+          <h2 id="settings-game" class="text-lg font-bold">Game</h2>
+          @if (lockReason(); as reason) {
+            <p class="text-sm">{{ reason }}</p>
+          }
+          <app-game-finder />
         </div>
-        @if (store.isLocked()) {
-          <p class="text-sm">These settings are locked until the game session ends.</p>
-        }
 
-        <div>
-          <label class="font-semibold" for="game-store">Store</label>
-          <p id="game-store-hint" class="text-sm text-base-content/70">
-            Where you bought the game. SnowMan looks there for the folders below, and starts the
-            game through it.
-          </p>
-          <div class="mt-1 flex flex-wrap items-center gap-3">
-            <select
-              #gameStore
-              id="game-store"
-              class="select select-bordered select-sm w-60"
-              aria-describedby="game-store-hint"
-              [disabled]="store.isLocked()"
-              (change)="setStore(gameStore)"
-            >
-              <option value="steam" [selected]="current.store === 'steam'">Steam</option>
-              <option value="epic" [selected]="current.store === 'epic'">Epic Games Store</option>
-              <option value="other" [selected]="current.store === 'other'">Other</option>
-            </select>
-          </div>
-          <p class="mt-1 break-words text-sm" aria-live="polite">{{ storeNote() }}</p>
-        </div>
-        <app-path-field
-          label="Game folder"
-          hint="Where SnowRunner is installed. Mods are placed here only while you play."
-          [value]="current.installPath"
-          [problem]="gameProblem()"
-          [disabled]="store.isLocked()"
-          (changed)="setInstallPath($event)"
-          (browse)="browseInstallPath()"
-        />
+        @if (store.activeInstallation(); as game) {
+          @if (canChooseStore()) {
+            <div>
+              <label class="font-semibold" for="game-store"
+                >Store of {{ store.activeGame() }}</label
+              >
+              <p id="game-store-hint" class="text-sm text-base-content/70">
+                Where the game in {{ game.installPath }} comes from. SnowMan starts it through that
+                store, or directly if the store does not know this folder.
+              </p>
+              <select
+                #gameStore
+                id="game-store"
+                class="select select-bordered select-sm mt-1 w-60"
+                aria-describedby="game-store-hint"
+                [disabled]="!!lockReason()"
+                (change)="setStore(gameStore)"
+              >
+                <option value="steam" [selected]="current.store === 'steam'">Steam</option>
+                <option value="epic" [selected]="current.store === 'epic'">Epic Games Store</option>
+                <option value="other" [selected]="current.store === 'other'">Other</option>
+              </select>
+            </div>
+          }
+          <app-path-field
+            label="Profile config file"
+            [hint]="
+              'Belongs to ' +
+              store.activeGame() +
+              ': user_profile.cfg on Steam, user_profile.dat on Epic. SnowMan switches .pak mods on in it.'
+            "
+            [value]="current.profileConfigPath"
+            [disabled]="!!lockReason()"
+            (changed)="save({ profileConfigPath: $event })"
+            (browse)="browseProfileConfig()"
+          />
+        }
         <app-path-field
           label="Mods folder"
-          hint="The game’s own Mods folder in your documents, used for mods packed as .pak files."
+          hint="The Mods folder in your documents, used for mods packed as .pak files. All installations share it."
           [value]="current.modsPath"
           [problem]="store.state()?.modsPathProblem ?? ''"
-          [disabled]="store.isLocked()"
+          [disabled]="!!lockReason()"
           (changed)="save({ modsPath: $event })"
           (browse)="browseModsPath()"
-        />
-        <app-path-field
-          label="Profile config file"
-          hint="user_profile.cfg on Steam or user_profile.dat on Epic. SnowMan switches .pak mods on in it."
-          [value]="current.profileConfigPath"
-          [disabled]="store.isLocked()"
-          (changed)="save({ profileConfigPath: $event })"
-          (browse)="browseProfileConfig()"
         />
       </section>
 
       <section class="grid gap-5" aria-labelledby="settings-launch">
         <h2 id="settings-launch" class="text-lg font-bold">Starting the game</h2>
-        <fieldset #launchModes class="grid gap-2" [disabled]="store.isLocked()">
-          <legend class="sr-only">How to start the game</legend>
+        <fieldset
+          #launchModes
+          class="grid gap-2"
+          [disabled]="!!lockReason() || !store.activeInstallation()"
+        >
+          <legend class="mb-2 text-sm">How to start {{ store.activeGame() }}</legend>
           <label class="flex cursor-pointer items-start gap-3">
             <input
               type="radio"
@@ -119,7 +111,7 @@
             role="switch"
             class="toggle toggle-primary toggle-sm mt-0.5 shrink-0"
             [checked]="current.smartMerge"
-            [disabled]="store.isLocked()"
+            [disabled]="!!lockReason()"
             (change)="toggle('smartMerge', smartMerge)"
           />
           <span>
@@ -137,7 +129,7 @@
             role="switch"
             class="toggle toggle-primary toggle-sm mt-0.5 shrink-0"
             [checked]="current.backupSaves"
-            [disabled]="store.isLocked()"
+            [disabled]="!!lockReason()"
             (change)="toggle('backupSaves', backupSaves)"
           />
           <span>

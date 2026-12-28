@@ -5,6 +5,7 @@ use crate::error::{Context, Result};
 use crate::pak::{normalise, Pak};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
@@ -41,29 +42,80 @@ fn list_paks(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(paks)
 }
 
+fn size_and_date(path: &Path) -> Result<String> {
+    let meta = path
+        .metadata()
+        .context(|| format!("Cannot read {}", path.display()))?;
+    // Milliseconds: more is not kept when a session is undone.
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis());
+    Ok(format!("{}|{modified}", meta.len()))
+}
+
 /// Changes with every pak of the game. An update need not replace them all, nor `initial.pak` last.
 pub fn version_of(paks_folder: &Path) -> Result<String> {
     let mut stamps = String::new();
     for path in list_paks(paks_folder)? {
-        let meta = path
-            .metadata()
-            .context(|| format!("Cannot read {}", path.display()))?;
-        // Milliseconds: more is not kept when a session is undone.
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_millis());
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        stamps += &format!("{name}|{}|{modified}\n", meta.len());
+        stamps += &format!("{name}|{}\n", size_and_date(&path)?);
     }
     let hash = Sha256::digest(stamps.as_bytes());
     Ok(hash[..8].iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// `None` if the pak is damaged. One that cannot be opened is an error: a virus scanner or an updater
+/// holds it, which says nothing about the game.
+fn open_pak(path: &Path) -> Result<Option<Pak>> {
+    let file = File::open(path).context(|| format!("Cannot open {}", path.display()))?;
+    Ok(Pak::read_from(file, path).ok())
+}
+
+/// Tells versions of the game apart by what is in the paks, so that Steam and Epic share one.
+///
+/// Reading the lists of all paks takes seconds, so the result is remembered until a pak changes.
+pub fn content_of(paks_folder: &Path) -> Result<String> {
+    type Known = HashMap<PathBuf, (String, String)>;
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let version = version_of(paks_folder)?;
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    if let Some((_, content)) = known.get(paks_folder).filter(|(v, _)| *v == version) {
+        return Ok(content.clone());
+    }
+    let mut hash = Sha256::new();
+    for path in list_paks(paks_folder)? {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        hash.update(format!("{}\n", name.to_lowercase()));
+        match open_pak(&path)? {
+            Some(pak) => {
+                let mut entries: Vec<String> = pak
+                    .entries
+                    .iter()
+                    .map(|e| format!("{}|{}|{:08x}\n", e.name, e.size, e.crc))
+                    .collect();
+                entries.sort_unstable();
+                entries.iter().for_each(|entry| hash.update(entry));
+            }
+            None => hash.update(size_and_date(&path)?),
+        }
+    }
+    let content: String = hash.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    // Something was written meanwhile, so this may be a mixture.
+    if version_of(paks_folder)? == version {
+        known.insert(paks_folder.into(), (version, content.clone()));
+    }
+    Ok(content)
+}
+
 /// Whether nothing holds a pak, as an updater does while it writes one.
 pub fn are_paks_free(paks_folder: &Path) -> bool {
-    list_paks(paks_folder).is_ok_and(|paks| paks.iter().all(|p| std::fs::File::open(p).is_ok()))
+    list_paks(paks_folder).is_ok_and(|paks| paks.iter().all(|p| File::open(p).is_ok()))
 }
 
 impl GameIndex {
@@ -83,7 +135,7 @@ impl GameIndex {
                 continue;
             }
             // One damaged map pak must not stop every mod from working.
-            if let Ok(pak) = Pak::open(&paks_folder.join(&name)) {
+            if let Some(pak) = open_pak(&paks_folder.join(&name))? {
                 index.add_pak(
                     &lower,
                     pak.entries.iter().map(|e| (e.name.as_str(), e.size)),

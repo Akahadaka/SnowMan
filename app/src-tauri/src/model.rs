@@ -46,6 +46,21 @@ impl Default for Settings {
     }
 }
 
+/// One copy of the game on this computer, as the UI sees it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Installation {
+    pub id: String,
+    pub store: StoreId,
+    pub install_path: String,
+    /// "Steam", "Epic" or "Other"; with the folder if two have the same store.
+    pub name: String,
+    /// The game is there now.
+    pub is_found: bool,
+    /// SnowMan found it by itself, so its store is known and it stays listed while it is there.
+    pub is_detected: bool,
+}
+
 /// One installed version of a mod. Profiles can use different versions, so a key can occur twice.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +121,8 @@ pub enum SessionPhase {
     Starting,
     Running,
     Restoring,
+    /// The session's game is restored. The shared Mods folder waits for the other game to close.
+    Waiting,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -114,6 +131,8 @@ pub struct Session {
     pub phase: SessionPhase,
     pub modded: bool,
     pub message: String,
+    /// Name of the installation that the session belongs to, or of the active one.
+    pub game: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -141,7 +160,11 @@ pub enum GameUpdate {
 pub struct AppState {
     /// Grows with every snapshot. Events and command results can arrive out of order.
     pub revision: u64,
+    /// The values of the active installation, and those that belong to all of them.
     pub settings: Settings,
+    pub installations: Vec<Installation>,
+    /// Empty until the player has chosen one of several.
+    pub active_installation_id: String,
     pub profiles: Vec<Profile>,
     pub active_profile_id: String,
     pub library: Vec<LibraryMod>,
@@ -157,10 +180,11 @@ pub struct AppState {
     pub app_version: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// A game that SnowMan found by itself. Not for the UI, which gets an [`Installation`].
+#[derive(Clone, Debug, PartialEq)]
 pub struct DetectedGame {
     pub store: StoreId,
+    pub launch_mode: LaunchMode,
     pub install_path: String,
     pub mods_path: String,
     pub profile_config_path: String,

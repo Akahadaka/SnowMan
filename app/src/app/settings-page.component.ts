@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { AppStateStore } from './app-state.store';
 import type { LaunchMode, Settings, StoreId } from './backend.types';
 import { DIALOGS } from './dialog.bridge';
@@ -7,7 +7,6 @@ import { IconComponent } from './icon.component';
 import { ModioAccountPanelComponent } from './modio-account-panel.component';
 import { NotificationStore } from './notification.store';
 import { PathFieldComponent } from './path-field.component';
-import { STORE_NAMES, guessStore, settingsForStore } from './store-guess';
 
 @Component({
   selector: 'app-settings-page',
@@ -22,53 +21,20 @@ export class SettingsPageComponent {
   private readonly notifications = inject(NotificationStore);
 
   protected readonly settings = computed(() => this.store.state()?.settings);
-  protected readonly gameProblem = computed(() => {
-    const state = this.store.state();
-    return state && !state.gameReady
-      ? state.gameProblem || 'SnowRunner was not found in this folder.'
-      : '';
-  });
+  /** The store of a detected game is known. */
+  protected readonly canChooseStore = computed(
+    () => this.store.activeInstallation()?.isDetected === false,
+  );
+  protected readonly lockReason = computed(() =>
+    this.store.isLocked()
+      ? 'These settings are locked until the game session ends.'
+      : this.store.switchLock(),
+  );
 
-  /** What looking for the game in the chosen store came to. */
-  protected readonly storeNote = signal('');
-
-  protected setInstallPath(installPath: string): void {
-    this.storeNote.set('');
-    const store = guessStore(installPath);
-    // Many paths say nothing about the store. The user's own choice then stays.
-    void this.save(store === 'other' ? { installPath } : { installPath, store });
-  }
-
-  /** Looks for the copy of the game from that store, and takes over its folders. */
   protected async setStore(select: HTMLSelectElement): Promise<void> {
-    const store = select.value as StoreId;
-    this.storeNote.set('');
-    const patch = store === 'other' ? { store } : await this.findGame(store);
-    if (select.value !== store) {
-      // The arrow keys pass every store on the way. Only the last one counts.
-      return;
-    }
-    if (!(await this.save(patch))) {
+    if (!(await this.save({ store: select.value as StoreId }))) {
       select.value = this.settings()?.store ?? select.value;
-      this.storeNote.set('');
-      return;
     }
-    if (store !== 'other') {
-      this.storeNote.set(
-        'installPath' in patch
-          ? `Found SnowRunner in ${patch.installPath}.`
-          : `SnowRunner was not found on ${STORE_NAMES[store]}. Choose its folder below.`,
-      );
-    }
-  }
-
-  private async findGame(store: StoreId): Promise<Partial<Settings>> {
-    this.storeNote.set('Looking for SnowRunner…');
-    const games = await this.store.detectGames();
-    const state = this.store.state();
-    const game =
-      state && settingsForStore(store, games ?? [], state.settings, !!state.modsPathProblem);
-    return game ?? { store };
   }
 
   protected async setLaunchMode(launchMode: LaunchMode, choices: HTMLElement): Promise<void> {
@@ -84,16 +50,6 @@ export class SettingsPageComponent {
     const isOn = checkbox.checked;
     checkbox.checked = !isOn;
     void this.save({ [setting]: isOn });
-  }
-
-  protected async browseInstallPath(): Promise<void> {
-    const path = await this.dialogs.pickFolder(
-      'Choose the SnowRunner folder',
-      this.settings()?.installPath,
-    );
-    if (path) {
-      this.setInstallPath(path);
-    }
   }
 
   protected async browseModsPath(): Promise<void> {

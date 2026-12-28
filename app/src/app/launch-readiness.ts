@@ -1,7 +1,8 @@
 import type { AppState, SessionPhase } from './backend.types';
 import { hasNothingSelected } from './component-selection';
-import { pluralise } from './display-format';
+import { capitalise, pluralise } from './display-format';
 import { listInstalledMods, type InstalledMod } from './installed-mods';
+import { findActiveInstallation, nameActiveGame, nameSessionGame } from './installations';
 
 export interface LaunchReadiness {
   canStartModded: boolean;
@@ -12,16 +13,17 @@ export interface LaunchReadiness {
   needsSettings: boolean;
 }
 
-const PHASE_TITLES: Readonly<Record<SessionPhase, string>> = {
-  idle: 'Ready',
-  deploying: 'Installing mods into the game',
-  starting: 'Starting SnowRunner',
-  running: 'SnowRunner is running',
-  restoring: 'Restoring game files',
-};
-
-export function describePhase(phase: SessionPhase): string {
-  return PHASE_TITLES[phase];
+/** `game` as in “the Steam game”. */
+export function describePhase(phase: SessionPhase, game: string): string {
+  const titles: Readonly<Record<SessionPhase, string>> = {
+    idle: 'Ready',
+    deploying: `Installing mods into ${game}`,
+    starting: `Starting ${game}`,
+    running: `${capitalise(game)} is running`,
+    restoring: `Restoring ${game}`,
+    waiting: 'Waiting for the other game',
+  };
+  return titles[phase];
 }
 
 /** True if the mod would change the game on the next modded launch. */
@@ -35,10 +37,16 @@ export function isDeployable(item: InstalledMod): boolean {
 
 export function describeLaunchReadiness(state: AppState): LaunchReadiness {
   if (state.session.phase !== 'idle') {
-    return blocked(state.session.message || describePhase(state.session.phase), false);
+    return blocked(
+      state.session.message || describePhase(state.session.phase, nameSessionGame(state)),
+      false,
+    );
   }
   if (state.needsRestore) {
-    return blocked('Mods from the last session are still in the game files.', false);
+    return blocked(`Mods from the last session are still in ${nameSessionGame(state)}.`, false);
+  }
+  if (state.installations.length && !findActiveInstallation(state)) {
+    return blocked('Choose the game to play first.', true);
   }
   if (!state.gameReady) {
     return blocked(state.gameProblem || 'SnowMan does not know where SnowRunner is yet.', true);
@@ -60,7 +68,9 @@ export function describeLaunchReadiness(state: AppState): LaunchReadiness {
     return onlyVanilla('No active mods in this profile. Install or enable one to start modded.');
   }
 
-  const messages = [`${pluralise(active.length, 'mod')} will be active.`];
+  const messages = [
+    `${pluralise(active.length, 'mod')} will be active in ${nameActiveGame(state)}.`,
+  ];
   const needsModsPath =
     !!state.modsPathProblem && active.some((item) => item.mod.plan.strategy === 'modioPak');
   if (needsModsPath) {

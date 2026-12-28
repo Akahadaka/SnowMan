@@ -1,4 +1,4 @@
-import type { AppState, LibraryMod, ProfileMod } from './backend.types';
+import type { AppState, Installation, LibraryMod, ProfileMod } from './backend.types';
 
 export function createTestMod(key: string, patch: Partial<LibraryMod> = {}): LibraryMod {
   return {
@@ -32,6 +32,22 @@ export function createTestEntry(mod: LibraryMod): ProfileMod {
   return { key: mod.key, fileId: mod.fileId, pinned: false, enabled: true, selected: null };
 }
 
+export const steamGame: Installation = {
+  id: 'steam-1',
+  store: 'steam',
+  installPath: 'C:\\Games\\SnowRunner',
+  name: 'Steam',
+  isFound: true,
+  isDetected: true,
+};
+export const epicGame: Installation = {
+  ...steamGame,
+  id: 'epic-1',
+  store: 'epic',
+  installPath: 'E:\\Epic Games\\SnowRunner',
+  name: 'Epic',
+};
+
 /** A ready-to-launch state whose active profile holds one enabled mod per library entry. */
 export function createTestState(
   library: LibraryMod[] = [],
@@ -40,6 +56,8 @@ export function createTestState(
   return {
     revision: 0,
     needsRestore: false,
+    installations: [steamGame],
+    activeInstallationId: steamGame.id,
     settings: {
       installPath: 'C:\\Games\\SnowRunner',
       store: 'steam',
@@ -59,7 +77,7 @@ export function createTestState(
     ],
     activeProfileId: 'p1',
     library,
-    session: { phase: 'idle', modded: false, message: '' },
+    session: { phase: 'idle', modded: false, message: '', game: 'Steam' },
     account: { signedIn: false, email: '', hasApiKey: true, hasBuiltInKey: false },
     gameReady: true,
     gameProblem: '',
