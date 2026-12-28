@@ -115,7 +115,12 @@ const SAMPLE_LIBRARY: SampleMod[] = [
     patch: { updateAvailable: true },
   },
   { name: 'Longer Winch', author: 'mudlark', strategy: 'pakOverlay' },
-  { name: 'Mud &amp; Tyres Overhaul', author: 'Ivan D.', strategy: 'pakOverlay' },
+  {
+    name: 'Mud &amp; Tyres Overhaul',
+    author: 'Ivan D.',
+    strategy: 'pakOverlay',
+    patch: { updateAvailable: true },
+  },
   {
     name: 'Truck Tweaks Bundle',
     author: 'northroad',
@@ -206,6 +211,8 @@ export function createFakeState(scenario: string): AppState {
         createdAt: '2025-12-01T09:00:00Z',
         mods: library.map((mod, index) => ({
           key: mod.key,
+          fileId: mod.fileId,
+          pinned: index === 2,
           enabled: index !== 4 && index !== 7,
           selected: null,
         })),
@@ -214,7 +221,13 @@ export function createFakeState(scenario: string): AppState {
         id: 'coop',
         name: 'Co-op with friends',
         createdAt: '2025-12-20T19:30:00Z',
-        mods: library.slice(0, 2).map((mod) => ({ key: mod.key, enabled: true, selected: null })),
+        mods: library.slice(0, 2).map((mod) => ({
+          key: mod.key,
+          fileId: mod.fileId,
+          pinned: mod === library[0],
+          enabled: true,
+          selected: null,
+        })),
       },
     ],
     activeProfileId: 'default',
@@ -254,7 +267,9 @@ export function createFakeCatalog(): CatalogMod[] {
     modioId: mod.modioId,
     name: mod.name,
     author: mod.author,
-    version: mod.version,
+    // The newest version, which is another one where an update is available.
+    fileId: mod.fileId + (mod.updateAvailable ? 1000 : 0),
+    version: mod.updateAvailable ? '2.0' : mod.version,
   }));
 
   return Array.from({ length: 130 }, (_, index) => {

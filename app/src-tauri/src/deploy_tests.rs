@@ -57,8 +57,9 @@ impl World {
             });
         }
         DeployMod {
-            key: key.into(),
+            folder: key.into(),
             name: key.to_uppercase(),
+            pinned: false,
             root,
             base_files: plan.len(),
             files: plan,
@@ -541,8 +542,9 @@ fn says_when_the_games_own_copy_is_used() {
     item.modio_id = 5;
     let prepared = prepare(&[item], &world.game.paks, true).unwrap();
     let docs = world.path("game/docs");
-    let notes = describe_game_copies(&prepared, docs.to_str().unwrap());
+    let notes = describe_game_copies(&prepared, docs.to_str().unwrap(), false);
     assert!(notes[0].starts_with("OWN"));
+    assert!(describe_game_copies(&prepared, docs.to_str().unwrap(), true).is_empty());
 }
 
 #[test]

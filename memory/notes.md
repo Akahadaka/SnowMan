@@ -18,6 +18,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 11 branch: feature/11-modio-catalog-browse-search
 - Iteration 12 branch: feature/12-modio-auth-install
 - Iteration 13 branch: feature/13-snowrunner-mod-manager
+- Iteration 15 branch: feature/15-mod-versions (on top of 13)
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -36,8 +37,12 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 13: the analyser decides from files, not from readmes. Reason: of about 440 labelled mods, the file paths decide nearly all of them and the readmes disagree with their own archives.
 - Iteration 13: new pak entries carry a current date (the game's own say 1980), so that the game can tell its cached copy is stale.
 
-- Iteration 13: shared profiles pin the exact mod.io file, and importing one replaces another installed version. Reason: co-op needs equal versions, and SnowMan keeps one version per mod.
+- Iteration 13: shared profiles name the exact mod.io file. Reason: co-op needs equal versions. (Importing no longer replaces other versions, see iteration 15.)
 - Iteration 13: "SnowMan" stands for Snow[Runner] Mod Man[ager]. The icon is a gear with a snowflake, not a snowman.
+- Iteration 15: each profile has its own version of a mod. Updates reach every profile, except where the mod is pinned; sharing carries the version, and the pin only if the sharer pinned it. Reason: the owner's decision, with npm as the example.
+- Iteration 15: choosing the newest version in the picker ends a pin. Reason: "pinned at the newest" would silently go stale; whoever wants that can pin it with one more click.
+- Iteration 15: migration moves no files, and a version's folder is never replaced in place. Reason: nothing can then be interrupted halfway.
+- Iteration 15: a pinned mod whose copy in the game's own subscriptions is another version blocks the start. Reason: the game loads its own copy, so the pin would be broken silently.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.
@@ -45,4 +50,5 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 ## Risks / Follow-ups
 - Environment: some terminals may not have Node/NPM on PATH even when repository scripts assume it.
 - The first session with the real game worked (2026-12-27). A Steam update came in between; see the follow-up in spec 13.
+- mod.io lists only a mod's current file unless `platform_status=live_and_approved` is sent. Without the `X-Modio-Platform` header it lists console files too.
 - mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.

@@ -52,7 +52,8 @@
               <span class="min-w-0 flex-1 truncate" [class.opacity-60]="!mod.enabled">
                 {{ mod.name | decodeEntities }}
                 <span class="text-xs text-base-content/70">
-                  {{ mod.version }}{{ mod.enabled ? '' : ' (off)' }}
+                  {{ mod.version | decodeEntities }}{{ mod.pinned ? ' (pinned)' : ''
+                  }}{{ mod.enabled ? '' : ' (off)' }}
                 </span>
               </span>
               <span class="shrink-0 text-xs">{{ statusLabels[mod.status] }}</span>
@@ -60,12 +61,9 @@
           }
         </ul>
       </section>
-      @if (has('otherVersion')) {
-        <p class="text-sm">
-          Mods that change version do so in all your profiles, because SnowMan keeps one version of
-          each.
-        </p>
-      }
+      <p class="text-sm">
+        This makes a new profile. Your other profiles keep the versions they have.
+      </p>
       @if (has('unavailable')) {
         <p class="text-sm">
           Mods that are not shared came from a file on the other player’s computer. Ask them for the
