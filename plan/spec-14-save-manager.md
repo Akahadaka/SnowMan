@@ -1,0 +1,240 @@
+# Spec 14: Save manager
+
+Status: **design, waiting for Andrew's go-ahead**. No code yet.
+
+## Goal
+
+A bug throws your truck into the air. Go to the main menu, ALT+TAB to SnowMan, pick the save from
+before it happened, click **Go back to this save**, load the game again. The same list helps when a mod
+has broken a save.
+
+For that, the good save must have been copied *before* the disaster: going to the main menu overwrites
+it. So SnowMan copies every save the game makes, as it is made.
+
+## What we know, and what we do not
+
+| Fact | Source |
+|---|---|
+| A slot is `CompleteSave[N]` plus every map file with the prefix `N_`. The first slot has no number. Four slots; normal, hard and New Game+ look the same on disk | This PC, public save tools |
+| `CommonSslSave`, `user_profile`, `user_settings`, `achievements` and others belong to all slots | This PC, Steam guide |
+| Trucks and cargo left on a map are in the map files, money and progress in `CompleteSave`. The two must come from the same moment | Public save tools |
+| One save rewrites about 5 to 8 files: 0.3 MB for a new game, 0.5 to 2 MB for an advanced one | This PC |
+| Map files hardly compress; `CompleteSave` shrinks to a tenth. `fog` and `sts` files start with their unpacked length | This PC |
+| File times cannot be trusted: Steam's download gave saves from 2022 and 2024 the same date in 2026. The save's own `saveTime` is the PC's clock without daylight saving, not UTC | This PC |
+| Steam uploads changed files when the game closes, including files that another program put there | This PC (`cloud_log.txt`, `remotecache.vdf`) |
+| Autosaves come at irregular times, about 30 to 120 seconds apart | SnowRunner-Tool |
+| Removing a mod can remove its trucks from the save | Players' reports |
+| **Unknown:** does the game read a slot from disk again when it is loaded from the main menu? | Nobody has published a test |
+
+The last row decides how the main feature works. Evidence against: Euro Truck Simulator 2, which also
+saves through Steam, only sees such a change after a restart, and the best-known SnowRunner backup
+tool insists that the game is closed. Evidence for: Valve documents that a read opens the file on disk. Only the real
+game can tell, so there is a [ten-minute test](#the-test-that-decides) before anything is built.
+
+## Designs compared
+
+| | A. Zip everything every 10 minutes | B. Copy each save, store each distinct file once | C. Keep differences between files |
+|---|---|---|---|
+| Space for 100 saves | 3 GB | 30 to 200 MB | Less than B |
+| Is the last good save there? | Only by luck: up to 10 minutes are lost | Yes, every save the game made | Yes |
+| Going back to one slot | Unpack and pick files | Put back the files that differ | Rebuild files from a chain; one bad link breaks all later ones |
+| Effort | Small | Medium | Large |
+
+**B.** C would save space, but the map files would have to be unpacked and compared, and a damaged link would
+cost many saves. Space is not the problem that B leaves open.
+
+## Design
+
+### 1. Copying
+
+- While SnowMan is open it looks at the save folder every 2 seconds, asking each file for its size and
+  time. It does this in modded and vanilla sessions, and when the game was started without SnowMan.
+- When something has changed and then stayed the same for 3 seconds, the changed slot is copied. Then the
+  files are compared again; if they moved meanwhile, the copy is thrown away and repeated.
+- A copy made by itself must be whole. `CompleteSave[N]` must be readable JSON with its own name as the
+  root key, and changed `fog` and `sts` files must unpack to the length they state.
+- If names and hashes equal a stored copy, no new one is made. Only the mark "in the game's folder now" moves.
+- One copy = one slot at one moment, with all its map files. Files shared by all slots are not copied here;
+  the existing zip has them (section 6).
+- Slots that are not stored yet are copied on start-up and before each start of the game. A failed copy
+  never prevents playing: SnowMan names the slot that has no fresh copy.
+- The window minimises instead of closing while the game runs and copying is on, while a mod session is
+  open (as today), and while a save is being put back.
+- If another Steam account's save folder is newer than the one in the settings, SnowMan says that saves of
+  that account are not being copied.
+- A new setting, **Keep copies of my saves**, on by default. When it is off, the Saves page says so.
+
+### 2. Storage
+
+```
+<data>/saves/
+  files/ab/ab12…      each distinct file once, compressed, named by its SHA-256
+  copies/<id>.json    one small list per copy
+  playing.json        what was really started: with or without mods, the profile, the mods and versions
+  going-back.json     exists only while files are being swapped
+```
+
+A copy records its save folder, slot, the game's `saveId` (each new career gets another one), when it was
+made, the names and hashes, why it was made, the name you gave it, what the player needs to recognise it
+(map, rank, money, distance driven, difficulty), and the mods from `playing.json`. Mods are "unknown" when
+the game was started without SnowMan.
+
+Files are written first and the list last, both atomically. Clean-up never runs during a copy or while
+going back, and deletes no stored file if any list cannot be read.
+
+### 3. Going back
+
+In code this is `go_back`, because `restore` already means putting the game's own files back.
+
+1. Possible while the game runs or when no session is open; not while SnowMan deploys, starts or restores.
+   Just after the game has closed, wait for the mods to be restored and another 30 seconds, so that Steam
+   has finished uploading.
+2. Read all files of the chosen copy and check their hashes. If one is damaged, stop.
+3. Copy the slot exactly as it is ("Before going back"), also if it is unreadable, incomplete or empty: that
+   is when going back matters most. Read this copy back and check it. If that fails, stop.
+4. Prepare the new files next to the save folder (same drive, outside the folder Steam watches). Check that
+   every file to be replaced or removed can be. Compare the slot with step 3; if the game saved meanwhile,
+   start again at step 3, at most three times.
+5. Write `going-back.json`. Move the files into place one by one, skipping those that are already right.
+   Remove map files that the chosen copy does not have.
+6. Read everything back and compare. Delete `going-back.json`.
+
+Up to step 5, stopping means that nothing has changed.
+
+| What goes wrong | What happens |
+|---|---|
+| A file becomes locked halfway | Try again for 2 seconds, then put everything back from step 3's copy. If that fails too, keep trying and say: do not load this slot yet |
+| SnowMan or the PC stops halfway | On the next start, before anything else, step 3's copy is put back. If the game is running, only after it has closed |
+| The game writes during the swap | A file is then neither old nor new. Nothing is put back; the slot is stored as "Possibly mixed" and SnowMan says so |
+| The game still had the broken state in memory | SnowMan cannot see this, so it asks: "Is the truck back where you expected?" On No: quit the game and go back once more, with one button |
+| Steam asks about cloud files at the next start | SnowMan says beforehand: choose the files on this PC |
+| The game was not at the main menu | SnowMan cannot see this either, so while the game runs the button reads "I am at the main menu: go back" |
+
+`user_profile.cfg` is never written, so an open modded session is not disturbed.
+
+### 4. If the test fails
+
+| Result of the test | Then |
+|---|---|
+| The game loads the swapped save, also the second time | Build it as above |
+| It works, except when map files are added or removed | At the menu if the file names are the same, otherwise as in the next row |
+| It does not work | Same button, but SnowMan waits: "Quit the game. SnowMan then puts the save back." It does so when the session has ended, and says that you can start the game again |
+
+Copying, storage and the page are the same in every case. If it turns out that only Steam's record of the
+files is in the way, writing through Steam's own interface is a later option.
+
+### 5. Mods
+
+- The list shows a line wherever the mods changed: "Better Truck added, Old Crane removed". The save below
+  the line is the last one from before that change.
+- Before going back, the copy's mods are compared with those active now:
+  - Off now: "This save used Old Crane, which is off. Its trucks can disappear."
+  - Added or updated since: "Better Truck was added after this save and is still active. If it broke your
+    save, quit the game, switch it off, and then go back."
+- SnowMan does not switch mods by itself.
+
+### 6. What is kept
+
+Counted per slot and career, in days on which that slot was played:
+
+| Copies | Kept |
+|---|---|
+| Named by you | Always |
+| The newest 100 | All of them, 1 to 3 hours of play |
+| Older | One per 10 minutes for 7 days of play, then the last of each day for 60 days |
+| The last one before each of the 10 latest changes of mods | Whatever their age |
+| The newest "Before going back" | Whatever its age |
+
+Above 2 GB the 10-minute copies go first, then the daily ones, then the older part of the newest 100. The
+newest 20, the last two rows and named copies are never deleted. Copying stops when the drive has less
+than 500 MB free, and SnowMan says so.
+
+The zip that SnowMan makes before Start modded stays as it is, with its own setting. It also holds the
+shared files, and it can be used without SnowMan.
+
+### 7. The page
+
+A new page **Saves** in the sidebar, usable during a session.
+
+- One tab per slot that is in use or has copies. It opens on the slot played last.
+- Newest first, by day: time and how long ago, map, rank, money, and the difference in money and distance
+  with the save before it.
+- The copy that matches the slot is marked **In the game's folder now**. Every other row has the button
+  **Go back to this save**, and a menu with "Name and keep" and "Delete".
+- After going back, the newer copies are marked **Undone** and greyed out. They can still be used.
+- At the top: "Copying is on. Last copy: 16:47" and **Keep the last save**, which names and keeps it. While
+  the game runs it adds: "To keep this exact moment, go to the main menu first."
+- Where SnowMan was closed while you played, the list says that saves in between were not copied.
+- The question before going back: "Slot 2 goes back to 16:44 (Black River, $2,750). The last 3 minutes are
+  undone. They are kept as a copy, so you can change your mind."
+- Afterwards: "Done. In the game, choose Load Game, not Continue. If the save is still broken, go back to
+  the next older one."
+
+Map names come from the game's own language file; unknown maps, such as those of mods, show their code.
+
+## Where it goes in the code
+
+| New file | Job |
+|---|---|
+| `save_folder.rs` | Which file belongs to which slot; checking and labelling |
+| `save_store.rs` | Storing, listing, cleaning up |
+| `save_manager.rs` | Watching, going back, recovering |
+| `saves-page.component`, `save-copy-row.component`, `saves.store.ts` | The page |
+
+- One new lock, `saves`, is held for a whole copy, clean-up or going-back. It is taken after `files`, never
+  before it. Going back checks the session's phase after taking it; `begin_session` holds it until the
+  phase is Starting, also for vanilla.
+- Order at start-up: finish `going-back.json`, recover the mod session, then start watching.
+- `begin_session` writes `playing.json`, because the active profile can change during a session.
+- The list is not part of `AppState`, which is sent on every change. The page asks for it and listens for
+  `saves-changed`. Commands: `list_saves`, `keep_last_save`, `go_back_to_save`, `name_save_copy`,
+  `delete_save_copy`.
+
+## Acceptance criteria and tests
+
+Rust tests with a pretend save folder unless noted, written first.
+
+- **AC-01 Slots.** Files go to the right slot, for `.cfg` and `.dat`. `CompleteSave3 - Copy.cfg` is no slot.
+- **AC-02 Copying.** A save written in several steps gives one copy, never a mixed one. An unreadable
+  `CompleteSave`, a cut-off map file, or new times with the same contents give none.
+- **AC-03 Space.** A second copy with one changed file adds one stored file.
+- **AC-04 Going back.** The slot is then byte-identical to the copy. Extra map files are gone. Other slots
+  and shared files are untouched. It also works from a damaged and from a deleted slot.
+- **AC-05 Undo.** Going back to "Before going back" gives the exact earlier state, damage included.
+- **AC-06 Failures.** With a locked file, a damaged stored file, or a stop after every single step, the slot
+  ends up completely old or completely new, as long as the game does not write meanwhile. A save by the
+  game during the preparation is not lost. Nothing is recovered under a running game.
+- **AC-07 Sessions.** Going back during a modded session leaves `user_profile` alone, and the session is
+  restored correctly afterwards. It is refused while deploying, starting and restoring.
+- **AC-08 Keeping.** After 500 saves of 2 MB, last week's daily copies and those before a change of mods are
+  still there. No file that a copy needs is ever removed.
+- **AC-09 Mods.** Copies carry the mods that were deployed, also after SnowMan was restarted during the
+  session. Both warnings of section 5 appear.
+- **AC-10 Accounts.** Copies of one save folder are never offered for another.
+- **AC-11 Page (UI tests).** Lists, marks, asks before going back, and works while a session is open.
+- **AC-12 Real game.** Andrew repeats the test below with SnowMan itself, once with a map visited only
+  after the chosen copy: Steam must not bring its files back.
+
+## The test that decides
+
+The script `save-swap-test.ps1` (planning repo, `feature/14-save-manager`) does the copying and swapping
+and logs every file the game writes. It copies the whole save folder first and only changes slot 2, the
+new game with $2,750.
+
+1. Run the script and leave its window open. Start the game through Steam.
+2. Load slot 2, then go to the main menu. Press **K** in the script.
+3. Load it again. Drive somewhere clearly different, go to the main menu. Press **G**.
+4. Choose **Load Game** (not Continue) and slot 2. Is the truck back where it was? Press **Y** or **N**.
+5. Do steps 3 and 4 once more: some games only fail the second time.
+6. Step 3 again, but quit from the main menu without loading. Start the game again and load slot 2. Press
+   **Y** or **N**, and **C** if Steam asked about cloud files.
+7. Quit the game. Press **U** to undo the test, then **Q**.
+
+## Not in this iteration
+
+- Starting with Windows, or running in the tray. Without SnowMan open, nothing is copied. *Question for
+  Andrew: should this become an optional setting later?*
+- Moving a save to another slot, sharing saves, going back for the shared files.
+- Co-op: what going back does for a guest is unknown.
+- Detecting the main menu. Hotkeys.
+- A real Epic installation. Its file names are supported, but nobody here can test it.

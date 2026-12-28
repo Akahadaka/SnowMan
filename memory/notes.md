@@ -18,6 +18,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 11 branch: feature/11-modio-catalog-browse-search
 - Iteration 12 branch: feature/12-modio-auth-install
 - Iteration 13 branch: feature/13-snowrunner-mod-manager
+- Iteration 14 branch: feature/14-save-manager
 - Iteration 15 branch: feature/15-mod-versions (on top of 13)
 - Iteration 17 branch: feature/17-splash-screen
 - Iteration 16 branch: feature/16-two-installations (built; AC-14 with the real games is open)
