@@ -113,6 +113,22 @@ mods/
 - **AC-12 The game's own copy** of a pinned mod in another version stops the start, with the reason.
 - **AC-13 End to end** on a copy of the sandbox library made by the current build.
 
+## Results
+
+The release build ran on a copy of the sandbox: a library of 21 real mods made by the previous build, a
+copy of the game with most of its paks as sparse files, and a stand-in `SnowRunner.exe`.
+
+- The old library loaded with the same mods, order and switches, and played and restored.
+- With three profiles and one pin, updating moved the other two. Both versions played, with different
+  files, and every session was restored byte for byte.
+- Codes with and without pins, a version that is gone, the picker without a key, removing from one
+  profile, clean-up and uninstalling everywhere did what the rules say.
+- A second player without key or catalogue got a pinned version by downloading it from mod.io.
+
+**Not verified:** listing a mod's versions from the real mod.io, which needs a key; the required mods of
+an update, for the same reason; and a session with the real game. The older version in the test was a
+changed copy of a real one, because no real older file was known without the list.
+
 ## Out of scope
 
 - Version ranges, several versions of a mod in one profile, earlier versions of a local mod.
