@@ -131,6 +131,17 @@ pub fn fetch_mod(id: i64, credentials: &Credentials) -> Result<Value> {
     get(&format!("/games/{GAME_ID}/mods/{id}"), &[], credentials)
 }
 
+/// One file of a mod, which need not be its newest.
+pub fn fetch_file(id: i64, file: i64, credentials: &Credentials) -> Result<Value> {
+    let path = format!("/games/{GAME_ID}/mods/{id}/files/{file}");
+    get(&path, &[], credentials)
+}
+
+/// Where any file of a mod can be downloaded, also without a key.
+pub fn file_url(id: i64, file: i64) -> String {
+    format!("{API}/games/{GAME_ID}/mods/{id}/files/{file}/download")
+}
+
 pub fn fetch_dependencies(id: i64, credentials: &Credentials) -> Result<Vec<Dependency>> {
     let path = format!("/games/{GAME_ID}/mods/{id}/dependencies");
     let page = get(&path, &[("_limit", PAGE_SIZE.to_string())], credentials)?;
@@ -292,6 +303,7 @@ mod tests {
         assert!(is_modio_address(
             "https://g-306.modapi.io/v1/games/306/mods/1/files/2/download"
         ));
+        assert!(is_modio_address(&file_url(1, 2)));
         for url in [
             "http://g-306.modapi.io/x",
             "https://evilmodapi.io/x",

@@ -1,7 +1,7 @@
 //! Finds SnowRunner on this computer and knows the layout of its folders.
 
 use crate::error::Result;
-use crate::model::{DetectedGame, Settings, StoreId};
+use crate::model::{DetectedGame, GameUpdate, Settings, StoreId};
 use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -89,6 +89,24 @@ fn epic_profile_config(documents: &Path) -> Option<PathBuf> {
     )
 }
 
+/// The one folder the game loads mod paks from, whichever store it came from.
+fn game_mods_path(documents: &Path) -> PathBuf {
+    my_games(documents).join("base/Mods")
+}
+
+/// The game never looks in any other folder, so mods packed as `.pak` would silently do nothing.
+pub fn mods_path_problem(mods_path: &str, documents: &Path) -> String {
+    let own = game_mods_path(documents);
+    let is_used = |folder: &Path| folder.join(".modio").is_dir();
+    if mods_path.is_empty() || is_used(Path::new(mods_path)) || !is_used(&own) {
+        return String::new();
+    }
+    format!(
+        "SnowRunner does not use this folder, so mods packed as .pak files would not load. Its own folder is {}.",
+        text(Some(own))
+    )
+}
+
 fn my_games(documents: &Path) -> PathBuf {
     documents.join("My Games").join("SnowRunner")
 }
@@ -166,7 +184,7 @@ fn text(path: Option<PathBuf>) -> String {
 
 pub fn detect(documents: &Path) -> Vec<DetectedGame> {
     let mut found = Vec::new();
-    let mods_path = text(Some(my_games(documents).join("base/Mods")));
+    let mods_path = text(Some(game_mods_path(documents)));
     if let Some(steam) = steam_folder() {
         let vdf =
             fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
@@ -216,6 +234,43 @@ pub fn launch_url(settings: &Settings) -> Option<String> {
     }
 }
 
+/// Reads Steam's `StateFlags`. Steam saves them with every change of an update.
+fn parse_steam_state(manifest: &str) -> GameUpdate {
+    const REQUIRED: u32 = 1 << 1;
+    const FILES_MISSING: u32 = 1 << 5;
+    const FILES_CORRUPT: u32 = 1 << 7;
+    const RUNNING: u32 = 1 << 8;
+    const PAUSED: u32 = 1 << 9;
+    const STARTED: u32 = 1 << 10;
+    let pattern = Regex::new(r#""StateFlags"\s+"(\d+)""#).expect("valid pattern");
+    let flags: u32 = pattern
+        .captures(manifest)
+        .and_then(|c| c[1].parse().ok())
+        .unwrap_or(0);
+    let has = |flag: u32| flags & flag != 0;
+    if has(RUNNING) || (has(STARTED) && !has(PAUSED)) {
+        GameUpdate::Running
+    } else if has(REQUIRED | FILES_MISSING | FILES_CORRUPT | PAUSED) {
+        GameUpdate::Waiting
+    } else {
+        GameUpdate::None
+    }
+}
+
+/// What Steam is about to do to the game's files. Epic does not tell.
+pub fn update_state(settings: &Settings) -> GameUpdate {
+    if settings.store != StoreId::Steam {
+        return GameUpdate::None;
+    }
+    // …/steamapps/common/SnowRunner
+    Path::new(&settings.install_path)
+        .ancestors()
+        .nth(2)
+        .map(|steamapps| steamapps.join(format!("appmanifest_{STEAM_APP_ID}.acf")))
+        .and_then(|path| fs::read_to_string(path).ok())
+        .map_or(GameUpdate::None, |manifest| parse_steam_state(&manifest))
+}
+
 pub fn is_running() -> bool {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
     let mut system = System::new();
@@ -261,6 +316,37 @@ pub mod tests {
                 PathBuf::from("D:\\SteamLibrary")
             ]
         );
+    }
+
+    #[test]
+    fn knows_when_steam_updates_the_game() {
+        let state = |flags: u32| {
+            parse_steam_state(&format!(
+                "\"AppState\"\n{{\n\t\"StateFlags\"\t\t\"{flags}\"\n}}"
+            ))
+        };
+        // Seen in real manifests: installed, waiting, waiting and paused, half done and paused.
+        assert_eq!(state(4), GameUpdate::None);
+        assert_eq!(state(6), GameUpdate::Waiting);
+        assert_eq!(state(518), GameUpdate::Waiting);
+        assert_eq!(state(1542), GameUpdate::Waiting);
+        assert_eq!(state(1026), GameUpdate::Running);
+        assert_eq!(state(1030), GameUpdate::Running);
+        // The game is running, which is no update.
+        assert_eq!(state(68), GameUpdate::None);
+        assert_eq!(parse_steam_state(""), GameUpdate::None);
+    }
+
+    #[test]
+    fn points_out_a_mods_folder_that_the_game_does_not_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("elsewhere");
+        let problem = |path: &Path| mods_path_problem(&path.to_string_lossy(), dir.path());
+        assert_eq!(problem(&other), "", "the game has not made its own yet");
+        let own = game_mods_path(dir.path());
+        fs::create_dir_all(own.join(".modio")).unwrap();
+        assert!(problem(&other).contains("base\\Mods"));
+        assert_eq!(problem(&own), "");
     }
 
     #[test]

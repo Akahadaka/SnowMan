@@ -56,6 +56,31 @@ testing Windows Defender reported malware in one published mod's `.asi` file.
   Credentials: email sign-in or the user's own API key.
 - **AC-10 Secrets** The mod.io token is kept in Windows Credential Manager, not in web storage.
 
+## Follow-up: findings of the first real session (2026-12-27)
+
+The first session with the real game worked: patched paks were accepted and restored. It also showed
+what was missing.
+
+Steam started a 3.1 GB game update when SnowMan asked it to start the game. The update replaced 88
+files, every patched pak among them. `appmanifest_1465360.acf` announces a waiting update before the
+start (`StateFlags` 6 instead of 4) and a running one (`1024`), so SnowMan can see both.
+
+- **AC-11 Options are visible** A mod with options says so in its row, and more clearly until the
+  player has looked at them. The readme stands beside the options when the window is wide enough, and
+  below them otherwise. The readme of an option's own folder is shown with that option. A part whose
+  folder is named "must have" or "mandatory" is on by default.
+- **AC-12 Identity** The program is `SnowMan.exe`. The window, taskbar, installer, favicon and sidebar
+  all show the same icon, which is not a snowman.
+- **AC-13 Game updates** When Steam has an update waiting, Start modded says so first. When Steam
+  starts updating during a start, the mods are taken out before their files are replaced. Epic offers
+  no such information.
+- **AC-14 Sharing** A profile can be shared as a code or as a `.snowman` file, which opens in SnowMan.
+  Before anything is downloaded, the player sees what the profile holds. The result has the same mods,
+  file versions, options, load order and switches. Differences are reported: mods from the sharer's own
+  computer, versions that are gone, and mods with program code, which stay off. No mod.io key is needed.
+- **AC-15 Store first** The store is the first game setting. Choosing one looks for the game there and
+  fills in the paths. A Mods folder that the game does not use is pointed out.
+
 ## Out of scope
 
 - Linux and macOS, other games, mod authoring.
@@ -74,7 +99,8 @@ testing Windows Defender reported malware in one published mod's `.asi` file.
 
 ## Not verified yet
 
-- A session with the real game: that it accepts patched paks, and that it loads and keeps mod.io paks
-  that the account is not subscribed to.
+- With the real game: that it loads and keeps mod.io paks that the account is not subscribed to.
+- Taking the mods out while Steam is really updating. Tested with a pretend manifest only.
+- Opening a `.snowman` file from Explorer with an installed build.
 - The native file dialogs (importing itself is tested, with zip, rar and 7z).
 - Catalogue download and email sign-in against the live mod.io API (both need an API key).

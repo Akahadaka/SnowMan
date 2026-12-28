@@ -302,6 +302,7 @@ impl Library {
     pub fn export_profile(&self, id: &str) -> Result<String> {
         let profile = self.profile(id).ok_or("That profile no longer exists.")?;
         let shared = SharedProfile {
+            name: profile.name.clone(),
             mods: profile
                 .mods
                 .iter()
@@ -310,8 +311,10 @@ impl Library {
                     Some(SharedMod {
                         id: item.modio_id,
                         name: item.name.clone(),
+                        file: item.file_id,
+                        version: item.version.clone(),
                         enabled: entry.enabled,
-                        selected: entry.selected.clone(),
+                        selected: spell_out_selection(&item.plan, entry.selected.as_deref()),
                     })
                 })
                 .collect(),
@@ -344,6 +347,21 @@ fn valid_selection(plan: &InstallPlan, ids: &[String]) -> Option<Vec<String>> {
         valid.push(component.id.clone());
     }
     (ids.is_empty() || !valid.is_empty()).then_some(valid)
+}
+
+/// The parts that are on. Written out, because the defaults can differ on the other player's side.
+fn spell_out_selection(plan: &InstallPlan, selected: Option<&[String]>) -> Option<Vec<String>> {
+    let options = || {
+        plan.components
+            .iter()
+            .filter(|c| c.kind != ComponentKind::Base)
+    };
+    options().next()?;
+    let on: Vec<String> = options()
+        .filter(|c| InstallPlan::is_on(c, selected))
+        .map(|c| c.id.clone())
+        .collect();
+    valid_selection(plan, &on)
 }
 
 /// Carries a selection over to a new version of a mod: what is new or renamed gets its default.
@@ -390,6 +408,8 @@ fn renew_selection(
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SharedProfile {
+    #[serde(default)]
+    pub name: String,
     pub mods: Vec<SharedMod>,
 }
 
@@ -398,6 +418,11 @@ pub struct SharedMod {
     /// 0 for a mod that is not from mod.io.
     pub id: i64,
     pub name: String,
+    /// The exact file on mod.io, so that everyone plays the same version. 0 in codes from before.
+    #[serde(default)]
+    pub file: i64,
+    #[serde(default)]
+    pub version: String,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<Vec<String>>,
@@ -459,6 +484,7 @@ mod tests {
                         default_on: false,
                         file_count: 0,
                         targets: Vec::new(),
+                        notes: String::new(),
                         files: Vec::new(),
                     })
                     .collect(),
@@ -514,6 +540,8 @@ mod tests {
         let shared = SharedMod {
             id: 1,
             name: String::new(),
+            file: 1,
+            version: String::new(),
             enabled: true,
             selected: Some(vec!["y".into()]),
         };
@@ -617,6 +645,13 @@ mod tests {
         let shared = read_profile_code(&format!(" {code}\r\n")).unwrap();
         assert_eq!(shared.mods.len(), 3);
         assert_eq!((shared.mods[0].id, shared.mods[0].enabled), (1, true));
+        assert_eq!((shared.name.as_str(), shared.mods[0].file), ("Default", 1));
+        // Everything off is a choice too, not the same as the defaults.
+        assert_eq!(shared.mods[0].selected, Some(vec![]));
+        // A code from an older SnowMan.
+        let old: SharedProfile =
+            serde_json::from_str(r#"{"mods":[{"id":5,"name":"M","enabled":true}]}"#).unwrap();
+        assert_eq!((old.name.as_str(), old.mods[0].file), ("", 0));
         assert!(read_profile_code("SNOWMAN1:!!!").is_err());
         assert!(read_profile_code("hello").is_err());
     }

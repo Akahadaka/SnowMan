@@ -1,15 +1,18 @@
 [package]
-name = "app"
+name = "snowman"
 version = "0.2.0"
 description = "SnowMan, a mod manager for SnowRunner"
 authors = ["Andrew Nash"]
 edition = "2021"
 
+# The name of the program that players see: SnowMan.exe.
+[[bin]]
+name = "SnowMan"
+path = "src/main.rs"
+
 [lib]
-# The `_lib` suffix may seem redundant but it is necessary
-# to make the lib name unique and wouldn't conflict with the bin name.
-# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "app_lib"
+# Must differ from the program's name, see https://github.com/rust-lang/cargo/issues/8519
+name = "snowman_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

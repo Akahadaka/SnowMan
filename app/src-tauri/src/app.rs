@@ -9,8 +9,9 @@ use crate::game::{self, GameFolders};
 use crate::game_index::GameIndex;
 use crate::library::{read_profile_code, Library, SharedMod};
 use crate::model::{
-    AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, ImportFailure, ImportResult,
-    LibraryMod, ModDetails, Session, SessionPhase, Settings, TaskPhase, TaskProgress,
+    AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
+    ImportResult, LibraryMod, ModDetails, Session, SessionPhase, Settings, SharedModPreview,
+    SharedModStatus, SharedProfilePreview, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
 use crate::secrets::{self, Secret};
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -27,10 +28,16 @@ use std::time::{Duration, Instant};
 const LOCAL_ID_BASE: i64 = 900_000_000;
 const SAVE_BACKUPS_KEPT: usize = 10;
 const MAX_LOG: u64 = 1 << 20;
+const MAX_PROFILE_FILE: u64 = 1 << 20;
+/// How often to look whether the game or an update of it runs.
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 2000 });
+const GAME_IS_UPDATED: &str = "Steam is updating SnowRunner, which replaces the modded files, so the mods were taken out first. Let Steam finish, then press Start modded again. If Steam starts the game by itself, close it: it runs without your mods.";
 
 pub enum Event {
     State(Box<AppState>),
     Progress(TaskProgress),
+    /// A profile file was opened from Explorer. The UI fetches it when it is ready.
+    ProfileOpened,
 }
 
 type Emit = Box<dyn Fn(Event) + Send + Sync>;
@@ -49,6 +56,8 @@ pub struct App {
     files: Mutex<()>,
     /// Number of the last state snapshot. Held while one is taken.
     revision: Mutex<u64>,
+    /// A profile file that the UI has not asked for yet.
+    opened_profile: Mutex<Option<PathBuf>>,
     emit: Emit,
 }
 
@@ -128,6 +137,7 @@ impl App {
             busy: Mutex::default(),
             files: Mutex::default(),
             revision: Mutex::default(),
+            opened_profile: Mutex::default(),
             data,
             documents,
             secret_service,
@@ -203,6 +213,11 @@ impl App {
         }
         AppState {
             revision: *revision,
+            game_update: game::update_state(&library.settings),
+            mods_path_problem: game::mods_path_problem(
+                &library.settings.mods_path,
+                &self.documents,
+            ),
             needs_restore: session.phase == SessionPhase::Idle && deploy::has_journal(&self.data),
             settings: library.settings,
             profiles: library.profiles,
@@ -283,6 +298,20 @@ impl App {
         let settings = self.settings();
         let folders = game::folders(&settings.install_path)?;
         Ok((settings, folders))
+    }
+
+    /// Tells the UI when Steam announces, starts or finishes an update of the game. Never returns.
+    pub fn watch_game_updates(&self) {
+        let mut known = game::update_state(&self.settings());
+        loop {
+            std::thread::sleep(POLL * 2);
+            let now = game::update_state(&self.settings());
+            if now != known {
+                known = now;
+                self.log(&format!("Steam update of the game: {now:?}"));
+                self.changed();
+            }
+        }
     }
 
     // ----- account
@@ -558,7 +587,7 @@ impl App {
         seen: &mut HashSet<i64>,
     ) -> Result<()> {
         seen.insert(id);
-        if self.install_one_modio(id, Some(profile))? {
+        if self.install_one_modio(id, Some(profile), None)? {
             self.add_dependencies(id, profile, seen)
         } else {
             Ok(())
@@ -607,7 +636,7 @@ impl App {
         let key = modio_key(id);
         let was_there = lock(&self.library).is_in_profile(profile, &key);
         let has_dependencies =
-            self.reuse(id, profile)? || self.install_one_modio(id, Some(profile))?;
+            self.reuse(id, profile)? || self.install_one_modio(id, Some(profile), None)?;
         if !was_there {
             self.edit(|l| l.move_before(profile, &key, &modio_key(needed_by)))?;
         }
@@ -621,9 +650,7 @@ impl App {
     /// false if it has to be downloaded.
     fn reuse(&self, id: i64, profile: &str) -> Result<bool> {
         let key = modio_key(id);
-        while lock(&self.busy).contains(&key) {
-            std::thread::sleep(Duration::from_millis(300));
-        }
+        self.wait_until_free(&key);
         if lock(&self.library).find(&key).is_none() {
             return Ok(false);
         }
@@ -631,36 +658,92 @@ impl App {
         Ok(true)
     }
 
-    /// Returns whether mod.io lists other mods that this one needs.
-    fn install_one_modio(&self, id: i64, profile: Option<&str>) -> Result<bool> {
+    /// Waits for an installation of the same mod.
+    fn wait_until_free(&self, key: &str) {
+        while lock(&self.busy).contains(key) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// Installs the newest file, or exactly the `wanted` one. Returns whether mod.io lists other mods
+    /// that this one needs.
+    fn install_one_modio(
+        &self,
+        id: i64,
+        profile: Option<&str>,
+        wanted: Option<&SharedMod>,
+    ) -> Result<bool> {
         let key = modio_key(id);
         let _busy = self.start(&key, "This mod is already being installed.")?;
-        let mut label = self.catalog.get(id).map_or(key.clone(), |m| m.name);
+        let mut label = self
+            .catalog
+            .get(id)
+            .map(|m| m.name)
+            .or_else(|| wanted.map(|w| w.name.clone()))
+            .unwrap_or_else(|| key.clone());
         self.progress(&key, &label, TaskPhase::Downloading, 0, 0);
-        let result = self.download_and_install(id, profile, &mut label);
+        let result = self.download_and_install(id, profile, wanted, &mut label);
         self.finish(&key, &label, &result);
         result
+    }
+
+    /// What mod.io or the catalogue knows about a mod's newest file.
+    fn look_up(&self, id: i64) -> Result<(CatalogMod, Option<Value>)> {
+        let credentials = lock(&self.credentials).clone();
+        if credentials.can_read() {
+            let record = modio::fetch_mod(id, &credentials)?;
+            let entry = modio::parse_mod(&record).ok_or("mod.io sent an incomplete record.")?;
+            self.catalog.save(std::slice::from_ref(&entry))?;
+            Ok((entry, Some(record)))
+        } else {
+            let entry = self
+                .catalog
+                .get(id)
+                .ok_or("This mod is not in the catalogue.")?;
+            Ok((entry, None))
+        }
+    }
+
+    /// The same for one particular file. Downloads are public, so this works without a key and for a
+    /// player who has no catalogue yet.
+    fn look_up_file(&self, wanted: &SharedMod) -> Result<(CatalogMod, Option<Value>)> {
+        let (mut entry, mut record) = match self.look_up(wanted.id) {
+            Ok(found) => found,
+            Err(error) => {
+                self.log(&format!("{}: {error}", wanted.name));
+                let entry = CatalogMod {
+                    modio_id: wanted.id,
+                    name: wanted.name.clone(),
+                    ..CatalogMod::default()
+                };
+                (entry, None)
+            }
+        };
+        if entry.file_id == wanted.file {
+            return Ok((entry, record));
+        }
+        if let Some(known) = &mut record {
+            let credentials = lock(&self.credentials).clone();
+            known["modfile"] = modio::fetch_file(wanted.id, wanted.file, &credentials)?;
+        }
+        entry.file_id = wanted.file;
+        entry.version.clone_from(&wanted.version);
+        entry.download_url = modio::file_url(wanted.id, wanted.file);
+        entry.installable = true;
+        Ok((entry, record))
     }
 
     fn download_and_install(
         &self,
         id: i64,
         profile: Option<&str>,
+        wanted: Option<&SharedMod>,
         label: &mut String,
     ) -> Result<bool> {
         let key = modio_key(id);
-        let credentials = lock(&self.credentials).clone();
-        let (entry, record) = if credentials.can_read() {
-            let record = modio::fetch_mod(id, &credentials)?;
-            let entry = modio::parse_mod(&record).ok_or("mod.io sent an incomplete record.")?;
-            self.catalog.save(std::slice::from_ref(&entry))?;
-            (entry, Some(record))
-        } else {
-            let entry = self
-                .catalog
-                .get(id)
-                .ok_or("This mod is not in the catalogue.")?;
-            (entry, None)
+        let (entry, record) = match wanted {
+            Some(wanted) => self.look_up_file(wanted)?,
+            None => self.look_up(id)?,
         };
         label.clone_from(&entry.name);
         if !entry.installable {
@@ -735,7 +818,7 @@ impl App {
             }
             let was_on = lock(&self.library).is_enabled(&profile, &item.key);
             let outcome =
-                self.install_one_modio(item.modio_id, None)
+                self.install_one_modio(item.modio_id, None, None)
                     .and_then(|has_dependencies| {
                         // A mod that is off needs nothing.
                         if has_dependencies && lock(&self.library).is_enabled(&profile, &item.key) {
@@ -860,6 +943,69 @@ impl App {
         lock(&self.library).export_profile(id)
     }
 
+    pub fn save_profile_file(&self, id: &str, path: &str) -> Result<()> {
+        let code = self.export_profile(id)?;
+        deploy::write_atomic(Path::new(path), code.as_bytes())
+    }
+
+    /// Returns the code in a profile file.
+    pub fn read_profile_file(path: &Path) -> Result<String> {
+        let mut code = String::new();
+        fs::File::open(path)
+            .and_then(|f| f.take(MAX_PROFILE_FILE).read_to_string(&mut code))
+            .context(|| format!("Cannot read {}", path.display()))?;
+        read_profile_code(&code)?;
+        Ok(code.trim().into())
+    }
+
+    /// Remembers a profile file that the program was started with, and tells the UI.
+    pub fn open_profile_file(&self, arguments: impl Iterator<Item = PathBuf>) {
+        let is_profile = |p: &PathBuf| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("snowman"))
+        };
+        if let Some(path) = arguments.into_iter().find(is_profile) {
+            *lock(&self.opened_profile) = Some(path);
+            (self.emit)(Event::ProfileOpened);
+        }
+    }
+
+    pub fn take_opened_profile(&self) -> Result<Option<String>> {
+        let path = lock(&self.opened_profile).take();
+        path.map(|p| Self::read_profile_file(&p)).transpose()
+    }
+
+    /// Lists what a shared profile holds. Downloads nothing.
+    pub fn inspect_profile(&self, code: &str) -> Result<SharedProfilePreview> {
+        let shared = read_profile_code(code)?;
+        let library = lock(&self.library);
+        let status = |wanted: &SharedMod| {
+            if wanted.id <= 0 {
+                return SharedModStatus::Unavailable;
+            }
+            match library.find(&modio_key(wanted.id)) {
+                None => SharedModStatus::Download,
+                Some(own) if wanted.file == 0 || own.file_id == wanted.file => {
+                    SharedModStatus::Installed
+                }
+                Some(_) => SharedModStatus::OtherVersion,
+            }
+        };
+        Ok(SharedProfilePreview {
+            mods: shared
+                .mods
+                .iter()
+                .map(|wanted| SharedModPreview {
+                    status: status(wanted),
+                    name: wanted.name.clone(),
+                    version: wanted.version.clone(),
+                    enabled: wanted.enabled,
+                })
+                .collect(),
+            name: shared.name,
+        })
+    }
+
     pub fn import_profile(&self, code: &str, name: &str) -> Result<ImportResult> {
         self.game()?;
         self.require_idle()?;
@@ -872,7 +1018,13 @@ impl App {
         })?;
         let mut result = ImportResult::default();
         for wanted in shared.mods {
-            let error = self.fetch_shared(&wanted, &profile).err();
+            let error = match self.fetch_shared(&wanted, &profile) {
+                Ok(note) => {
+                    result.notes.extend(note);
+                    None
+                }
+                Err(error) => Some(error),
+            };
             let key = modio_key(wanted.id);
             if wanted.id > 0 && lock(&self.library).find(&key).is_some() {
                 let mut is_left_off = false;
@@ -896,16 +1048,52 @@ impl App {
         Ok(result)
     }
 
-    fn fetch_shared(&self, wanted: &SharedMod, profile: &str) -> Result<()> {
+    /// Makes sure that a shared mod is installed, in the same version if possible. Returns what is
+    /// different, if anything.
+    fn fetch_shared(&self, wanted: &SharedMod, profile: &str) -> Result<Option<String>> {
         if wanted.id <= 0 {
             return Err(
                 "This mod is not from mod.io. Ask for the file and import it yourself.".into(),
             );
         }
-        if self.reuse(wanted.id, profile)? {
-            return Ok(());
+        if wanted.file == 0 {
+            // A code from an older SnowMan, which does not say more.
+            if !self.reuse(wanted.id, profile)? {
+                self.install_with_dependencies(wanted.id, profile, &mut HashSet::new())?;
+            }
+            return Ok(None);
         }
-        self.install_with_dependencies(wanted.id, profile, &mut HashSet::new())
+        let key = modio_key(wanted.id);
+        self.wait_until_free(&key);
+        let own = lock(&self.library).find(&key).cloned();
+        if own.as_ref().is_some_and(|m| m.file_id == wanted.file) {
+            return Ok(None);
+        }
+        // The list is complete as it is: what a mod needs is in it, unless the player removed it.
+        let Err(error) = self.install_one_modio(wanted.id, Some(profile), Some(wanted)) else {
+            return Ok(own.map(|own| {
+                format!(
+                    "{}: changed from version {} to {} in all your profiles, to match the shared one.",
+                    wanted.name,
+                    name_version(&own.version),
+                    name_version(&wanted.version)
+                )
+            }));
+        };
+        if own.is_none() {
+            // Authors delete old files. The newest one is better than nothing.
+            self.install_one_modio(wanted.id, Some(profile), None)
+                .map_err(|_| error.clone())?;
+        }
+        let version = lock(&self.library)
+            .find(&key)
+            .map_or(String::new(), |m| m.version.clone());
+        Ok(Some(format!(
+            "{}: the shared version {} is not available ({error}) You have {}, so playing together may not work.",
+            wanted.name,
+            name_version(&wanted.version),
+            name_version(&version)
+        )))
     }
 
     pub fn remove_mod(&self, key: &str) -> Result<AppState> {
@@ -1051,6 +1239,12 @@ impl App {
             return Err("SnowRunner is already running. Close it first.".into());
         }
         let (settings, folders) = self.game()?;
+        if modded && game::update_state(&settings) == GameUpdate::Running {
+            return Err(
+                "Steam is updating SnowRunner right now. Wait until it is done, then start again."
+                    .into(),
+            );
+        }
         let places = Places {
             data: &self.data,
             game: &folders,
@@ -1118,12 +1312,12 @@ impl App {
     /// Follows the game until it closes, then restores. Blocks for the whole session.
     pub fn follow_game(&self, modded: bool, already_running: bool) {
         const START_LIMIT: Duration = Duration::from_secs(300);
-        const POLL: Duration = Duration::from_secs(2);
         // Read now: “Restore now” removes the journal.
         let must_restore = modded || deploy::has_journal(&self.data);
         let started = Instant::now();
         let mut running = already_running;
         let mut is_late = false;
+        let mut updating = 0;
         while !running {
             // "Restore now" was used.
             if self.session().phase != SessionPhase::Starting {
@@ -1144,6 +1338,13 @@ impl App {
             }
             running = game::is_running();
             if !running {
+                // Twice in a row: Steam also checks the files briefly before a normal start.
+                let is_updating = game::update_state(&self.settings()) == GameUpdate::Running;
+                updating = if is_updating { updating + 1 } else { 0 };
+                if modded && updating >= 2 {
+                    self.restore_patiently(GAME_IS_UPDATED);
+                    return;
+                }
                 std::thread::sleep(POLL);
             }
         }
@@ -1323,6 +1524,14 @@ fn describe_switched_off(names: &[String]) -> String {
     )
 }
 
+fn name_version(version: &str) -> &str {
+    if version.is_empty() {
+        "without a number"
+    } else {
+        version
+    }
+}
+
 /// What to call an imported file or folder.
 fn local_name(source: &Path) -> Result<String> {
     /// Names that authors give to the file whatever the mod is.
@@ -1365,9 +1574,11 @@ fn game_version(folders: &GameFolders) -> Result<String> {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis());
+    /// Raise this when plans hold something new, so that installed mods get it too.
+    const PLAN_FORMAT: u32 = 2;
     // A new version of SnowMan may know better, too.
     Ok(format!(
-        "{}-{modified}-{}",
+        "{}-{modified}-{}-{PLAN_FORMAT}",
         meta.len(),
         env!("CARGO_PKG_VERSION")
     ))

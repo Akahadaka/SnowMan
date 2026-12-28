@@ -251,8 +251,16 @@ fn a_shared_profile_reports_what_it_cannot_fetch() {
     w.app.import_game_mods().unwrap();
     let id = w.app.state().active_profile_id;
     let code = w.app.export_profile(&id).unwrap();
+    let preview = w.app.inspect_profile(&code).unwrap();
+    let status: Vec<SharedModStatus> = preview.mods.iter().map(|m| m.status).collect();
+    assert_eq!(preview.name, "Default");
+    assert_eq!(
+        status,
+        [SharedModStatus::Unavailable, SharedModStatus::Installed]
+    );
     let result = w.app.import_profile(&code, "Shared").unwrap();
     assert_eq!(result.installed, ["Game mod"]);
+    assert!(result.notes.is_empty());
     assert_eq!(result.failed.len(), 1);
     let state = w.app.state();
     assert_eq!(state.profiles.len(), 2);
@@ -386,4 +394,81 @@ fn an_interrupted_session_can_be_given_up() {
     assert!(fs::read_dir(&w.app.data)
         .unwrap()
         .any(|e| is_kept(e.unwrap())));
+}
+
+#[test]
+fn sees_that_a_shared_mod_has_another_version() {
+    let w = world();
+    w.app.import_game_mods().unwrap();
+    let id = w.app.state().active_profile_id;
+    let code = w.app.export_profile(&id).unwrap();
+    w.app
+        .edit(|l| {
+            l.mods[0].file_id = 9;
+            Ok(())
+        })
+        .unwrap();
+    let preview = w.app.inspect_profile(&code).unwrap();
+    assert_eq!(preview.mods[0].status, SharedModStatus::OtherVersion);
+}
+
+#[test]
+fn a_profile_file_can_be_saved_and_opened() {
+    let w = world();
+    let id = w.app.state().active_profile_id;
+    let path = w.dir.path().join("Co-op.snowman");
+    w.app
+        .save_profile_file(&id, &path.to_string_lossy())
+        .unwrap();
+    let code = w.app.export_profile(&id).unwrap();
+    assert_eq!(App::read_profile_file(&path).unwrap(), code);
+
+    assert_eq!(w.app.take_opened_profile().unwrap(), None);
+    w.app.open_profile_file(["--flag".into(), path].into_iter());
+    assert_eq!(w.app.take_opened_profile().unwrap(), Some(code));
+    assert_eq!(w.app.take_opened_profile().unwrap(), None, "only once");
+
+    let other = w.dir.path().join("other.snowman");
+    fs::write(&other, "something else").unwrap();
+    assert!(App::read_profile_file(&other).is_err());
+}
+
+#[test]
+fn takes_the_mods_out_when_steam_updates_the_game() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    // The way Steam lays out its library.
+    let steamapps = w.dir.path().join("steamapps");
+    let install = steamapps.join("common/SnowRunner");
+    fs::create_dir_all(steamapps.join("common")).unwrap();
+    fs::rename(w.dir.path().join("game"), &install).unwrap();
+    w.app
+        .edit(|l| {
+            l.settings.install_path = install.to_string_lossy().into();
+            Ok(())
+        })
+        .unwrap();
+    let set_steam_state = |flags: u32| {
+        let manifest = format!("\"AppState\" {{ \"StateFlags\" \"{flags}\" }}");
+        fs::write(steamapps.join("appmanifest_1465360.acf"), manifest).unwrap();
+    };
+    let pak = install.join("preload/paks/client/initial.pak");
+    let vanilla = fs::read(&pak).unwrap();
+
+    set_steam_state(6);
+    assert_eq!(w.app.state().game_update, GameUpdate::Waiting);
+    w.app.begin_session(true).unwrap();
+    assert_ne!(fs::read(&pak).unwrap(), vanilla);
+    set_steam_state(1030);
+    w.app.follow_game(true, false);
+    assert_eq!(fs::read(&pak).unwrap(), vanilla);
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert_eq!(w.app.session().message, GAME_IS_UPDATED);
+
+    assert!(w.app.begin_session(true).unwrap_err().contains("updating"));
+    assert!(!w.app.state().needs_restore);
+    set_steam_state(4);
+    w.app.begin_session(true).unwrap();
+    w.app.restore("").unwrap();
 }

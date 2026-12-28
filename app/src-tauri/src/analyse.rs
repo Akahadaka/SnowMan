@@ -63,6 +63,9 @@ pub struct Component {
     pub default_on: bool,
     pub file_count: usize,
     pub targets: Vec<String>,
+    /// The readme from the option's own folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
     /// Left out of the copy sent to the UI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PlanFile>,
@@ -135,6 +138,10 @@ static BACKUP: LazyLock<Regex> = LazyLock::new(|| {
 });
 static OPTIONAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)option|optional|altern|extra|add-?ons?\b|опци|дополн").expect("valid pattern")
+});
+/// Parts that a mod does not work without, although they come in a folder of their own.
+static NEEDED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)must[\s_-]*have|mandatory|обязательн").expect("valid pattern")
 });
 static README_OFFERS_CHOICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\boption(s|al)?\b|choose|pick one|install if you|опци|выберите")
@@ -1291,7 +1298,7 @@ fn drop_duplicate_targets(roots: &mut BTreeMap<String, Vec<Row>>, warnings: &mut
     }
 }
 
-fn common_folder(paths: &[String]) -> String {
+pub fn common_folder(paths: &[String]) -> String {
     let Some(first) = paths.first() else {
         return String::new();
     };
@@ -1422,7 +1429,7 @@ fn group_roots(
                 ComponentKind::Addon,
                 "",
                 strategy,
-                false,
+                NEEDED.is_match(&names[i][common.len()..]),
                 own_files,
             ));
         } else {
@@ -1562,6 +1569,7 @@ fn base(strategy: Strategy, files: Vec<PlanFile>) -> Component {
         default_on: true,
         file_count: files.len(),
         targets: describe_targets(&files),
+        notes: String::new(),
         files,
     }
 }
@@ -1584,6 +1592,7 @@ fn component(
         default_on,
         file_count: files.len(),
         targets: describe_targets(&files),
+        notes: String::new(),
         files,
     }
 }

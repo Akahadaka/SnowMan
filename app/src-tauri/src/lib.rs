@@ -12,6 +12,7 @@ mod library;
 mod merge;
 mod model;
 mod modio;
+mod option_notes;
 mod pak;
 mod profile_config;
 mod secrets;
@@ -20,7 +21,7 @@ use app::{App, Event};
 use error::{Context, Result};
 use model::{
     AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, DetectedGame, ImportResult,
-    LaunchMode, ModDetails, Settings,
+    LaunchMode, ModDetails, Settings, SharedProfilePreview,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -90,6 +91,28 @@ async fn export_profile(app: Shared<'_>, id: String) -> Result<String> {
 #[tauri::command]
 async fn import_profile(app: Shared<'_>, code: String, name: String) -> Result<ImportResult> {
     background(&app, move |a| a.import_profile(&code, &name)).await
+}
+
+#[tauri::command]
+async fn save_profile_file(app: Shared<'_>, id: String, path: String) -> Result<()> {
+    background(&app, move |a| a.save_profile_file(&id, &path)).await
+}
+
+/// Returns the code in a profile file.
+#[tauri::command]
+async fn read_profile_file(app: Shared<'_>, path: PathBuf) -> Result<String> {
+    background(&app, move |_| App::read_profile_file(&path)).await
+}
+
+/// The code of a profile file that was opened from Explorer, once.
+#[tauri::command]
+async fn take_opened_profile(app: Shared<'_>) -> Result<Option<String>> {
+    background(&app, App::take_opened_profile).await
+}
+
+#[tauri::command]
+async fn inspect_profile(app: Shared<'_>, code: String) -> Result<SharedProfilePreview> {
+    background(&app, move |a| a.inspect_profile(&code)).await
 }
 
 #[tauri::command]
@@ -272,6 +295,13 @@ async fn read_log(app: Shared<'_>) -> Result<String> {
     background(&app, |a| Ok(a.read_log())).await
 }
 
+/// Shows Steam's downloads, where a waiting update can be started.
+#[tauri::command]
+async fn open_steam_downloads() -> Result<()> {
+    tauri_plugin_opener::open_url("steam://nav/downloads", None::<&str>)
+        .context(|| "Steam cannot be opened")
+}
+
 fn show_main_window(handle: &tauri::AppHandle) {
     if let Some(window) = handle.get_webview_window("main") {
         let _ = window.unminimize();
@@ -305,6 +335,7 @@ fn create_app(handle: &tauri::AppHandle) -> Result<Arc<App>> {
             let _ = match event {
                 Event::State(state) => events.emit("state-changed", state),
                 Event::Progress(progress) => events.emit("progress", progress),
+                Event::ProfileOpened => events.emit("profile-opened", ()),
             };
         }),
     )
@@ -315,14 +346,24 @@ fn create_app(handle: &tauri::AppHandle) -> Result<Arc<App>> {
 pub fn run() {
     tauri::Builder::default()
         // Two copies would both try to change the game.
-        .plugin(tauri_plugin_single_instance::init(|handle, _, _| {
-            show_main_window(handle);
-        }))
+        .plugin(tauri_plugin_single_instance::init(
+            |handle, arguments, folder| {
+                show_main_window(handle);
+                if let Some(app) = handle.try_state::<Arc<App>>() {
+                    let folder = PathBuf::from(folder);
+                    // The first argument is the program itself.
+                    app.open_profile_file(arguments.iter().skip(1).map(|a| folder.join(a)));
+                }
+            },
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|tauri| {
             let app = create_app(tauri.handle())?;
             tauri.manage(Arc::clone(&app));
+            app.open_profile_file(std::env::args_os().skip(1).map(PathBuf::from));
+            let updates = Arc::clone(&app);
+            std::thread::spawn(move || updates.watch_game_updates());
             let catalog = Arc::clone(&app);
             std::thread::spawn(move || catalog.refresh_old_catalog());
             std::thread::spawn(move || {
@@ -352,6 +393,10 @@ pub fn run() {
             select_profile,
             export_profile,
             import_profile,
+            save_profile_file,
+            read_profile_file,
+            take_opened_profile,
+            inspect_profile,
             set_mod_enabled,
             set_all_enabled,
             set_mod_selection,
@@ -376,6 +421,7 @@ pub fn run() {
             forget_session,
             open_folder,
             open_url,
+            open_steam_downloads,
             read_log
         ])
         .run(tauri::generate_context!())

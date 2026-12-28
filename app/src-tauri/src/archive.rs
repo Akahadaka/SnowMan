@@ -4,6 +4,7 @@
 use crate::analyse::{analyse, Archive, InstallPlan, SourceFile};
 use crate::error::{Context, Result};
 use crate::game_index::GameIndex;
+use crate::option_notes::add_notes;
 use crate::pak::Pak;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -376,16 +377,25 @@ fn decode_cyrillic(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn read_readme(folder: &Path, files: &[SourceFile]) -> String {
-    let mut texts: Vec<&SourceFile> = files
+fn list_texts(files: &[SourceFile]) -> Vec<String> {
+    files
         .iter()
         .filter(|f| {
             let lower = f.path.to_lowercase();
             (lower.ends_with(".txt") || lower.ends_with(".md")) && f.size <= MAX_README
         })
-        .collect();
-    texts.sort_by_key(|f| {
-        let lower = f.path.to_lowercase();
+        .map(|f| f.path.clone())
+        .collect()
+}
+
+fn read_text(folder: &Path, path: &str) -> String {
+    fs::read(folder.join(path)).map_or(String::new(), |bytes| decode_text(&bytes).trim().into())
+}
+
+fn read_readme(folder: &Path, texts: &[String]) -> String {
+    let mut texts: Vec<&String> = texts.iter().collect();
+    texts.sort_by_key(|path| {
+        let lower = path.to_lowercase();
         let named = ["read", "instal", "instr", "how", "прочти", "установ"]
             .iter()
             .any(|w| lower.contains(w));
@@ -394,8 +404,7 @@ fn read_readme(folder: &Path, files: &[SourceFile]) -> String {
     texts
         .iter()
         .take(3)
-        .filter_map(|f| fs::read(folder.join(&f.path)).ok())
-        .map(|bytes| decode_text(&bytes).trim().to_string())
+        .map(|path| read_text(folder, path))
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n———\n\n")
@@ -411,8 +420,9 @@ pub fn plan(folder: &Path, title: &str, index: &GameIndex) -> Result<InstallPlan
             size: f.metadata().map_or(0, |m| m.len()),
         })
         .collect();
-    let readme = read_readme(folder, &files);
-    Ok(analyse(
+    let mut texts = list_texts(&files);
+    let readme = read_readme(folder, &texts);
+    let mut plan = analyse(
         &Archive {
             title,
             files: &files,
@@ -423,7 +433,13 @@ pub fn plan(folder: &Path, title: &str, index: &GameIndex) -> Result<InstallPlan
             },
         },
         index,
-    ))
+    );
+    let used = add_notes(&mut plan, &texts, |path| read_text(folder, path));
+    texts.retain(|t| !used.contains(t));
+    if !used.is_empty() {
+        plan.readme = read_readme(folder, &texts);
+    }
+    Ok(plan)
 }
 
 #[cfg(test)]

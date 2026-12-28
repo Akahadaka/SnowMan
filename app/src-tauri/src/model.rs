@@ -113,6 +113,17 @@ pub struct AccountState {
     pub has_built_in_key: bool,
 }
 
+/// Whether the store is about to replace game files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GameUpdate {
+    #[default]
+    None,
+    /// It will be installed before the game starts the next time.
+    Waiting,
+    Running,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
@@ -126,6 +137,9 @@ pub struct AppState {
     pub account: AccountState,
     pub game_ready: bool,
     pub game_problem: String,
+    pub game_update: GameUpdate,
+    /// Why mods packed as `.pak` would not load, if so.
+    pub mods_path_problem: String,
     pub needs_restore: bool,
     pub data_path: String,
     pub app_version: String,
@@ -267,4 +281,32 @@ pub struct ImportResult {
     /// Installed, but switched off: they can do harm or cannot be installed automatically.
     pub left_off: Vec<String>,
     pub failed: Vec<ImportFailure>,
+    /// What differs from the profile that was shared.
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SharedModStatus {
+    Installed,
+    /// Installed in another version, which importing replaces in every profile.
+    OtherVersion,
+    Download,
+    /// Comes from the other player's computer, so it cannot be downloaded.
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SharedModPreview {
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+    pub status: SharedModStatus,
+}
+
+/// What a shared profile holds, before anything is downloaded.
+#[derive(Clone, Debug, Serialize)]
+pub struct SharedProfilePreview {
+    pub name: String,
+    pub mods: Vec<SharedModPreview>,
 }

@@ -156,6 +156,23 @@ fn offers_small_extras_next_to_a_large_base() {
 }
 
 #[test]
+fn turns_on_a_part_that_the_mod_needs() {
+    let trucks: Vec<String> = (0..20)
+        .map(|i| format!("[media]/classes/trucks/truck_{i}.xml"))
+        .collect();
+    let mut paths: Vec<&str> = trucks.iter().map(String::as_str).collect();
+    // Real Life Mod does this. Its readme mentions options, so nothing is merged into the base.
+    paths.push("0. MUST-HAVE/[media]/classes/trucks/truck_1.xml");
+    paths.push("A. MUD/[media]/classes/trucks/truck_2.xml");
+    let on: Vec<bool> = plan(&paths)
+        .components
+        .iter()
+        .map(|c| c.default_on)
+        .collect();
+    assert_eq!(on, [true, true, false]);
+}
+
+#[test]
 fn ignores_copies_of_the_original_files() {
     let p = plan(&[
         "mod/[media]/classes/engines/e_us.xml",
