@@ -51,6 +51,10 @@ A folder that both launchers know is listed once. The new launcher also keeps an
 is not used: it is undocumented and gets several lines per installation. The Epic id becomes part of the address
 that starts the game, so an entry whose id has anything but letters and digits is skipped.
 
+Epic's launcher syncs `user_profile.dat` with the saves. Switching mods on changes that file right before the
+start, so the launcher asks which saves to use, seen at both of two modded starts. When the game closes, it uploads
+the file about three seconds before SnowMan puts the mod list back, so the cloud keeps the list of the session.
+
 ## Updates of the game
 
 `game::update_state` reads `StateFlags` in Steam's `appmanifest_1465360.acf`: 2 is a waiting update,

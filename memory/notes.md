@@ -52,5 +52,6 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 ## Risks / Follow-ups
 - Environment: some terminals may not have Node/NPM on PATH even when repository scripts assume it.
 - The first session with the real game worked (2026-12-27). A Steam update came in between; see the follow-up in spec 13.
+- Epic: every modded start seems to raise its "Cloud sync conflict" question (seen twice on 2026-12-28), because `user_profile.dat` is synced. Players have to choose the local saves. Find a way around it with spec 16.
 - mod.io lists only a mod's current file unless `platform_status=live_and_approved` is sent. Without the `X-Modio-Platform` header it lists console files too.
 - mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.

@@ -83,6 +83,7 @@ Mods that cannot be installed (tools, save games, 3D sources) stay in the list w
 | A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version |
 | Truck or map mods (.pak) do not show up | See whether **Settings** says that the game does not use the chosen mods folder |
 | The game does not start | Start vanilla. If that works, switch off half of the mods at a time to find the cause |
+| Epic reports a **Cloud sync conflict** when you start modded | Choose **Use local saves**, unless you have played on another PC since. SnowMan has just switched your mods on in a file that Epic syncs with your saves. With the cloud copy, .pak mods may not load |
 | **Restore game files** is offered | Something kept a game file open. Close the game and click it |
 | Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let Steam verify the game |
 | Files still look wrong | Steam: Properties > Installed Files > Verify. SnowMan notices the new files |
