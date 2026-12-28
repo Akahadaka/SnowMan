@@ -70,6 +70,11 @@ export function formatTimeSince(seconds: number, now: number): string {
   return `on ${formatUnixDate(seconds)}`;
 }
 
+/** Authors can leave the version empty. */
+export function describeVersion(version: string): string {
+  return version ? `version ${version}` : 'the version without a number';
+}
+
 export function pluralise(count: number, singular: string, plural = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : plural}`;
 }

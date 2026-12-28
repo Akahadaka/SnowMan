@@ -2,7 +2,9 @@ import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@a
 import { AppStateStore } from './app-state.store';
 import type { Profile } from './backend.types';
 import { pluralise } from './display-format';
+import { decodeHtmlEntities } from './html-entities';
 import { IconComponent } from './icon.component';
+import { listVersionsLostWith } from './installed-mods';
 import { suggestCopyName } from './profile-names';
 import { ProfileShareDialogComponent } from './profile-share-dialog.component';
 import { PromptDialogService } from './prompt-dialog.service';
@@ -54,10 +56,16 @@ export class ProfilesPageComponent {
   }
 
   protected async remove(profile: Profile): Promise<void> {
+    const state = this.store.state();
+    const lost = state ? listVersionsLostWith(state, profile) : [];
+    const warning = lost.length
+      ? `\n\nThese versions are pinned here and used by no other profile, so they are deleted from your PC. If their authors have removed them from mod.io, you cannot get them back: ${lost
+          .map((mod) => `${decodeHtmlEntities(mod.name)} ${mod.version}`.trim())
+          .join(', ')}.`
+      : '';
     const isConfirmed = await this.prompts.confirm({
       title: `Delete “${profile.name}”?`,
-      message:
-        'Its mod list, load order and options are lost. To keep a copy, share it first and save the file.',
+      message: `Its mod list, versions, load order and options are lost. To keep a copy, share it first and save the file.${warning}`,
       confirmLabel: 'Delete',
       isDangerous: true,
     });

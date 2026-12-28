@@ -166,6 +166,35 @@ describe('AppStateStore', () => {
     expect(messages(notifications)).toEqual([]);
   });
 
+  it('does not count pinned mods as updates', async () => {
+    const state = createTestState([
+      createTestMod('a', { updateAvailable: true }),
+      createTestMod('b', { updateAvailable: true }),
+    ]);
+    state.profiles[0].mods[0].pinned = true;
+    const { store } = await setUp(state);
+    expect(store.updateCount()).toBe(1);
+  });
+
+  it('shows progress of a chosen version under the key of its mod', async () => {
+    const { backend, store, notifications } = await setUp();
+    const answer = deferred<AppState>();
+    backend.on('install_version', () => answer.promise);
+    const install = store.installVersion(7, { fileId: 3, version: '0.9' });
+    expect(store.isPending('modio-7')).toBe(true);
+    expect(backend.callsTo('install_version')).toEqual([{ modioId: 7, fileId: 3, version: '0.9' }]);
+    answer.resolve(initial);
+    expect(await install).toBe(true);
+    expect(store.isPending('modio-7')).toBe(false);
+
+    // The dialog that asked shows why there is no list.
+    expect(await store.listVersions(7)).toEqual({
+      versions: [],
+      problem: 'No handler for mod_versions',
+    });
+    expect(messages(notifications)).toEqual([]);
+  });
+
   it('offers a profile file that was opened from Explorer', async () => {
     const { backend, store } = await setUp();
     backend.on('take_opened_profile', () => 'SNOWMAN1:abc');

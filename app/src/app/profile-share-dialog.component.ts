@@ -28,6 +28,10 @@ import { profileFileName } from './profile-names';
           Send the code or the file to the other players. Importing it downloads the same versions
           of the same mods, in the same order and with the same options.
         </p>
+        <p>
+          Mods that you pinned are pinned for them too. The others change when somebody updates
+          them, so pin those that have to stay the same.
+        </p>
         <label class="form-control">
           <span class="label label-text">Code</span>
           <textarea

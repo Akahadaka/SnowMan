@@ -49,7 +49,12 @@
         </button>
       }
       @if (item().mod.version) {
-        <span>{{ item().mod.version }}</span>
+        <span>{{ item().mod.version | decodeEntities }}</span>
+      }
+      @if (item().pinned) {
+        <span class="badge badge-primary badge-outline badge-sm gap-1" [title]="pinHint()">
+          <app-icon class="size-3" name="pin" /> Pinned
+        </span>
       }
       @if (item().mod.author) {
         <span class="truncate">by {{ item().mod.author | decodeEntities }}</span>
@@ -65,7 +70,7 @@
     }
   </div>
 
-  @if (item().mod.updateAvailable) {
+  @if (item().canUpdate) {
     <button
       type="button"
       class="btn btn-primary btn-xs"
@@ -78,6 +83,20 @@
   }
 
   <div class="flex shrink-0 items-center">
+    @if (canPin()) {
+      <button
+        type="button"
+        class="btn btn-square btn-ghost btn-sm"
+        [class.text-primary]="item().pinned"
+        [title]="pinHint()"
+        [attr.aria-label]="'Pin the version of ' + name()"
+        [attr.aria-pressed]="item().pinned"
+        [disabled]="store.isLocked()"
+        (click)="togglePin()"
+      >
+        <app-icon name="pin" />
+      </button>
+    }
     <button
       #up
       type="button"

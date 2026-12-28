@@ -22,7 +22,11 @@ import { IconComponent } from './icon.component';
       </div>
     } @else if (installed() && !hasUpdate()) {
       <span class="inline-flex h-8 items-center gap-1.5 text-sm font-semibold">
-        <app-icon class="text-success" name="check" /> Installed
+        @if (installed()?.pinned) {
+          <app-icon class="text-primary" name="pin" /> Pinned at {{ pinnedVersion() }}
+        } @else {
+          <app-icon class="text-success" name="check" /> Installed
+        }
       </span>
     } @else {
       @if (failure(); as problem) {
@@ -54,7 +58,10 @@ export class ModInstallButtonComponent {
   protected readonly installed = computed(() =>
     this.store.installedByModioId().get(this.mod().modioId),
   );
-  protected readonly hasUpdate = computed(() => !!this.installed()?.mod.updateAvailable);
+  protected readonly hasUpdate = computed(() => !!this.installed()?.canUpdate);
+  protected readonly pinnedVersion = computed(
+    () => this.installed()?.mod.version || 'an earlier version',
+  );
   protected readonly isBusy = computed(() => this.store.isPending(this.key()));
   protected readonly progressText = computed(() => {
     const task = this.task();
