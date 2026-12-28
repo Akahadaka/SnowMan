@@ -54,6 +54,12 @@ mod carries its mod.io file id, and the options are written out. A file id of 0 
 code and means the newest file. Downloads by file id are public, so neither key nor catalogue is
 needed. `inspect_profile` compares a code with the library without downloading anything.
 
+## Start
+
+`create_main_window` in `lib.rs` creates the window with the background of the Windows theme, so it is
+never white while WebView2 loads. Its colours must equal `base-100` in `tailwind.config.js`. Then
+`index.html` paints the splash screen, and `AppComponent` removes it once there is a state or an error.
+
 ## Icon
 
 `src/assets/snowman-logo.svg` is the only source. After changing it, run
