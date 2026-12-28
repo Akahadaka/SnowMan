@@ -1,7 +1,7 @@
 export type LogLevel = 'error' | 'warning' | 'info';
 
 export interface LogLine {
-  /** Position in the log, from 0. */
+  /** Position in the log. Names the line for as long as the log is open. */
   index: number;
   /** The time as the log writes it, with the space after it. Empty if there is none. */
   time: string;
@@ -31,22 +31,26 @@ const STATED_LEVELS = [
 /** Where a stated level can be. Further on, the word is part of the message. */
 const LEVEL_REACH = 40;
 
+// "0 failed" only in a summary: "Mod 1.0 failed" is a problem.
 const NO_PROBLEMS =
-  /\b(?:no|0|without) (?:errors?|warnings?|failures?|exceptions?)\b|\b(?:errors?|warnings?|failures?|failed)\s*[:=]\s*0\b/gi;
+  /(?:^|[,;:(]\s*|\band )(?:0|none) failed\b|\b(?:no|0|without) (?:errors?|warnings?|failures?|exceptions?)\b|\b(?:errors?|warnings?|failures?|failed)\s*[:=]\s*0\b/gi;
 const ERROR_WORDS = /\b(?:errors?|fatal|failed|fails|failure|exception|crash(?:ed)?)\b/i;
 const WARNING_WORDS =
   /\b(?:warnings?|cannot|can['’]t|could not|couldn['’]t|unable|not found|not supported|unsupported|missing|mismatch|incompatible|does nothing)\b/i;
 
+/** Splits a text at every kind of line break. */
+export const splitLines = (text: string): string[] => text.split(/\r\n|\n|\r/);
+
 /** Splits a log into lines and finds out which of them report a problem. */
-export function parseLog(log: string): LogLine[] {
-  const lines = log.split(/\r\n|\n|\r/);
+export function parseLog(log: string, firstLine = 0): LogLine[] {
+  const lines = splitLines(log);
   if (lines.at(-1) === '') {
     lines.pop();
   }
-  return lines.map((line, index) => {
+  return lines.map((line, position) => {
     const time = TIME.exec(line)?.[0] ?? '';
     const text = line.slice(time.length);
-    return { index, time, text, level: findLevel(text) };
+    return { index: firstLine + position, time, text, level: findLevel(text) };
   });
 }
 

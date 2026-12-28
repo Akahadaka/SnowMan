@@ -1,6 +1,7 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { BACKEND, describeError } from './backend.bridge';
 import type { LogFile, LogSource, LogText } from './backend.types';
+import { splitLines } from './log-lines';
 import { NotificationStore } from './notification.store';
 
 export interface LogGroup {
@@ -10,6 +11,9 @@ export interface LogGroup {
 
 /** Mods first: their logs are the ones that are hard to find otherwise. */
 const SOURCES: readonly LogSource[] = ['mod', 'snowman', 'game'];
+
+/** Enough of a text to recognise it by. */
+const SAMPLE_LENGTH = 1000;
 
 const newestFirst = (a: LogFile, b: LogFile) =>
   b.modified - a.modified || a.name.localeCompare(b.name);
@@ -24,6 +28,7 @@ export class LogStore {
   private readonly loaded = signal(false);
   private readonly selectedId = signal<string | null>(null);
   private readonly text = signal<LogText | null>(null);
+  private readonly textStart = signal(0);
   private readonly listFailure = signal('');
   private readonly readFailure = signal('');
 
@@ -35,6 +40,8 @@ export class LogStore {
 
   readonly isLoaded = this.loaded.asReadonly();
   readonly content = this.text.asReadonly();
+  /** Number of the first line in `content`. Grows as the beginning of a long log drops out. */
+  readonly firstLine = this.textStart.asReadonly();
   readonly listError = this.listFailure.asReadonly();
   readonly readError = this.readFailure.asReadonly();
 
@@ -58,14 +65,17 @@ export class LogStore {
     }
     this.isRefreshing = true;
     try {
-      this.files.set(await this.backend.invokeCommand('list_logs'));
+      const files = await this.backend.invokeCommand('list_logs');
+      const previous = this.selected();
+      this.files.set(files);
       this.listFailure.set('');
       if (!this.selected()) {
-        const newest = this.files()
-          .filter((file) => file.size > 0)
-          .sort(newestFirst)
-          .at(0);
-        this.choose(newest?.id ?? null);
+        const candidates = files.filter((file) => file.size > 0).sort(newestFirst);
+        // ReShade.log moves out of the game folder when a session ends.
+        const moved = candidates.find(
+          (file) => file.name === previous?.name && file.source === previous.source,
+        );
+        this.choose((moved ?? candidates.at(0))?.id ?? null);
       }
       await this.read();
     } catch (error) {
@@ -95,6 +105,7 @@ export class LogStore {
     this.readId++;
     this.selectedId.set(id);
     this.text.set(null);
+    this.textStart.set(0);
     this.readFailure.set('');
     this.readVersion = '';
   }
@@ -110,6 +121,7 @@ export class LogStore {
     try {
       const text = await this.backend.invokeCommand('read_log', { id: file.id });
       if (id === this.readId) {
+        this.textStart.set(this.findStart(text));
         this.text.set(text);
         this.readFailure.set('');
         this.readVersion = version;
@@ -119,5 +131,16 @@ export class LogStore {
         this.readFailure.set(describeError(error));
       }
     }
+  }
+
+  /** Finds out how many lines have dropped out at the start since the log was last read. */
+  private findStart(next: LogText): number {
+    const before = this.text()?.text;
+    if (!next.isTruncated || before === undefined) {
+      return 0;
+    }
+    const at = before.indexOf(next.text.slice(0, SAMPLE_LENGTH));
+    const dropped = at < 0 ? splitLines(before).length : splitLines(before.slice(0, at)).length - 1;
+    return this.textStart() + dropped;
   }
 }

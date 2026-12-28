@@ -7,6 +7,7 @@ import {
   afterRenderEffect,
   computed,
   inject,
+  linkedSignal,
   signal,
   viewChild,
 } from '@angular/core';
@@ -52,12 +53,20 @@ export class LogsPageComponent implements OnInit {
   protected readonly search = signal('');
   protected readonly isProblemsOnly = signal(false);
   private readonly now = signal(Date.now() / 1000);
-  private readonly lineLimit = signal(LINES_PER_STEP);
+  /** The store can also change this, when a log is gone. */
+  private readonly selectedId = computed(() => this.logs.selected()?.id ?? null);
+  private readonly lineLimit = linkedSignal({
+    source: this.selectedId,
+    computation: () => LINES_PER_STEP,
+  });
+  private shownId: string | null = null;
   /** Distance of the view from the end of the log. New lines are followed while it is 0. */
   private distanceFromEnd = 0;
   private isAddingEarlier = false;
 
-  private readonly lines = computed(() => parseLog(this.logs.content()?.text ?? ''));
+  private readonly lines = computed(() =>
+    parseLog(this.logs.content()?.text ?? '', this.logs.firstLine()),
+  );
   protected readonly problemCount = computed(
     () => this.lines().filter((line) => line.level !== 'info').length,
   );
@@ -78,6 +87,12 @@ export class LogsPageComponent implements OnInit {
   constructor() {
     afterRenderEffect(() => {
       this.visibleLines();
+      const id = this.selectedId();
+      if (id !== this.shownId) {
+        // Every log opens at its end.
+        this.shownId = id;
+        this.distanceFromEnd = 0;
+      }
       const viewport = this.viewport()?.nativeElement;
       if (viewport && (this.distanceFromEnd === 0 || this.isAddingEarlier)) {
         viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight - this.distanceFromEnd;
@@ -98,12 +113,6 @@ export class LogsPageComponent implements OnInit {
 
   protected timeSince(seconds: number): string {
     return formatTimeSince(seconds, this.now());
-  }
-
-  protected select(id: string): void {
-    this.distanceFromEnd = 0;
-    this.lineLimit.set(LINES_PER_STEP);
-    void this.logs.select(id);
   }
 
   protected setSearch(text: string): void {

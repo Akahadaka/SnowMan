@@ -36,6 +36,10 @@ describe('parseLog', () => {
     expect(parseLog('')).toEqual([]);
   });
 
+  it('can count on from an earlier line', () => {
+    expect(parseLog('a\nb', 7).map((line) => line.index)).toEqual([7, 8]);
+  });
+
   it('believes a level that the log states', () => {
     expect(levelOf('12:00:00:123 [01234] | ERROR | Something')).toBe('error');
     expect(levelOf('12:00:00:123 [01234] | WARN  | Something')).toBe('warning');
@@ -54,7 +58,10 @@ describe('parseLog', () => {
   it('is not alarmed by the absence of problems', () => {
     expect(levelOf('Finished with 0 errors and no warnings')).toBe('info');
     expect(levelOf('errors: 0')).toBe('info');
+    expect(levelOf('Loaded 12 plugins, 0 failed')).toBe('info');
     expect(levelOf('Finished with 10 errors')).toBe('error');
+    expect(levelOf('Loaded 12 plugins, 10 failed')).toBe('error');
+    expect(levelOf('Mod 1.0 failed to load')).toBe('error');
   });
 });
 

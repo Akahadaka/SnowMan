@@ -143,6 +143,11 @@ fn lists_the_kept_reshade_log_until_there_is_a_new_one() {
     assert_eq!(find().len(), 1);
     assert_eq!(PathBuf::from(&find()[0].id), kept);
     assert_eq!(find()[0].source, LogSource::Mod);
+    // Left over from somewhere else, so it does not stand for the last session.
+    w.bin("backup/ReShade.log");
+    let ids: Vec<PathBuf> = find().into_iter().map(|l| l.id.into()).collect();
+    assert!(ids.contains(&kept));
+    fs::remove_dir_all(w.dir.path().join("game/Sources/Bin/backup")).unwrap();
     w.bin("ReShade.log");
     assert_eq!(find().len(), 1);
     assert_ne!(PathBuf::from(&find()[0].id), kept);

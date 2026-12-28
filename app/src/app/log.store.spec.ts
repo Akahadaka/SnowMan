@@ -100,6 +100,44 @@ describe('LogStore', () => {
     expect(store.content()?.text).toBe('now');
   });
 
+  it('stays with a log that moves, as ReShade.log does when a session ends', async () => {
+    const files = [file('bin', { name: 'ReShade.log' }), file('own', { source: 'snowman' })];
+    const { store } = setUp(files);
+    await store.select('bin');
+    await store.refresh();
+    files[0] = file('kept', { name: 'ReShade.log', modified: 100 });
+    files[1] = file('own', { source: 'snowman', modified: 900 });
+    await store.refresh();
+    expect(store.selected()?.id).toBe('kept');
+    expect(store.content()?.text).toBe('text of kept');
+  });
+
+  it('keeps the numbers of lines when the beginning of a long log drops out', async () => {
+    const files = [file('a')];
+    const { backend, store } = setUp(files);
+    const lines = Array.from({ length: 400 }, (_, i) => `line ${i}`);
+    const read = (from: number, to: number) => {
+      files[0] = file('a', { size: to });
+      backend.on('read_log', () => ({
+        text: lines.slice(from, to).join('\r\n'),
+        isTruncated: from > 0,
+      }));
+      return store.refresh();
+    };
+    await read(0, 200);
+    expect(store.firstLine()).toBe(0);
+    await read(20, 220);
+    expect(store.firstLine()).toBe(20);
+    await read(50, 250);
+    expect(store.firstLine()).toBe(50);
+    // Nothing in common with what was read before: all lines count as new.
+    await read(300, 400);
+    expect(store.firstLine()).toBe(250);
+    // The log was started anew.
+    await read(0, 10);
+    expect(store.firstLine()).toBe(0);
+  });
+
   it('chooses another log when the chosen one is gone', async () => {
     const files = [file('a', { modified: 200 }), file('b')];
     const { store } = setUp(files);

@@ -31,7 +31,7 @@
                   [class.bg-base-200]="file.id === logs.selected()?.id"
                   [attr.aria-current]="file.id === logs.selected()?.id ? 'true' : null"
                   [title]="file.id"
-                  (click)="select(file.id)"
+                  (click)="logs.select(file.id)"
                 >
                   <span
                     class="block break-words text-sm"
@@ -111,7 +111,7 @@
         @if (logs.content(); as content) {
           <div
             #viewport
-            class="min-h-0 flex-1 overflow-y-auto py-2 font-mono text-xs leading-5"
+            class="relative min-h-0 flex-1 overflow-y-auto py-2 font-mono text-xs leading-5"
             tabindex="0"
             role="region"
             aria-labelledby="log-name"

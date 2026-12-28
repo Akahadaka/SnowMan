@@ -53,10 +53,8 @@ pub fn list(places: &LogPlaces, mods: &[ModFiles]) -> Vec<LogFile> {
             logs.extend(describe(&path, source, owners));
         }
     }
-    if !logs
-        .iter()
-        .any(|l| l.name.eq_ignore_ascii_case("ReShade.log"))
-    {
+    let has_new_log = |bin: &PathBuf| bin.join("ReShade.log").is_file();
+    if !places.bin.as_ref().is_some_and(has_new_log) {
         let owners = find_owners("reshade.log", mods);
         logs.extend(describe(
             &kept_reshade_log(&places.data),
