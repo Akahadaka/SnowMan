@@ -15,11 +15,16 @@ import {
 import { AppStateStore } from './app-state.store';
 import { describeOptions, hasNothingSelected } from './component-selection';
 import { DecodeEntitiesPipe } from './decode-entities.pipe';
-import { STRATEGY_LABELS, describeTask } from './display-format';
+import { STRATEGY_LABELS, describeTask, describeVersion } from './display-format';
 import { decodeHtmlEntities } from './html-entities';
 import { IconComponent } from './icon.component';
 import { InstalledModDetailsComponent } from './installed-mod-details.component';
-import type { InstalledMod } from './installed-mods';
+import {
+  isInOtherProfiles,
+  isLastUse,
+  listPinnedVersions,
+  type InstalledMod,
+} from './installed-mods';
 import { ModThumbnailComponent } from './mod-thumbnail.component';
 import { PromptDialogService } from './prompt-dialog.service';
 
@@ -55,6 +60,16 @@ export class InstalledModRowComponent {
   protected readonly isInstallable = computed(
     () => this.item().mod.plan.strategy !== 'unsupported',
   );
+  /** Mods from a file have no other versions. */
+  protected readonly canPin = computed(() => this.item().mod.modioId > 0);
+  protected readonly pinHint = computed(() => {
+    if (!this.item().pinned) {
+      return 'Pin: keep this version, also when other profiles update';
+    }
+    return this.item().mod.updateAvailable
+      ? 'Unpin. There is a newer version'
+      : 'Unpin: keep this mod up to date';
+  });
   protected readonly options = computed(() =>
     describeOptions(this.item().mod.plan, this.item().selected),
   );
@@ -98,19 +113,62 @@ export class InstalledModRowComponent {
     void this.store.installMod(this.item().mod.modioId);
   }
 
+  protected togglePin(): void {
+    const { key, pinned } = this.item();
+    void this.store.setModPinned(key, !pinned);
+  }
+
   protected async uninstall(): Promise<void> {
-    const isConfirmed = await this.prompts.confirm({
-      title: `Uninstall ${this.name()}?`,
-      message:
-        'This removes it from every profile. To keep it for others, switch it off instead. ' +
-        (this.item().mod.modioId > 0
-          ? 'You can install it again from the Online page.'
-          : 'It was imported from your computer, so you need the original file to get it back.'),
-      confirmLabel: 'Uninstall',
-      isDangerous: true,
-    });
-    if (isConfirmed) {
-      await this.store.removeMod(this.item().key);
+    const item = this.item();
+    const state = this.store.state();
+    if (!state) {
+      return;
     }
+    const recovery = this.describeRecovery(item);
+
+    if (!isInOtherProfiles(state, state.activeProfileId, item.key)) {
+      const isConfirmed = await this.prompts.confirm({
+        title: `Uninstall ${this.name()}?`,
+        message: `This deletes it from your PC. ${recovery}`,
+        confirmLabel: 'Uninstall',
+        isDangerous: true,
+      });
+      if (isConfirmed) {
+        await this.store.removeMod(item.key, true);
+      }
+      return;
+    }
+
+    const pins = listPinnedVersions(state, item.key).map(
+      ({ mod, profileNames }) =>
+        `${describeVersion(mod.version)} (${profileNames.map((name) => `“${name}”`).join(', ')})`,
+    );
+    const isLost = item.pinned && isLastUse(state, state.activeProfileId, item);
+    const paragraphs = [
+      'Your other profiles have this mod too. Remove it from this profile only, or uninstall it everywhere, in every version?',
+      isLost ? 'Either way, the version pinned here is deleted: no other profile uses it.' : '',
+      pins.length
+        ? `Uninstalling it everywhere also deletes what is pinned: ${pins.join(', ')}. What the author has removed from mod.io cannot be downloaded again.`
+        : '',
+      item.mod.modioId > 0 ? '' : recovery,
+    ];
+    const answer = await this.prompts.choose({
+      title: `Remove ${this.name()}?`,
+      message: paragraphs.filter(Boolean).join('\n\n'),
+      confirmLabel: 'Remove from this profile',
+      alternativeLabel: 'Uninstall everywhere',
+    });
+    if (answer) {
+      await this.store.removeMod(item.key, answer === 'alternative');
+    }
+  }
+
+  private describeRecovery({ mod, pinned }: InstalledMod): string {
+    if (mod.modioId <= 0) {
+      return 'It was imported from your computer, so you need the original file to get it back.';
+    }
+    return pinned
+      ? `If the author has removed ${describeVersion(mod.version)} from mod.io, you cannot get it back.`
+      : 'You can install it again from the Online page.';
   }
 }

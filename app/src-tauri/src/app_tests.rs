@@ -71,10 +71,80 @@ impl World {
         path.to_string_lossy().into()
     }
 
+    fn folder(&self, key: &str) -> PathBuf {
+        self.app.mod_folder(&self.app.active_version(key).unwrap())
+    }
+
+    /// Installs version `file` of mod.io's mod 7. It gives truck A an attribute with that number.
+    fn install_version(&self, file: i64, reach: Reach) {
+        let xml = format!("<Truck v=\"{file}\"/>");
+        let zip = self.archive("v.zip", &[("[media]/classes/trucks/a.xml", &xml)]);
+        let fill = |_: &Path, files: &Path| archive::import(Path::new(&zip), files);
+        self.app.install(&origin(7, file), reach, fill).unwrap();
+    }
+
+    /// Makes `file` the newest version of mod 7 that mod.io is known to have.
+    fn publish(&self, file: i64) {
+        let entry = CatalogMod {
+            modio_id: 7,
+            name: "Seven".into(),
+            file_id: file,
+            version: format!("v{file}"),
+            date_updated: 1_700_000_000,
+            installable: true,
+            download_url: "https://example.invalid/".into(),
+            ..CatalogMod::default()
+        };
+        self.app.catalog.save(&[entry]).unwrap();
+    }
+
+    fn add_profile(&self, name: &str) -> String {
+        let add = |l: &mut Library| l.add_profile(name, Vec::new()).map(|_| ());
+        self.app.edit(add).unwrap().active_profile_id
+    }
+
+    fn select(&self, id: &str) {
+        self.app.edit(|l| l.select_profile(id)).unwrap();
+    }
+
+    /// Version of mod 7 in a profile, and whether it is pinned.
+    fn version_in(&self, id: &str) -> (i64, bool) {
+        let state = self.app.state();
+        let profile = state.profiles.iter().find(|p| p.id == id).unwrap();
+        let entry = profile.mods.iter().find(|m| m.key == "modio-7").unwrap();
+        (entry.file_id, entry.pinned)
+    }
+
+    /// The versions of mod 7 on disk.
+    fn folders(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.app.data.join("mods"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
     fn game_file(&self, entry: &str) -> String {
         let pak = Pak::open(&self.dir.path().join("game/preload/paks/client/initial.pak")).unwrap();
         let at = pak.lookup()[entry];
         String::from_utf8(pak.read(&pak.entries[at]).unwrap()).unwrap()
+    }
+}
+
+fn origin(modio_id: i64, file_id: i64) -> Origin {
+    Origin {
+        key: modio_key(modio_id),
+        name: "T".into(),
+        summary: String::new(),
+        author: String::new(),
+        modio_id,
+        file_id,
+        version: format!("v{file_id}"),
+        thumbnail_url: String::new(),
+        profile_url: String::new(),
+        tags: Vec::new(),
+        record: None,
     }
 }
 
@@ -116,7 +186,7 @@ fn imports_deploys_and_restores() {
     assert_eq!(w.app.session().phase, SessionPhase::Starting);
 
     // Nothing may change underneath a running game.
-    assert!(w.app.remove_mod(&key).is_err());
+    assert!(w.app.remove_mod(&key, true).is_err());
     assert!(w.app.import_local(&zip, true).is_err());
     assert!(w.app.begin_session(true).is_err());
     assert!(w.app.preview_deploy().is_err());
@@ -131,8 +201,9 @@ fn imports_deploys_and_restores() {
         1
     );
 
-    assert!(w.app.remove_mod(&key).unwrap().library.is_empty());
-    assert!(!w.app.mod_folder(&key).exists());
+    let folder = w.folder(&key);
+    assert!(w.app.remove_mod(&key, true).unwrap().library.is_empty());
+    assert!(!folder.exists());
 }
 
 #[test]
@@ -189,11 +260,7 @@ fn a_failed_import_leaves_the_old_version() {
     let state = w.app.import_local(&zip, true).unwrap();
     fs::write(&zip, "damaged").unwrap();
     assert!(w.app.import_local(&zip, true).is_err());
-    assert!(w
-        .app
-        .mod_folder(&state.library[0].key)
-        .join("files")
-        .is_dir());
+    assert!(w.folder(&state.library[0].key).join("files").is_dir());
     assert_eq!(w.app.state().library.len(), 1);
     let hidden = fs::read_dir(w.app.data.join("mods"))
         .unwrap()
@@ -316,19 +383,11 @@ fn an_update_does_not_change_which_profiles_have_the_mod() {
         .unwrap();
     let origin = Origin {
         key,
-        name: "T".into(),
-        summary: String::new(),
-        author: String::new(),
         modio_id: 0,
-        file_id: 2,
-        version: String::new(),
-        thumbnail_url: String::new(),
-        profile_url: String::new(),
-        tags: Vec::new(),
-        record: None,
+        ..origin(0, 2)
     };
     let fill = |_: &Path, files: &Path| archive::import(Path::new(&zip), files);
-    w.app.install(&origin, None, fill).unwrap();
+    w.app.install(&origin, Reach::Update(None), fill).unwrap();
     let mods_of = |id: &str| {
         let state = w.app.state();
         let profile = state.profiles.iter().find(|p| p.id == id).cloned();
@@ -338,10 +397,14 @@ fn an_update_does_not_change_which_profiles_have_the_mod() {
     assert_eq!((mods_of(&first), mods_of(&other)), (1, 0));
     // An installation goes to the profile it was started for, not the one that is active now.
     w.app.edit(|l| l.select_profile(&first)).unwrap();
-    w.app.install(&origin, Some(&other), fill).unwrap();
+    w.app
+        .install(&origin, Reach::Update(Some(&other)), fill)
+        .unwrap();
     assert_eq!((mods_of(&first), mods_of(&other)), (1, 1));
     // That profile may be gone by then.
-    w.app.install(&origin, Some("gone"), fill).unwrap();
+    w.app
+        .install(&origin, Reach::Update(Some("gone")), fill)
+        .unwrap();
 }
 
 #[test]
@@ -398,11 +461,15 @@ fn an_interrupted_session_can_be_given_up() {
 }
 
 #[test]
-fn sees_that_a_shared_mod_has_another_version() {
+fn a_shared_mod_in_another_version_is_a_download() {
     let w = world();
     w.app.import_game_mods().unwrap();
     let id = w.app.state().active_profile_id;
+    w.app.set_pinned("modio-5", true).unwrap();
     let code = w.app.export_profile(&id).unwrap();
+    let preview = w.app.inspect_profile(&code).unwrap();
+    assert_eq!(preview.mods[0].status, SharedModStatus::Installed);
+    assert!(preview.mods[0].pinned);
     w.app
         .edit(|l| {
             l.mods[0].file_id = 9;
@@ -410,7 +477,7 @@ fn sees_that_a_shared_mod_has_another_version() {
         })
         .unwrap();
     let preview = w.app.inspect_profile(&code).unwrap();
-    assert_eq!(preview.mods[0].status, SharedModStatus::OtherVersion);
+    assert_eq!(preview.mods[0].status, SharedModStatus::Download);
 }
 
 #[test]
@@ -499,7 +566,7 @@ fn old_plans_are_renewed_without_a_session() {
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
     w.app.import_local(&zip, true).unwrap();
     let key = w.app.state().library[0].key.clone();
-    let file = w.app.mod_folder(&key).join("plan.json");
+    let file = w.folder(&key).join("plan.json");
     let make_old = || {
         let mut plan: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         plan["game"] = "an older one".into();
@@ -532,13 +599,278 @@ fn a_shared_file_is_found_without_a_key_or_catalogue() {
 }
 
 #[test]
+fn each_profile_plays_its_own_version() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Update(Some(&first)));
+    let second = w.add_profile("Co-op");
+    w.app
+        .edit(|l| l.add_to_profile(&second, "modio-7"))
+        .unwrap();
+    w.app.set_pinned("modio-7", true).unwrap();
+    w.publish(2);
+    w.select(&first);
+
+    // Updated from the first profile. The pinned one keeps its files.
+    w.install_version(2, Reach::Update(Some(&first)));
+    assert_eq!(w.version_in(&first), (2, false));
+    assert_eq!(w.version_in(&second), (1, true));
+    assert_eq!(w.folders(), ["modio-7@1", "modio-7@2"]);
+    for (profile, xml) in [(&first, "<Truck v=\"2\"/>"), (&second, "<Truck v=\"1\"/>")] {
+        w.select(profile);
+        w.app.begin_session(true).unwrap();
+        assert_eq!(w.game_file(TRUCK), xml);
+        w.app.restore("").unwrap();
+    }
+
+    // The second profile is active and pinned.
+    assert!(w.app.install_modio(7).unwrap_err().contains("pinned"));
+    // Version 3 is not here, so trying to get it would show up as a failure.
+    w.publish(3);
+    let result = w.app.update_all().unwrap();
+    assert!(result.installed.is_empty() && result.failed.is_empty());
+    assert_eq!(w.version_in(&second), (1, true));
+    w.publish(2);
+    // Unpinned, it follows. Version 2 is here already, so nothing is downloaded.
+    w.app.set_pinned("modio-7", false).unwrap();
+    assert_eq!(w.app.update_all().unwrap().installed, ["T"]);
+    assert_eq!(w.version_in(&second), (2, false));
+    assert_eq!(w.folders(), ["modio-7@2"]);
+}
+
+#[test]
+fn choosing_a_version_pins_an_older_one() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.publish(3);
+    w.install_version(3, Reach::Update(Some(&first)));
+    let second = w.add_profile("Other");
+    w.install_version(1, Reach::Only(&second, Some(true)));
+    let third = w.add_profile("Third");
+    w.app.edit(|l| l.add_to_profile(&third, "modio-7")).unwrap();
+    assert_eq!(w.version_in(&third), (3, false));
+
+    w.app.install_version(7, 1, "v1").unwrap();
+    assert_eq!(w.version_in(&third), (1, true));
+    assert_eq!(w.version_in(&first), (3, false));
+    // The newest one ends the pin again: from here on the mod is kept up to date.
+    w.app.install_version(7, 3, "v3").unwrap();
+    assert_eq!(w.version_in(&third), (3, false));
+    assert_eq!(w.version_in(&second), (1, true));
+
+    // A version whose files are damaged is not used as it is.
+    fs::remove_file(w.app.data.join("mods/modio-7@1/plan.json")).unwrap();
+    let item = w.app.state().library.into_iter().find(|m| m.file_id == 1);
+    assert!(!w.app.is_intact(&item.unwrap()));
+}
+
+#[test]
+fn pinning_during_a_download_keeps_the_version() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Update(Some(&first)));
+    w.publish(2);
+    let reach = w.app.reach_of_choice(&first, 7, 2);
+    w.app.set_pinned("modio-7", true).unwrap();
+    w.install_version(2, reach);
+    assert_eq!(w.version_in(&first), (1, true));
+    assert_eq!(w.folders(), ["modio-7@1"]);
+}
+
+#[test]
+fn a_version_on_this_pc_needs_nothing_from_modio() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Only(&first, None));
+    let second = w.add_profile("Other");
+    w.install_version(2, Reach::Only(&second, None));
+    w.select(&first);
+    // The author has withdrawn the file for this platform.
+    w.publish(3);
+    let mut entry = w.app.catalog.get(7).unwrap();
+    entry.download_url.clear();
+    w.app.catalog.save(&[entry]).unwrap();
+    let result = w.app.update_all().unwrap();
+    assert!(result.failed.is_empty(), "{:?}", result.failed[0].error);
+    assert_eq!(w.version_in(&first), (2, false));
+}
+
+#[test]
+fn the_picker_works_without_a_key() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Only(&first, Some(true)));
+    w.publish(4);
+    let list = w.app.mod_versions(7);
+    if modio::built_in_key().is_none() {
+        assert!(list.problem.contains("API key"), "{}", list.problem);
+    }
+    let seen: Vec<_> = list
+        .versions
+        .iter()
+        .map(|v| (v.file_id, v.version.as_str(), v.is_newest, v.is_installed))
+        .collect();
+    assert_eq!(seen, [(4, "v4", true, false), (1, "v1", false, true)]);
+}
+
+#[test]
+fn an_import_leaves_other_profiles_alone() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Only(&first, Some(true)));
+    let pinned = w.app.export_profile(&first).unwrap();
+    w.app.set_pinned("modio-7", false).unwrap();
+    let loose = w.app.export_profile(&first).unwrap();
+    let keeper = w.add_profile("Keeper");
+    w.app
+        .edit(|l| l.add_to_profile(&keeper, "modio-7"))
+        .unwrap();
+    w.app.set_pinned("modio-7", true).unwrap();
+    w.install_version(2, Reach::Update(Some(&first)));
+
+    for (code, is_pinned) in [(&pinned, true), (&loose, false)] {
+        let result = w.app.import_profile(code, "Shared").unwrap();
+        assert!(result.notes.is_empty() && result.failed.is_empty());
+        let shared = w.app.state().active_profile_id;
+        assert_eq!(w.version_in(&shared), (1, is_pinned));
+    }
+    assert_eq!(w.version_in(&first), (2, false));
+}
+
+#[test]
+fn unused_versions_are_deleted_when_nothing_uses_their_files() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Update(Some(&first)));
+    let old = w.app.data.join("mods/modio-7@1/files/a file in use");
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(&old)
+        .unwrap();
+    w.install_version(2, Reach::Update(Some(&first)));
+    assert_eq!(w.folders(), ["modio-7@1", "modio-7@2"], "locked");
+    drop(held);
+
+    // Not during a session: the game's folder can hold links to the files.
+    w.app.begin_session(true).unwrap();
+    w.app.clean_up();
+    assert_eq!(w.folders().len(), 2);
+    w.app.restore("").unwrap();
+    w.app.clean_up();
+    assert_eq!(w.folders(), ["modio-7@2"]);
+
+    // Installed again while its old folder is still there: neither is lost.
+    w.app
+        .edit(|l| {
+            l.discarded = vec![String::new(), "..".into(), "modio-7@2".into(), "x/y".into()];
+            Ok(())
+        })
+        .unwrap();
+    w.app.clean_up();
+    assert_eq!(w.folders(), ["modio-7@2"]);
+    assert!(lock(&w.app.library).discarded.is_empty());
+    w.install_version(2, Reach::Update(Some(&first)));
+    assert_eq!(w.folders(), ["modio-7@2-2"]);
+    w.app.begin_session(true).unwrap();
+    assert_eq!(w.game_file(TRUCK), "<Truck v=\"2\"/>");
+    w.app.restore("").unwrap();
+}
+
+#[test]
+fn removing_from_one_profile_leaves_the_others() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Only(&first, Some(true)));
+    let second = w.add_profile("Other");
+    w.install_version(2, Reach::Update(Some(&second)));
+    w.app.remove_mod("modio-7", false).unwrap();
+    assert_eq!(w.version_in(&first), (1, true));
+    assert_eq!(w.folders(), ["modio-7@1"]);
+    w.select(&first);
+    // The last profile that has it: the same as uninstalling.
+    assert!(w
+        .app
+        .remove_mod("modio-7", false)
+        .unwrap()
+        .library
+        .is_empty());
+    assert!(w.folders().is_empty());
+    assert!(w.app.remove_mod("modio-7", true).is_err());
+}
+
+#[test]
+fn a_library_from_before_there_were_versions_can_be_played() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/b.xml", "<B/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Update(Some(&first)));
+    // The way the version before this one kept it.
+    let mods = w.app.data.join("mods");
+    fs::rename(mods.join("modio-7@1"), mods.join("modio-7")).unwrap();
+    let state = w.app.data.join("state.json");
+    let mut json: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("discarded");
+    for item in json["mods"].as_array_mut().unwrap() {
+        item.as_object_mut().unwrap().remove("folder");
+    }
+    for entry in json["profiles"][0]["mods"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("fileId");
+        entry.as_object_mut().unwrap().remove("pinned");
+    }
+    fs::write(&state, json.to_string()).unwrap();
+
+    let app = App::new(
+        w.app.data.clone(),
+        w.app.documents.clone(),
+        "SnowMan test".into(),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    let w = World { dir: w.dir, app };
+    assert_eq!(w.version_in(&first), (1, false));
+    w.app.begin_session(true).unwrap();
+    assert_eq!(w.game_file(TRUCK), "<Truck v=\"1\"/>");
+    assert_eq!(w.game_file("[media]/classes/trucks/b.xml"), "<B/>");
+    w.app.restore("").unwrap();
+    // An update replaces the old folder too.
+    w.install_version(2, Reach::Update(Some(&first)));
+    assert!(!mods.join("modio-7").exists() && mods.join("modio-7@2").exists());
+}
+
+#[test]
+fn a_pin_and_a_subscription_in_the_game_exclude_each_other() {
+    let w = world();
+    w.app.import_game_mods().unwrap();
+    w.app.set_pinned("modio-5", true).unwrap();
+    w.app.begin_session(true).unwrap();
+    w.app.restore("").unwrap();
+    // The game updates its own copy, which it would then use whatever SnowMan has.
+    let game = w.dir.path().join("docs/Mods/.modio/mods/5/modio.json");
+    fs::write(&game, r#"{"id":5,"name":"Game mod","modfile":{"id":2}}"#).unwrap();
+    let error = w.app.begin_session(true).unwrap_err();
+    assert!(
+        error.contains("Game mod") && error.contains("nsubscribe"),
+        "{error}"
+    );
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert!(w.app.preview_deploy().unwrap().warnings[0].contains("Game mod"));
+    w.app.set_pinned("modio-5", false).unwrap();
+    w.app.begin_session(true).unwrap();
+    w.app.restore("").unwrap();
+}
+
+#[test]
 fn mods_are_analysed_again_when_the_game_changes() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
     w.app.import_local(&zip, true).unwrap();
     let plan = w
         .app
-        .mod_folder(&w.app.state().library[0].key)
+        .mod_folder(&w.app.state().library[0])
         .join("plan.json");
     let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
     let update_game = |seconds: u64| {

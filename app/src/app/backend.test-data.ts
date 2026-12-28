@@ -1,4 +1,4 @@
-import type { AppState, LibraryMod } from './backend.types';
+import type { AppState, LibraryMod, ProfileMod } from './backend.types';
 
 export function createTestMod(key: string, patch: Partial<LibraryMod> = {}): LibraryMod {
   return {
@@ -27,6 +27,11 @@ export function createTestMod(key: string, patch: Partial<LibraryMod> = {}): Lib
   };
 }
 
+/** What a profile holds that uses this mod. */
+export function createTestEntry(mod: LibraryMod): ProfileMod {
+  return { key: mod.key, fileId: mod.fileId, pinned: false, enabled: true, selected: null };
+}
+
 /** A ready-to-launch state whose active profile holds one enabled mod per library entry. */
 export function createTestState(
   library: LibraryMod[] = [],
@@ -49,7 +54,7 @@ export function createTestState(
         id: 'p1',
         name: 'Default',
         createdAt: '2026-01-01T00:00:00Z',
-        mods: library.map((mod) => ({ key: mod.key, enabled: true, selected: null })),
+        mods: library.map(createTestEntry),
       },
     ],
     activeProfileId: 'p1',

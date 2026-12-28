@@ -21,6 +21,7 @@ import { DecodeEntitiesPipe } from './decode-entities.pipe';
 import { STRATEGY_LABELS, formatBytes, formatUnixDate, pluralise } from './display-format';
 import { IconComponent } from './icon.component';
 import type { InstalledMod } from './installed-mods';
+import { ModVersionsDialogComponent } from './mod-versions-dialog.component';
 import { OptionNotesComponent } from './option-notes.component';
 
 /** From here on the readme fits next to the options. The window opens 1200 pixels wide. */
@@ -29,7 +30,7 @@ const WIDE_WINDOW = '(min-width: 1150px)';
 /** The expanded part of an installed mod: what it installs, its options and its readme. */
 @Component({
   selector: 'app-installed-mod-details',
-  imports: [DecodeEntitiesPipe, IconComponent, OptionNotesComponent],
+  imports: [DecodeEntitiesPipe, IconComponent, ModVersionsDialogComponent, OptionNotesComponent],
   templateUrl: './installed-mod-details.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -37,6 +38,7 @@ export class InstalledModDetailsComponent {
   readonly item = input.required<InstalledMod>();
 
   protected readonly store = inject(AppStateStore);
+  protected readonly isChoosingVersion = signal(false);
   protected readonly plan = computed(() => this.item().mod.plan);
   protected readonly groups = computed(() => groupComponents(this.plan()));
   protected readonly selected = computed(
