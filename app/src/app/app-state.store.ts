@@ -345,10 +345,6 @@ export class AppStateStore {
     await this.run('open_steam_downloads', 'open_steam_downloads');
   }
 
-  readLog(): Promise<string | null> {
-    return this.ask('read_log', 'read_log');
-  }
-
   // Plumbing
 
   private async takeOpenedProfile(): Promise<void> {

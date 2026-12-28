@@ -1,6 +1,6 @@
 //! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
 
-use crate::analyse::{ComponentKind, InstallPlan, PlanFile, Strategy, GAME_EDITS};
+use crate::analyse::{ComponentKind, InstallPlan, PlanFile, Strategy, Target, GAME_EDITS};
 use crate::archive;
 use crate::catalog::Catalog;
 use crate::deploy::{self, DeployMod, Places, Prepared};
@@ -8,16 +8,18 @@ use crate::error::{Context, Result};
 use crate::game::{self, GameFolders};
 use crate::game_index::{self, GameIndex};
 use crate::library::{read_profile_code, version_folder, Library, Reach, SharedMod, SharedOutcome};
+use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
-    ImportResult, LibraryMod, ModDetails, ModVersion, ModVersions, Session, SessionPhase, Settings,
-    SharedModPreview, SharedModStatus, SharedProfilePreview, TaskPhase, TaskProgress,
+    ImportResult, LibraryMod, LogFile, LogText, ModDetails, ModVersion, ModVersions, Session,
+    SessionPhase, Settings, SharedModPreview, SharedModStatus, SharedProfilePreview, TaskPhase,
+    TaskProgress,
 };
 use crate::modio::{self, Credentials};
 use crate::secrets::{self, Secret};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -201,8 +203,65 @@ impl App {
             .and_then(|mut f| writeln!(f, "{time}  {line}"));
     }
 
-    pub fn read_log(&self) -> String {
-        fs::read_to_string(self.data.join("snowman.log")).unwrap_or_default()
+    /// The logs of SnowMan, of mods and of the game.
+    pub fn list_logs(&self) -> Vec<LogFile> {
+        let library = lock(&self.library).clone();
+        let folders = game::folders(&library.settings.install_path);
+        let places = LogPlaces {
+            data: self.data.clone(),
+            bin: folders.ok().map(|f| f.bin),
+            documents: self.documents.clone(),
+        };
+        // All versions of a mod count as one: any of them can have written the log.
+        let mut mods: BTreeMap<&str, ModFiles> = BTreeMap::new();
+        for item in &library.mods {
+            let Some(files) = self.files_in_game_folder(item) else {
+                continue;
+            };
+            let newest = library.newest(&item.key).unwrap_or(item);
+            let known = mods.entry(&item.key).or_insert_with(|| ModFiles {
+                name: newest.name.clone(),
+                readme: String::new(),
+                files: Vec::new(),
+            });
+            known.files.extend(files);
+            known.readme.push_str(&item.plan.readme);
+            known.readme.push('\n');
+        }
+        let mods: Vec<ModFiles> = mods.into_values().collect();
+        logs::list(&places, &mods)
+    }
+
+    /// What a version of a mod puts beside the game's program. Only such mods can write logs.
+    fn files_in_game_folder(&self, item: &LibraryMod) -> Option<Vec<String>> {
+        let mut components = item.plan.components.iter();
+        if !components.any(|c| c.strategy == Strategy::GameDir) {
+            return None;
+        }
+        let files = read_plan(&self.mod_folder(item))?
+            .plan
+            .components
+            .into_iter()
+            .flat_map(|c| c.files)
+            .filter_map(|f| match f.target {
+                Target::Game { path } => Some(path),
+                _ => None,
+            })
+            .collect();
+        Some(files)
+    }
+
+    /// Only finds listed logs, so that the UI cannot ask for any other file.
+    pub fn log_path(&self, id: &str) -> Result<PathBuf> {
+        self.list_logs()
+            .into_iter()
+            .find(|log| log.id == id)
+            .map(|log| PathBuf::from(log.id))
+            .ok_or_else(|| "This log no longer exists.".into())
+    }
+
+    pub fn read_log(&self, id: &str) -> Result<LogText> {
+        logs::read(&self.log_path(id)?)
     }
 
     // ----- state

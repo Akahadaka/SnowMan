@@ -972,3 +972,82 @@ fn mods_are_analysed_again_when_the_game_changes() {
     }
     assert_eq!(fs::read(&plan).unwrap(), second);
 }
+
+#[test]
+fn reads_the_logs_in_the_list_and_nothing_else() {
+    let w = world();
+    let zip = w.archive(
+        "Walk Mode.zip",
+        &[
+            ("mods/WalkMode.dll", "MZ"),
+            ("mods/WalkMode/WalkMode.ini", "[keys]"),
+            ("dinput8.dll", "MZ"),
+        ],
+    );
+    let state = w.app.import_local(&zip, true).unwrap();
+    assert_eq!(state.library[0].plan.strategy, Strategy::GameDir);
+    let at = w.dir.path().join("game/Sources/Bin/mods/WalkMode");
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("WalkMode.log"), "unknown game version").unwrap();
+
+    let logs = w.app.list_logs();
+    let log = logs.iter().find(|l| l.name == "WalkMode.log").unwrap();
+    assert_eq!(log.mods, ["Walk Mode"]);
+    assert_eq!(
+        w.app.read_log(&log.id).unwrap().text,
+        "unknown game version"
+    );
+    let own = logs.iter().find(|l| l.name == "snowman.log").unwrap();
+    assert!(w.app.read_log(&own.id).unwrap().text.contains("started"));
+
+    let other = w.dir.path().join("data/state.json");
+    assert!(other.is_file());
+    assert!(w.app.read_log(&other.to_string_lossy()).is_err());
+    let detour = at.join("..\\WalkMode\\WalkMode.log");
+    assert!(w.app.read_log(&detour.to_string_lossy()).is_err());
+}
+
+#[test]
+fn two_versions_of_a_mod_are_one_owner_of_a_log() {
+    let w = world();
+    let import = |name: &str, dll: &str| {
+        let files = [
+            ("dinput8.dll", "MZ"),
+            (dll, "MZ"),
+            ("mods/Shared/data.ini", "[a]"),
+        ];
+        let count = if name == "Walk Mode.zip" { 3 } else { 2 };
+        let zip = w.archive(name, &files[..count]);
+        w.app.import_local(&zip, true).unwrap()
+    };
+    let walk = import("Walk Mode.zip", "mods/WalkMode.dll").library[0].clone();
+    import("Other.zip", "mods/Other.dll");
+    // Another profile keeps an older version, from before the mod was renamed.
+    let mut old = walk.clone();
+    old.file_id = walk.file_id - 1;
+    old.name = "Walking".into();
+    old.folder = "walk-mode-old".into();
+    let mods = w.dir.path().join("data/mods");
+    fs::create_dir_all(mods.join(&old.folder)).unwrap();
+    fs::copy(
+        mods.join(&walk.folder).join("plan.json"),
+        mods.join(&old.folder).join("plan.json"),
+    )
+    .unwrap();
+    w.app
+        .edit(|l| {
+            l.mods.push(old);
+            Ok(())
+        })
+        .unwrap();
+
+    let at = w.dir.path().join("game/Sources/Bin/mods");
+    fs::create_dir_all(at.join("Shared")).unwrap();
+    fs::write(at.join("WalkMode.log"), "by name").unwrap();
+    fs::write(at.join("Shared/session.log"), "by folder").unwrap();
+    let logs = w.app.list_logs();
+    for name in ["WalkMode.log", "session.log"] {
+        let log = logs.iter().find(|l| l.name == name).unwrap();
+        assert_eq!(log.mods, ["Walk Mode"], "{name}");
+    }
+}

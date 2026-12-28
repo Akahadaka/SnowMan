@@ -32,5 +32,5 @@ export function describeError(error: unknown): string {
   if (error instanceof Error && error.message) {
     return error.message;
   }
-  return 'Something went wrong. The log on the Help page may say more.';
+  return 'Something went wrong. SnowMan’s log on the Logs page may say more.';
 }

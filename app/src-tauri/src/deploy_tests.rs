@@ -195,9 +195,18 @@ fn a_session_leaves_no_trace() {
     assert_eq!(world.state(), before);
     assert!(!world.game.bin.join("shaders").exists());
     assert!(!has_journal(&world.path("data")));
+    assert_eq!(
+        fs::read_to_string(kept_reshade_log(&world.path("data"))).unwrap(),
+        "log",
+        "it can still be read after the session"
+    );
 
     // The library is complete, so a second session works as well.
     world.apply(&one_of_each(&world)).unwrap();
+    assert!(
+        !world.game.bin.join("ReShade.log").exists(),
+        "the kept log is not put into the game"
+    );
     restore(&world.path("data")).unwrap();
     assert_eq!(world.state(), before);
 }

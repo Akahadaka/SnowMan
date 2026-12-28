@@ -20,6 +20,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 13 branch: feature/13-snowrunner-mod-manager
 - Iteration 15 branch: feature/15-mod-versions (on top of 13)
 - Iteration 17 branch: feature/17-splash-screen
+- Iteration 18 branch: feature/18-log-reader
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -46,6 +47,8 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 15: choosing the newest version in the picker ends a pin. Reason: "pinned at the newest" would silently go stale; whoever wants that can pin it with one more click.
 - Iteration 15: migration moves no files, and a version's folder is never replaced in place. Reason: nothing can then be interrupted halfway.
 - Iteration 15: a pinned mod whose copy in the game's own subscriptions is another version blocks the start. Reason: the game loads its own copy, so the pin would be broken silently.
+- Iteration 18: the UI may only read logs that the backend lists. Reason: a command that reads any path would hand every file of the player to a flaw in the UI.
+- Iteration 18: once a log has ten "not found" or "missing" lines that differ only in numbers, only the first is marked. Reason: CargoStrap writes about 200 of them in a quarter of an hour of normal play, which hid the one line that mattered.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.

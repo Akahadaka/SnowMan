@@ -469,6 +469,11 @@ pub struct Places<'a> {
     pub profile_config_path: &'a str,
 }
 
+/// ReShade's log of the last session, which does not stay in the game's folder.
+pub fn kept_reshade_log(data: &Path) -> PathBuf {
+    data.join("reshade").join("ReShade.log")
+}
+
 pub fn has_journal(data: &Path) -> bool {
     data.join(JOURNAL).is_file()
 }
@@ -592,23 +597,26 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
         });
         writes.push((source.clone(), path));
     }
-    // ReShade makes these itself. The settings are kept for the next session.
+    // ReShade makes these itself. The settings are kept for the next session, the log for the reader.
     if prepared.game_files.keys().any(|p| p.ends_with(".dll")) {
         for name in ["ReShade.log", "ReShade.ini", "ReShadePreset.ini"] {
             let path = places.game.bin.join(name);
             if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {
                 continue;
             }
-            let kept = name
-                .ends_with(".ini")
-                .then(|| places.data.join("reshade").join(name));
-            if let Some(kept) = kept.as_ref().filter(|k| k.is_file()) {
-                writes.push((kept.clone(), path.clone()));
-            }
+            let kept = if name.ends_with(".log") {
+                kept_reshade_log(places.data)
+            } else {
+                let kept = places.data.join("reshade").join(name);
+                if kept.is_file() {
+                    writes.push((kept.clone(), path.clone()));
+                }
+                kept
+            };
             ops.push(Op::File {
                 path,
                 backup: None,
-                source: kept,
+                source: Some(kept),
             });
         }
     }
@@ -780,8 +788,8 @@ fn drive_is_missing(path: &Path) -> bool {
         .is_some_and(|root| root.has_root() && !root.exists())
 }
 
-/// Keeps settings changed in the game (ReShade) with the mod, for next time.
-fn keep_settings(path: &Path, backup: Option<&Path>, source: &Path) {
+/// Keeps what ReShade wrote during the session: settings for next time, and its log to read.
+fn keep_written(path: &Path, backup: Option<&Path>, source: &Path) {
     let Ok(now) = fs::read(path) else { return };
     let same = |other: &Path| fs::read(other).is_ok_and(|bytes| bytes == now);
     // The same as the backup: an earlier attempt has already put the user's own file back.
@@ -835,8 +843,14 @@ fn undo(op: &Op, is_complete: bool, notes: &mut Vec<String>) -> Result<()> {
             let is_ini = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("ini"));
-            if let Some(source) = source.as_ref().filter(|_| is_ini && is_complete) {
-                keep_settings(path, backup.as_deref(), source);
+            let is_kept_log = source
+                .as_ref()
+                .is_some_and(|s| s.ends_with("reshade/ReShade.log"));
+            if let Some(source) = source
+                .as_ref()
+                .filter(|_| (is_ini || is_kept_log) && is_complete)
+            {
+                keep_written(path, backup.as_deref(), source);
             }
             // A deploy that was cut off can have left half a file, which is ours all the same.
             if let Some(source) = source.as_ref().filter(|_| is_complete) {

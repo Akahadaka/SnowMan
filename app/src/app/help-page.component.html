@@ -113,31 +113,14 @@
     </section>
 
     <section aria-labelledby="help-log">
-      <h2 id="help-log" class="text-lg font-bold">Log</h2>
-      <p class="mt-1">Include this when you report a problem.</p>
-      <div class="mt-3 flex flex-wrap gap-2">
-        <button
-          type="button"
-          class="btn btn-outline btn-sm"
-          [disabled]="isLoadingLog()"
-          (click)="loadLog()"
-        >
-          {{ log() === null ? 'Show log' : 'Reload' }}
-        </button>
-        @if (log(); as text) {
-          <button type="button" class="btn btn-outline btn-sm" (click)="copyLog(text)">
-            <app-icon name="copy" /> Copy
-          </button>
-        }
-      </div>
-      @if (log() !== null) {
-        <pre
-          class="mt-3 max-h-80 overflow-auto rounded bg-base-200 p-3 text-xs"
-          tabindex="0"
-          aria-label="Log"
-          >{{ log() || 'The log is empty.' }}</pre
-        >
-      }
+      <h2 id="help-log" class="text-lg font-bold">Logs</h2>
+      <p class="mt-1">
+        If a mod does nothing, its log may say why. The Logs page shows those of your mods, the game
+        and SnowMan. Include the right one when you report a problem.
+      </p>
+      <a class="btn btn-outline btn-sm mt-3" routerLink="/logs">
+        <app-icon name="fileText" /> Open the logs
+      </a>
     </section>
   </div>
 </div>

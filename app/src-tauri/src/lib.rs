@@ -9,6 +9,7 @@ mod error;
 mod game;
 mod game_index;
 mod library;
+mod logs;
 mod merge;
 mod model;
 mod modio;
@@ -21,7 +22,7 @@ use app::{App, Event};
 use error::{Context, Result};
 use model::{
     AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, DetectedGame, ImportResult,
-    LaunchMode, ModDetails, ModVersions, Settings, SharedProfilePreview,
+    LaunchMode, LogFile, LogText, ModDetails, ModVersions, Settings, SharedProfilePreview,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -317,8 +318,23 @@ async fn open_url(url: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn read_log(app: Shared<'_>) -> Result<String> {
-    background(&app, |a| Ok(a.read_log())).await
+async fn list_logs(app: Shared<'_>) -> Result<Vec<LogFile>> {
+    background(&app, |a| Ok(a.list_logs())).await
+}
+
+#[tauri::command]
+async fn read_log(app: Shared<'_>, id: String) -> Result<LogText> {
+    background(&app, move |a| a.read_log(&id)).await
+}
+
+/// Selects a log in Explorer, for example to attach it to a message.
+#[tauri::command]
+async fn show_log(app: Shared<'_>, id: String) -> Result<()> {
+    background(&app, move |a| {
+        tauri_plugin_opener::reveal_item_in_dir(a.log_path(&id)?)
+            .context(|| "Explorer cannot be opened")
+    })
+    .await
 }
 
 /// Shows Steam's downloads, where a waiting update can be started.
@@ -484,7 +500,9 @@ pub fn run() {
             open_folder,
             open_url,
             open_steam_downloads,
-            read_log
+            list_logs,
+            read_log,
+            show_log
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be created");
