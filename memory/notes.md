@@ -44,6 +44,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 15: choosing the newest version in the picker ends a pin. Reason: "pinned at the newest" would silently go stale; whoever wants that can pin it with one more click.
 - Iteration 15: migration moves no files, and a version's folder is never replaced in place. Reason: nothing can then be interrupted halfway.
 - Iteration 15: a pinned mod whose copy in the game's own subscriptions is another version blocks the start. Reason: the game loads its own copy, so the pin would be broken silently.
+- Epic's new launcher: its games are found through the installed programs of Windows, not `installations.jsonl`. Reason: that file is undocumented and only ever appended to. Entries for the whole PC (HKLM) are read too, but were never seen.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.

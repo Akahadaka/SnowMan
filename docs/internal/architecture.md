@@ -36,6 +36,20 @@ folders below another root are optional extras. The strategies are listed in
    the one SnowMan wrote. Other loose files are always put back, as the game may write to them.
 5. The journal is deleted last. If it exists at start-up, the session is restored first.
 
+## Finding the game
+
+`game::detect` lists every installation it finds, and checks the files on disk before it does.
+
+- **Steam**: all library folders in `libraryfolders.vdf`.
+- **Epic's new launcher**: the installed programs of Windows (`Uninstall` in the registry, for the user and
+  for the PC). It alone writes an `EpicAppId` there, `namespace:item:app`, next to `InstallLocation`.
+- **Epic's old launcher**: the `.item` files in `ProgramData/Epic/EpicGamesLauncher/Data/Manifests`. The new
+  one no longer writes them.
+
+A folder that both launchers know is listed once. The new launcher also keeps an `installations.jsonl`, which
+is not used: it is undocumented and gets several lines per installation. The Epic id becomes part of the address
+that starts the game, so an entry whose id has anything but letters and digits is skipped.
+
 ## Updates of the game
 
 `game::update_state` reads `StateFlags` in Steam's `appmanifest_1465360.acf`: 2 is a waiting update,

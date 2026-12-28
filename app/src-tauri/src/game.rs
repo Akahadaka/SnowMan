@@ -94,11 +94,15 @@ fn game_mods_path(documents: &Path) -> PathBuf {
     my_games(documents).join("base/Mods")
 }
 
+/// The same path for a folder, however it is spelled, as long as it exists.
+fn resolve(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| folder.into())
+}
+
 /// The game never looks in any other folder, so mods packed as `.pak` would silently do nothing.
 pub fn mods_path_problem(mods_path: &str, documents: &Path) -> String {
     let own = game_mods_path(documents);
     // Whether the chosen folder has a `.modio` says nothing: SnowMan makes one during a session.
-    let resolve = |folder: &Path| fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
     let is_own = resolve(Path::new(mods_path)) == resolve(&own);
     if mods_path.is_empty() || is_own || !own.join(".modio").is_dir() {
         return String::new();
@@ -118,39 +122,96 @@ pub struct EpicApp {
     pub launch_url: String,
 }
 
-fn parse_epic_manifest(text: &str) -> Option<EpicApp> {
-    let json: serde_json::Value = serde_json::from_str(text).ok()?;
-    let field = |name: &str| json[name].as_str().map(str::to_string);
-    if !field("DisplayName")?
-        .to_lowercase()
-        .starts_with("snowrunner")
+/// `None` for other programs, and for an id with anything but letters and digits: it goes into an
+/// address that gets opened.
+fn epic_app(name: &str, folder: String, [namespace, item, app]: [&str; 3]) -> Option<EpicApp> {
+    let is_plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
+    if !name.to_lowercase().starts_with("snowrunner")
+        || ![namespace, item, app].into_iter().all(is_plain)
     {
         return None;
     }
-    let (namespace, item, app) = (
-        field("CatalogNamespace")?,
-        field("CatalogItemId")?,
-        field("AppName")?,
-    );
-    let plain = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric());
-    if ![&namespace, &item, &app].iter().all(|s| plain(s)) {
-        return None;
-    }
     Some(EpicApp {
-        install_path: PathBuf::from(field("InstallLocation")?),
+        install_path: PathBuf::from(folder),
         launch_url: format!(
             "com.epicgames.launcher://apps/{namespace}%3A{item}%3A{app}?action=launch&silent=true"
         ),
     })
 }
 
+/// Reads an `.item` file of Epic's old launcher.
+fn parse_epic_manifest(text: &str) -> Option<EpicApp> {
+    let json: serde_json::Value = serde_json::from_str(text).ok()?;
+    let field = |name: &str| json[name].as_str();
+    epic_app(
+        field("DisplayName")?,
+        field("InstallLocation")?.to_string(),
+        [
+            field("CatalogNamespace")?,
+            field("CatalogItemId")?,
+            field("AppName")?,
+        ],
+    )
+}
+
+/// Reads the entry of an installed program. Only Epic's new launcher writes an `EpicAppId`.
+fn parse_epic_entry(value: impl Fn(&str) -> Option<String>) -> Option<EpicApp> {
+    let id = value("EpicAppId")?;
+    let parts: Vec<&str> = id.split(':').collect();
+    epic_app(
+        &value("DisplayName")?,
+        value("InstallLocation")?,
+        parts.try_into().ok()?,
+    )
+}
+
+/// The games that Epic's new launcher lists among the installed programs of Windows.
+#[cfg(windows)]
+fn epic_entries() -> Vec<EpicApp> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+    const PROGRAMS: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .filter_map(|root| RegKey::predef(root).open_subkey(PROGRAMS).ok())
+        .flat_map(|programs| {
+            programs
+                .enum_keys()
+                .flatten()
+                .filter_map(|name| {
+                    let program = programs.open_subkey(name).ok()?;
+                    parse_epic_entry(|value| program.get_value(value).ok())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn epic_entries() -> Vec<EpicApp> {
+    Vec::new()
+}
+
+/// Keeps the first app of each folder.
+fn unique_apps(apps: impl IntoIterator<Item = EpicApp>) -> Vec<EpicApp> {
+    let mut unique: Vec<EpicApp> = Vec::new();
+    for app in apps {
+        let folder = resolve(&app.install_path);
+        if !unique.iter().any(|u| resolve(&u.install_path) == folder) {
+            unique.push(app);
+        }
+    }
+    unique
+}
+
+/// The games that Epic's new and old launcher know. A player can have used both.
 pub fn epic_apps() -> Vec<EpicApp> {
     let data = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
     let manifests = Path::new(&data).join("Epic/EpicGamesLauncher/Data/Manifests");
-    subfolders(&manifests)
+    let from_old_launcher = subfolders(&manifests)
         .filter(|p| p.extension().is_some_and(|e| e == "item"))
-        .filter_map(|p| parse_epic_manifest(&fs::read_to_string(p).ok()?))
-        .collect()
+        .filter_map(|p| parse_epic_manifest(&fs::read_to_string(p).ok()?));
+    unique_apps(epic_entries().into_iter().chain(from_old_launcher))
 }
 
 #[cfg(windows)]
@@ -357,11 +418,75 @@ pub mod tests {
 
     #[test]
     fn reads_an_epic_manifest() {
-        let text = r#"{"DisplayName":"SnowRunner","InstallLocation":"E:\\Epic\\SnowRunner","CatalogNamespace":"abc1","CatalogItemId":"def2","AppName":"Ghi3"}"#;
+        let text = EPIC_MANIFEST;
         let app = parse_epic_manifest(text).unwrap();
         assert_eq!(app.install_path, PathBuf::from("E:\\Epic\\SnowRunner"));
         assert!(app.launch_url.contains("apps/abc1%3Adef2%3AGhi3?"));
         assert!(parse_epic_manifest(&text.replace("abc1", "a&b")).is_none());
         assert!(parse_epic_manifest(&text.replace("SnowRunner\"", "Fortnite\"")).is_none());
+    }
+
+    const EPIC_MANIFEST: &str = r#"{"DisplayName":"SnowRunner","InstallLocation":"E:\\Epic\\SnowRunner","CatalogNamespace":"abc1","CatalogItemId":"def2","AppName":"Ghi3"}"#;
+
+    /// An entry as Epic's new launcher writes it, with one value changed.
+    fn epic_entry(name: &str, value: Option<&str>) -> Option<EpicApp> {
+        parse_epic_entry(|wanted| {
+            let own = match wanted {
+                "DisplayName" => Some("SnowRunner"),
+                "InstallLocation" => Some("E:\\Epic\\SnowRunner"),
+                "EpicAppId" => Some("abc1:def2:Ghi3"),
+                _ => None,
+            };
+            if wanted == name { value } else { own }.map(str::to_string)
+        })
+    }
+
+    #[test]
+    fn reads_an_entry_of_epics_new_launcher() {
+        let app = epic_entry("", None).unwrap();
+        let old = parse_epic_manifest(EPIC_MANIFEST).unwrap();
+        assert_eq!(app.install_path, PathBuf::from("E:\\Epic\\SnowRunner"));
+        assert_eq!(app.launch_url, old.launch_url);
+    }
+
+    #[test]
+    fn skips_other_programs_and_damaged_entries_of_epic() {
+        assert!(epic_entry("DisplayName", Some("Fortnite")).is_none());
+        for name in ["DisplayName", "InstallLocation", "EpicAppId"] {
+            assert!(epic_entry(name, None).is_none(), "without {name}");
+        }
+        for id in [
+            "",
+            "::",
+            "abc1:def2",
+            "abc1:def2:",
+            "abc1:def2:Ghi3:4",
+            "abc1:def2:Ghi3?action=uninstall",
+            "abc1:de f2:Ghi3",
+            "abc1:../def2:Ghi3",
+        ] {
+            assert!(epic_entry("EpicAppId", Some(id)).is_none(), "{id}");
+        }
+        assert!(parse_epic_manifest(&EPIC_MANIFEST.replace("def2", "")).is_none());
+    }
+
+    #[test]
+    fn lists_a_game_that_both_epic_launchers_know_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = |folder: &str, launch_url: &str| {
+            let install_path = dir.path().join(folder);
+            fs::create_dir_all(&install_path).unwrap();
+            EpicApp {
+                install_path,
+                launch_url: launch_url.into(),
+            }
+        };
+        let apps = unique_apps([
+            app("SnowRunner", "new"),
+            app("snowrunner/", "old"),
+            app("Second", "second"),
+        ]);
+        let urls: Vec<_> = apps.iter().map(|a| a.launch_url.as_str()).collect();
+        assert_eq!(urls, ["new", "second"]);
     }
 }

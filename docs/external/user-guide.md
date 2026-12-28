@@ -5,7 +5,7 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 
 ## First start
 
-1. SnowMan looks for the game. If it finds nothing, choose the folder that holds `en_us` and `Sources`.
+1. SnowMan looks for the game on Steam and Epic (old and new launcher). If it finds nothing, choose the folder that holds `en_us` and `Sources`.
 2. To browse mods online, open **Settings** and add a mod.io API key (free, from
    <https://mod.io/me/access>). Some builds include a key, and then there is nothing to do. Signing in
    by email is optional. Without a key you can still import files you downloaded yourself.
