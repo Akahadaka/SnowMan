@@ -326,19 +326,15 @@ fn steam_manifest() -> String {
 fn steam_games(steam: &Path, documents: &Path) -> Vec<DetectedGame> {
     steam_copies(steam)
         .into_iter()
-        .map(|(folder, is_managed)| {
-            let (store, launch_mode) = if is_managed {
-                (StoreId::Steam, LaunchMode::Store)
+        .map(|(folder, is_managed)| DetectedGame {
+            store: if is_managed {
+                StoreId::Steam
             } else {
-                (StoreId::Other, LaunchMode::Direct)
-            };
-            DetectedGame {
-                store,
-                launch_mode,
-                install_path: text(Some(folder)),
-                mods_path: text(Some(game_mods_path(documents))),
-                profile_config_path: text(steam_profile_config(steam)),
-            }
+                StoreId::Other
+            },
+            install_path: text(Some(folder)),
+            mods_path: text(Some(game_mods_path(documents))),
+            profile_config_path: text(steam_profile_config(steam)),
         })
         .collect()
 }
@@ -348,7 +344,6 @@ fn epic_games(apps: Vec<EpicApp>, documents: &Path) -> impl Iterator<Item = Dete
     let profile = text(epic_profile_config(documents));
     apps.into_iter().map(move |app| DetectedGame {
         store: StoreId::Epic,
-        launch_mode: LaunchMode::Store,
         install_path: text(Some(app.install_path)),
         mods_path: mods_path.clone(),
         profile_config_path: profile.clone(),
@@ -372,12 +367,33 @@ fn unique_games(games: impl Iterator<Item = DetectedGame>) -> Vec<DetectedGame> 
     unique
 }
 
-/// The address that starts the game through its store, if there is one.
-pub fn launch_url(settings: &Settings) -> Option<String> {
-    let steam = || steam_folder().map_or(Vec::new(), |steam| managed_by_steam(&steam));
-    launch_url_among(settings, steam, epic_apps)
+#[derive(Debug, PartialEq)]
+pub enum Start {
+    /// Through the store, which this address opens.
+    Address(String),
+    /// By running the game's own program.
+    Program,
 }
 
+/// How the player's launch mode works out for this copy of the game. One that its store does not
+/// manage is started directly in any case, as the store would start its own copy instead.
+pub fn how_to_start(settings: &Settings) -> Start {
+    let steam = || steam_folder().map_or(Vec::new(), |steam| managed_by_steam(&steam));
+    how_to_start_among(settings, steam, epic_apps)
+}
+
+fn how_to_start_among(
+    settings: &Settings,
+    steam_folders: impl Fn() -> Vec<PathBuf>,
+    apps: impl Fn() -> Vec<EpicApp>,
+) -> Start {
+    if settings.launch_mode == LaunchMode::Direct {
+        return Start::Program;
+    }
+    launch_url_among(settings, steam_folders, apps).map_or(Start::Program, Start::Address)
+}
+
+/// The address that starts the game through its store, if there is one.
 fn launch_url_among(
     settings: &Settings,
     steam_folders: impl Fn() -> Vec<PathBuf>,
@@ -664,25 +680,32 @@ pub mod tests {
         fs::write(&manifest, "").unwrap();
 
         let found = unique_games(steam_games(&steam, dir.path()).into_iter());
-        let stores: Vec<_> = found.iter().map(|g| (g.store, g.launch_mode)).collect();
-        assert_eq!(
-            stores,
-            [
-                (StoreId::Steam, LaunchMode::Store),
-                (StoreId::Other, LaunchMode::Direct)
-            ]
-        );
+        let stores: Vec<_> = found.iter().map(|g| g.store).collect();
+        assert_eq!(stores, [StoreId::Steam, StoreId::Other]);
         let managed = second.join(game).to_string_lossy().into_owned();
         assert!(is_same_folder(&found[0].install_path, &managed));
         assert!(found
             .iter()
             .all(|g| g.profile_config_path.ends_with("user_profile.cfg")));
-        let settings = Settings {
-            store: found[1].store,
-            install_path: found[1].install_path.clone(),
-            ..Settings::default()
+        let start = |store: StoreId, at: usize, launch_mode: LaunchMode| {
+            let settings = Settings {
+                store,
+                install_path: found[at].install_path.clone(),
+                launch_mode,
+                ..Settings::default()
+            };
+            how_to_start_among(&settings, || managed_by_steam(&steam), Vec::new)
         };
-        assert_eq!(launch_url(&settings), None);
+        let (store, direct) = (LaunchMode::Store, LaunchMode::Direct);
+        let address = Start::Address("steam://rungameid/1465360".into());
+        assert_eq!(start(StoreId::Steam, 0, store), address);
+        assert_eq!(start(StoreId::Steam, 0, direct), Start::Program);
+        // Also if the player says that it is from Steam or Epic.
+        for named in [StoreId::Other, StoreId::Steam, StoreId::Epic] {
+            for mode in [store, direct] {
+                assert_eq!(start(named, 1, mode), Start::Program, "{named:?}");
+            }
+        }
     }
 
     #[test]

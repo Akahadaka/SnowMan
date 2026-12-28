@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createTestMod, createTestState, epicGame, steamGame } from './backend.test-data';
+import {
+  createTestMod,
+  createTestState,
+  epicGame,
+  otherGame,
+  steamGame,
+} from './backend.test-data';
 import { describeLaunchReadiness } from './launch-readiness';
 
 describe('describeLaunchReadiness', () => {
@@ -45,9 +51,28 @@ describe('describeLaunchReadiness', () => {
     const state = createTestState([], {
       needsRestore: true,
       installations: [steamGame, epicGame],
-      session: { phase: 'idle', modded: false, message: '', game: 'Epic' },
+      session: { phase: 'idle', modded: false, message: '', game: 'Epic', phrase: 'the Epic game' },
     });
     expect(describeLaunchReadiness(state).message).toContain('the Epic game');
+  });
+
+  it('does not say that the game has mods when only the Mods folder is left', () => {
+    const state = createTestState([], { needsRestore: true, onlyModsFolderLeft: true });
+    const { message, canStartVanilla } = describeLaunchReadiness(state);
+    expect(message).toBe(
+      'The Steam game is back to normal, but the Mods folder still has mods from the last session.',
+    );
+    expect(canStartVanilla).toBe(false);
+  });
+
+  it('names a copy without a store by its folder', () => {
+    const state = createTestState([createTestMod('a')], {
+      installations: [steamGame, otherGame],
+      activeInstallationId: otherGame.id,
+    });
+    expect(describeLaunchReadiness(state).message).toBe(
+      '1 mod will be active in the game in D:\\Copy.',
+    );
   });
 
   it('asks for a choice while no installation is active', () => {
@@ -74,7 +99,13 @@ describe('describeLaunchReadiness', () => {
   it('blocks both launches during a session, whatever else is wrong', () => {
     const state = createTestState([createTestMod('a')], {
       gameReady: false,
-      session: { phase: 'restoring', modded: true, message: '', game: 'Steam' },
+      session: {
+        phase: 'restoring',
+        modded: true,
+        message: '',
+        game: 'Steam',
+        phrase: 'the Steam game',
+      },
     });
     expect(describeLaunchReadiness(state)).toEqual({
       canStartModded: false,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createFakeBridges } from './backend.fake';
+import { describePhase } from './launch-readiness';
 
 const start = (scenario: string) => createFakeBridges(scenario).backend;
 
@@ -22,6 +23,19 @@ describe('the development fake', () => {
     expect(back.settings).toEqual(before.settings);
   });
 
+  it('names what it restores until that is done, like the backend', async () => {
+    const backend = start('untidy');
+    const titles: string[] = [];
+    await backend.listenTo('state-changed', (state) => {
+      if (state.session.phase === 'restoring') {
+        titles.push(describePhase(state));
+      }
+    });
+    const restored = await backend.invokeCommand('restore_game');
+    expect(titles).toEqual(['Restoring the Mods folder']);
+    expect(restored).toMatchObject({ needsRestore: false, onlyModsFolderLeft: false });
+  });
+
   it('waits for a choice', async () => {
     const backend = start('choose');
     const state = await backend.invokeCommand('get_state');
@@ -35,7 +49,7 @@ describe('the development fake', () => {
   it('refuses to switch while the Mods folder waits', async () => {
     const backend = start('waiting');
     const { session, installations } = await backend.invokeCommand('get_state');
-    expect(session).toMatchObject({ phase: 'waiting', game: 'Steam' });
+    expect(session).toMatchObject({ phase: 'waiting', game: 'Steam', phrase: 'the Steam game' });
     await expect(
       backend.invokeCommand('select_installation', { id: installations[1].id }),
     ).rejects.toContain('Wait');
@@ -55,6 +69,35 @@ describe('the development fake', () => {
     await expect(
       backend.invokeCommand('remove_installation', { id: found.id }),
     ).rejects.toBeTruthy();
+  });
+
+  it('words its games like the backend', async () => {
+    const state = await start('copies').invokeCommand('get_state');
+    const [steam, second, copy] = state.installations;
+    expect([steam.name, steam.phrase]).toEqual([
+      `Steam (${steam.installPath})`,
+      `the Steam game in ${steam.installPath}`,
+    ]);
+    expect(second.store).toBe('steam');
+    expect([copy.name, copy.phrase]).toEqual([
+      `Other (${copy.installPath})`,
+      `the game in ${copy.installPath}`,
+    ]);
+    expect(state.session.phrase).toBe(steam.phrase);
+  });
+
+  it('follows a game that was moved, and nothing else changes', async () => {
+    const backend = start('');
+    const folder = { installPath: 'D:\\Games\\SnowRunner', store: 'other' } as const;
+    const added = await backend.invokeCommand('add_installation', folder);
+    const [found, byHand] = added.installations;
+    const installPath = 'E:\\Games\\SnowRunner';
+    const move = (id: string) =>
+      backend.invokeCommand('change_installation_folder', { id, installPath });
+    const moved = await move(byHand.id);
+    expect(moved.installations[1]).toMatchObject({ id: byHand.id, store: 'other', installPath });
+    expect(moved.settings).toEqual({ ...added.settings, installPath });
+    await expect(move(found.id)).rejects.toContain('by itself');
   });
 
   it('finds the game after a start without it', async () => {

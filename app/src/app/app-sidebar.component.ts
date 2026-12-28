@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import { AppStateStore } from './app-state.store';
+import { capitalise } from './display-format';
 import { describeInstallation } from './installations';
 import { IconComponent, type IconName } from './icon.component';
 import { PromptDialogService } from './prompt-dialog.service';
@@ -60,9 +61,12 @@ export class AppSidebarComponent {
 
   protected async forgetSession(): Promise<void> {
     const game = this.store.sessionGame();
+    const isOnlyModsFolder = !!this.store.state()?.onlyModsFolderLeft;
     const isConfirmed = await this.prompts.confirm({
-      title: `Give up on restoring ${game}?`,
-      message: `Only do this if restoring keeps failing, for example because the drive with the game is gone. SnowMan undoes what it still can and forgets the rest, so mods may stay in the game files. Afterwards, let the store verify the files of ${game}.`,
+      title: `Give up on restoring ${isOnlyModsFolder ? 'the Mods folder' : game}?`,
+      message: isOnlyModsFolder
+        ? `Only do this if restoring keeps failing. SnowMan removes what it still can and forgets the rest, so files of mods may stay in the Mods folder, which all your SnowRunner games use. ${capitalise(game)} itself is back to normal.`
+        : `Only do this if restoring keeps failing, for example because the drive with the game is gone. SnowMan undoes what it still can and forgets the rest, so mods may stay in the game files. Afterwards, let the store verify the files of ${game}.`,
       confirmLabel: 'Give up on restoring',
       isDangerous: true,
     });

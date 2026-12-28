@@ -5,12 +5,12 @@
 
 @if (settings(); as current) {
   <div class="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-    <div class="grid max-w-3xl gap-8">
-      <section class="grid gap-5" aria-labelledby="settings-game">
-        <div class="grid gap-2">
+    <div class="grid max-w-3xl grid-cols-[minmax(0,1fr)] gap-8">
+      <section class="grid grid-cols-[minmax(0,1fr)] gap-5" aria-labelledby="settings-game">
+        <div class="grid grid-cols-[minmax(0,1fr)] gap-2">
           <h2 id="settings-game" class="text-lg font-bold">Game</h2>
           @if (lockReason(); as reason) {
-            <p class="text-sm">{{ reason }}</p>
+            <p class="break-words text-sm">{{ reason }}</p>
           }
           <app-game-finder />
         </div>
@@ -18,10 +18,10 @@
         @if (store.activeInstallation(); as game) {
           @if (canChooseStore()) {
             <div>
-              <label class="font-semibold" for="game-store"
+              <label class="break-words font-semibold" for="game-store"
                 >Store of {{ store.activeGame() }}</label
               >
-              <p id="game-store-hint" class="text-sm text-base-content/70">
+              <p id="game-store-hint" class="break-words text-sm text-base-content/70">
                 Where the game in {{ game.installPath }} comes from. SnowMan starts it through that
                 store, or directly if the store does not know this folder.
               </p>
@@ -63,47 +63,56 @@
         />
       </section>
 
-      <section class="grid gap-5" aria-labelledby="settings-launch">
+      <section class="grid grid-cols-[minmax(0,1fr)] gap-5" aria-labelledby="settings-launch">
         <h2 id="settings-launch" class="text-lg font-bold">Starting the game</h2>
-        <fieldset
-          #launchModes
-          class="grid gap-2"
-          [disabled]="!!lockReason() || !store.activeInstallation()"
-        >
-          <legend class="mb-2 text-sm">How to start {{ store.activeGame() }}</legend>
-          <label class="flex cursor-pointer items-start gap-3">
-            <input
-              type="radio"
-              name="launch-mode"
-              value="store"
-              class="radio-primary radio radio-sm mt-0.5"
-              [checked]="current.launchMode === 'store'"
-              (change)="setLaunchMode('store', launchModes)"
-            />
-            <span>
-              <span class="font-semibold">Through the store</span>
-              <span class="block text-sm text-base-content/70">
-                Asks Steam or Epic to start the game, so the overlay, cloud saves and co-op work.
+        @if (hasStore()) {
+          <fieldset
+            #launchModes
+            class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2"
+            [disabled]="!!lockReason() || !store.activeInstallation()"
+          >
+            <legend class="mb-2 max-w-full break-words text-sm">
+              How to start {{ store.activeGame() }}
+            </legend>
+            <label class="flex cursor-pointer items-start gap-3">
+              <input
+                type="radio"
+                name="launch-mode"
+                value="store"
+                class="radio-primary radio radio-sm mt-0.5"
+                [checked]="current.launchMode === 'store'"
+                (change)="setLaunchMode('store', launchModes)"
+              />
+              <span>
+                <span class="font-semibold">Through the store</span>
+                <span class="block text-sm text-base-content/70">
+                  Asks Steam or Epic to start the game, so the overlay, cloud saves and co-op work.
+                  If the store does not know this folder, SnowMan starts the game directly.
+                </span>
               </span>
-            </span>
-          </label>
-          <label class="flex cursor-pointer items-start gap-3">
-            <input
-              type="radio"
-              name="launch-mode"
-              value="direct"
-              class="radio-primary radio radio-sm mt-0.5"
-              [checked]="current.launchMode === 'direct'"
-              (change)="setLaunchMode('direct', launchModes)"
-            />
-            <span>
-              <span class="font-semibold">Directly</span>
-              <span class="block text-sm text-base-content/70">
-                Runs SnowRunner.exe itself. Try this if the store does not start the game.
+            </label>
+            <label class="flex cursor-pointer items-start gap-3">
+              <input
+                type="radio"
+                name="launch-mode"
+                value="direct"
+                class="radio-primary radio radio-sm mt-0.5"
+                [checked]="current.launchMode === 'direct'"
+                (change)="setLaunchMode('direct', launchModes)"
+              />
+              <span>
+                <span class="font-semibold">Directly</span>
+                <span class="block text-sm text-base-content/70">
+                  Runs SnowRunner.exe itself. Try this if the store does not start the game.
+                </span>
               </span>
-            </span>
-          </label>
-        </fieldset>
+            </label>
+          </fieldset>
+        } @else {
+          <p class="break-words text-sm">
+            SnowMan starts {{ store.activeGame() }} directly, because it belongs to no store.
+          </p>
+        }
         <label class="flex cursor-pointer items-start gap-3">
           <input
             #smartMerge

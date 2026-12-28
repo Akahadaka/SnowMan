@@ -53,8 +53,10 @@ pub struct Installation {
     pub id: String,
     pub store: StoreId,
     pub install_path: String,
-    /// "Steam", "Epic" or "Other"; with the folder if two have the same store.
+    /// For lists: "Steam", "Epic" or "Other", with the folder where that alone does not tell which.
     pub name: String,
+    /// For sentences: "the Steam game", or "the game in D:\\Folder" if it is from no store.
+    pub phrase: String,
     /// The game is there now.
     pub is_found: bool,
     /// SnowMan found it by itself, so its store is known and it stays listed while it is there.
@@ -133,6 +135,8 @@ pub struct Session {
     pub message: String,
     /// Name of the installation that the session belongs to, or of the active one.
     pub game: String,
+    /// What sentences call it: "the Steam game", or "the game" if there is none.
+    pub phrase: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -176,6 +180,8 @@ pub struct AppState {
     /// Why mods packed as `.pak` would not load, if so.
     pub mods_path_problem: String,
     pub needs_restore: bool,
+    /// The session's game is back to normal, and only the shared Mods folder is not.
+    pub only_mods_folder_left: bool,
     pub data_path: String,
     pub app_version: String,
 }
@@ -184,7 +190,6 @@ pub struct AppState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectedGame {
     pub store: StoreId,
-    pub launch_mode: LaunchMode,
     pub install_path: String,
     pub mods_path: String,
     pub profile_config_path: String,

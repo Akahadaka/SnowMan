@@ -12,7 +12,7 @@ const INPUT_NAME = 'answer';
       <app-modal-dialog [title]="request.title" (closed)="request.answer(null)">
         <form id="prompt-form" (submit)="submit($event, request)">
           @if (request.message) {
-            <p class="whitespace-pre-line">{{ request.message }}</p>
+            <p class="whitespace-pre-line break-words">{{ request.message }}</p>
           }
           @if (request.input; as input) {
             <label class="form-control mt-1">

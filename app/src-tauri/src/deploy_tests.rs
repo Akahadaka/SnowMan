@@ -17,6 +17,7 @@ fn other_runs() -> InUse {
     InUse {
         mods_folder: true,
         profiles: vec!["E:\\user_profile.dat".into()],
+        ..InUse::default()
     }
 }
 

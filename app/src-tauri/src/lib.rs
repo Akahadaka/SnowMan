@@ -20,10 +20,10 @@ mod secrets;
 
 use app::{App, Event, SessionGame};
 use error::{Context, Result};
-use game::Computer;
+use game::{Computer, Start};
 use model::{
-    AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportResult, LaunchMode,
-    ModDetails, ModVersions, Settings, SharedProfilePreview, StoreId,
+    AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportResult, ModDetails,
+    ModVersions, Settings, SharedProfilePreview, StoreId,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -70,6 +70,19 @@ async fn add_installation(
     store: StoreId,
 ) -> Result<AppState> {
     background(&app, move |a| a.add_installation(&install_path, store)).await
+}
+
+/// For a game that the player has moved. Everything else about the installation stays.
+#[tauri::command]
+async fn change_installation_folder(
+    app: Shared<'_>,
+    id: String,
+    install_path: String,
+) -> Result<AppState> {
+    background(&app, move |a| {
+        a.change_installation_folder(&id, &install_path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -313,11 +326,9 @@ fn tidy_later(app: Arc<App>) {
 }
 
 fn start_game(settings: &Settings) -> Result<()> {
-    if settings.launch_mode == LaunchMode::Store {
-        if let Some(url) = game::launch_url(settings) {
-            return tauri_plugin_opener::open_url(url, None::<&str>)
-                .context(|| "The store client could not be opened");
-        }
+    if let Start::Address(url) = game::how_to_start(settings) {
+        return tauri_plugin_opener::open_url(url, None::<&str>)
+            .context(|| "The store client could not be opened");
     }
     let folders = game::folders(&settings.install_path)?;
     std::process::Command::new(folders.exe())
@@ -485,6 +496,7 @@ pub fn run() {
             detect_games,
             select_installation,
             add_installation,
+            change_installation_folder,
             remove_installation,
             update_settings,
             create_profile,

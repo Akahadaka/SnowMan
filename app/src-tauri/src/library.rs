@@ -1166,7 +1166,6 @@ mod tests {
     fn found(store: StoreId, install_path: &str, profile: &str) -> DetectedGame {
         DetectedGame {
             store,
-            launch_mode: LaunchMode::Store,
             install_path: install_path.into(),
             mods_path: "D:\\Mods".into(),
             profile_config_path: profile.into(),
@@ -1430,14 +1429,18 @@ mod tests {
             (names, phrase)
         };
         l.merge_found(&[found(StoreId::Steam, "D:\\A", "")], true);
-        assert_eq!(name(&l, 0), ("Steam".into(), "the game".into()));
+        assert_eq!(name(&l, 0), ("Steam".into(), "the Steam game".into()));
         l.merge_found(&[found(StoreId::Epic, "D:\\B", "")], false);
         assert_eq!(name(&l, 1), ("Epic".into(), "the Epic game".into()));
         l.merge_found(&[found(StoreId::Epic, "D:\\C", "")], false);
         assert_eq!(name(&l, 0).0, "Steam");
-        assert_eq!(name(&l, 1).1, "the Epic (D:\\B) game");
+        let expected = ("Epic (D:\\B)".into(), "the Epic game in D:\\B".into());
+        assert_eq!(name(&l, 1), expected);
         l.merge_found(&[found(StoreId::Other, "D:\\D", "")], false);
-        assert_eq!(name(&l, 3), ("Other".into(), "the game in D:\\D".into()));
+        let expected = ("Other (D:\\D)".into(), "the game in D:\\D".into());
+        assert_eq!(name(&l, 3), expected);
+        l.installations.drain(..3);
+        assert_eq!(name(&l, 0), ("Other".into(), "the game in D:\\D".into()));
     }
 
     #[test]

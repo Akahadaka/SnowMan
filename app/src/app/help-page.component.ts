@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { AppStateStore } from './app-state.store';
 import type { Strategy } from './backend.types';
-import { STRATEGY_LABELS } from './display-format';
+import { STRATEGY_LABELS, capitalise } from './display-format';
 import { IconComponent } from './icon.component';
 import { NotificationStore } from './notification.store';
 import { PromptDialogService } from './prompt-dialog.service';
@@ -54,14 +54,18 @@ export class HelpPageComponent {
 
   protected async restore(): Promise<void> {
     const game = this.store.sessionGame();
+    const isOnlyModsFolder = !!this.store.state()?.onlyModsFolderLeft;
+    const what = isOnlyModsFolder ? 'the Mods folder' : `the files of ${game}`;
     const isConfirmed = await this.prompts.confirm({
-      title: `Restore the files of ${game}?`,
-      message: `This takes out everything SnowMan put into ${game}. Quit it first. Your profiles and installed mods stay as they are.`,
+      title: `Restore ${what}?`,
+      message: `This takes out everything SnowMan put into ${isOnlyModsFolder ? 'the Mods folder. Quit SnowRunner' : `${game}. Quit it`} first. Your profiles and installed mods stay as they are.`,
       confirmLabel: 'Restore game files',
     });
     // A session that is still open says by itself how it ends.
     if (isConfirmed && (await this.store.restoreGame()) && !this.store.isLocked()) {
-      this.notifications.success(`The files of ${game} are as they were before modding.`);
+      this.notifications.success(
+        `${capitalise(what)} ${isOnlyModsFolder ? 'is' : 'are'} as before modding.`,
+      );
     }
   }
 

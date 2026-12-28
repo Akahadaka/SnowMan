@@ -37,6 +37,7 @@ export const steamGame: Installation = {
   store: 'steam',
   installPath: 'C:\\Games\\SnowRunner',
   name: 'Steam',
+  phrase: 'the Steam game',
   isFound: true,
   isDetected: true,
 };
@@ -46,6 +47,16 @@ export const epicGame: Installation = {
   store: 'epic',
   installPath: 'E:\\Epic Games\\SnowRunner',
   name: 'Epic',
+  phrase: 'the Epic game',
+};
+/** A copy that no store knows, beside others. */
+export const otherGame: Installation = {
+  ...steamGame,
+  id: 'other-1',
+  store: 'other',
+  installPath: 'D:\\Copy',
+  name: 'Other (D:\\Copy)',
+  phrase: 'the game in D:\\Copy',
 };
 
 /** A ready-to-launch state whose active profile holds one enabled mod per library entry. */
@@ -56,6 +67,7 @@ export function createTestState(
   return {
     revision: 0,
     needsRestore: false,
+    onlyModsFolderLeft: false,
     installations: [steamGame],
     activeInstallationId: steamGame.id,
     settings: {
@@ -77,7 +89,7 @@ export function createTestState(
     ],
     activeProfileId: 'p1',
     library,
-    session: { phase: 'idle', modded: false, message: '', game: 'Steam' },
+    session: { phase: 'idle', modded: false, message: '', game: 'Steam', phrase: 'the Steam game' },
     account: { signedIn: false, email: '', hasApiKey: true, hasBuiltInKey: false },
     gameReady: true,
     gameProblem: '',

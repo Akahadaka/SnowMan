@@ -4,14 +4,19 @@ export function findActiveInstallation(state: AppState): Installation | null {
   return state.installations.find((game) => game.id === state.activeInstallationId) ?? null;
 }
 
-/** How a sentence calls the active installation, for example “the Steam game”. */
+/** What sentences call the active installation, for example “the Steam game”. */
 export function nameActiveGame(state: AppState): string {
-  return nameGame(findActiveInstallation(state)?.name ?? '');
+  return findActiveInstallation(state)?.phrase ?? 'the game';
 }
 
 /** As {@link nameActiveGame}, for the installation that an open or unfinished session changed. */
 export function nameSessionGame(state: AppState): string {
-  return state.session.game ? nameGame(state.session.game) : nameActiveGame(state);
+  return state.session.phrase || nameActiveGame(state);
+}
+
+/** What the last session has left to put back. */
+export function nameLeftovers(state: AppState): string {
+  return state.onlyModsFolderLeft ? 'the Mods folder' : `the files of ${nameSessionGame(state)}`;
 }
 
 export function describeInstallation(game: Installation): string {
@@ -23,9 +28,7 @@ export function describeSwitchLock(state: AppState): string {
   if (state.session.phase !== 'idle') {
     return 'You can switch when the game session has ended.';
   }
-  return state.needsRestore
-    ? `Restore the files of ${nameSessionGame(state)} first. Then you can switch.`
-    : '';
+  return state.needsRestore ? `Restore ${nameLeftovers(state)} first. Then you can switch.` : '';
 }
 
 /**
@@ -43,8 +46,4 @@ export function findSetupStep(state: AppState | null): SetupStep {
     return 'choose';
   }
   return state.gameReady ? 'none' : 'repair';
-}
-
-function nameGame(name: string): string {
-  return name ? `the ${name} game` : 'the game';
 }

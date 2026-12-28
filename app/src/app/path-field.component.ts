@@ -9,7 +9,7 @@ let nextFieldId = 1;
   imports: [IconComponent],
   template: `
     <label class="font-semibold" [for]="id">{{ label() }}</label>
-    <p class="text-sm text-base-content/70" [id]="id + '-hint'">{{ hint() }}</p>
+    <p class="break-words text-sm text-base-content/70" [id]="id + '-hint'">{{ hint() }}</p>
     <div class="mt-1 flex gap-2">
       <input
         #field
@@ -35,7 +35,7 @@ let nextFieldId = 1;
       </button>
     </div>
     @if (problem()) {
-      <p class="mt-1 text-sm text-error" role="alert">{{ problem() }}</p>
+      <p class="mt-1 break-words text-sm text-error" role="alert">{{ problem() }}</p>
     }
   `,
   host: { class: 'block' },

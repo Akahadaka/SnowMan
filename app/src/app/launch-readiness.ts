@@ -2,7 +2,12 @@ import type { AppState, SessionPhase } from './backend.types';
 import { hasNothingSelected } from './component-selection';
 import { capitalise, pluralise } from './display-format';
 import { listInstalledMods, type InstalledMod } from './installed-mods';
-import { findActiveInstallation, nameActiveGame, nameSessionGame } from './installations';
+import {
+  findActiveInstallation,
+  nameActiveGame,
+  nameLeftovers,
+  nameSessionGame,
+} from './installations';
 
 export interface LaunchReadiness {
   canStartModded: boolean;
@@ -13,17 +18,17 @@ export interface LaunchReadiness {
   needsSettings: boolean;
 }
 
-/** `game` as in “the Steam game”. */
-export function describePhase(phase: SessionPhase, game: string): string {
+export function describePhase(state: AppState): string {
+  const game = nameSessionGame(state);
   const titles: Readonly<Record<SessionPhase, string>> = {
     idle: 'Ready',
     deploying: `Installing mods into ${game}`,
     starting: `Starting ${game}`,
     running: `${capitalise(game)} is running`,
-    restoring: `Restoring ${game}`,
+    restoring: `Restoring ${state.onlyModsFolderLeft ? nameLeftovers(state) : game}`,
     waiting: 'Waiting for the other game',
   };
-  return titles[phase];
+  return titles[state.session.phase];
 }
 
 /** True if the mod would change the game on the next modded launch. */
@@ -37,13 +42,16 @@ export function isDeployable(item: InstalledMod): boolean {
 
 export function describeLaunchReadiness(state: AppState): LaunchReadiness {
   if (state.session.phase !== 'idle') {
-    return blocked(
-      state.session.message || describePhase(state.session.phase, nameSessionGame(state)),
-      false,
-    );
+    return blocked(state.session.message || describePhase(state), false);
   }
   if (state.needsRestore) {
-    return blocked(`Mods from the last session are still in ${nameSessionGame(state)}.`, false);
+    const game = nameSessionGame(state);
+    return blocked(
+      state.onlyModsFolderLeft
+        ? `${capitalise(game)} is back to normal, but the Mods folder still has mods from the last session.`
+        : `Mods from the last session are still in ${game}.`,
+      false,
+    );
   }
   if (state.installations.length && !findActiveInstallation(state)) {
     return blocked('Choose the game to play first.', true);

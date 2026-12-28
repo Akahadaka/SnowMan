@@ -30,16 +30,36 @@ pub struct GameIndex {
     folders: HashMap<String, String>,
     paks: Vec<String>,
     entry_counts: HashMap<String, usize>,
+    /// Every pak could be opened. Without one of them, a good mod can look like one that does not fit.
+    pub is_complete: bool,
 }
 
-fn list_paks(folder: &Path) -> Result<Vec<PathBuf>> {
+/// The files with that ending. A folder can have it too.
+fn pak_files(folder: &Path) -> Result<Vec<PathBuf>> {
     let mut paks: Vec<PathBuf> = std::fs::read_dir(folder)
         .context(|| format!("Cannot read {}", folder.display()))?
         .filter_map(|e| Some(e.ok()?.path()))
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")))
+        .filter(|p| !p.is_dir())
         .collect();
     paks.sort();
     Ok(paks)
+}
+
+/// The paks that the game plays with.
+fn list_paks(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut paks = pak_files(folder)?;
+    paks.retain(|p| !is_ignored(&pak_name(p)));
+    Ok(paks)
+}
+
+fn pak_name(path: &Path) -> String {
+    path.file_name()
+        .map_or(String::new(), |n| n.to_string_lossy().to_lowercase())
+}
+
+fn is_ignored(pak: &str) -> bool {
+    IGNORED_PAKS.contains(&pak)
 }
 
 fn size_and_date(path: &Path) -> Result<String> {
@@ -67,29 +87,32 @@ pub fn version_of(paks_folder: &Path) -> Result<String> {
 }
 
 /// `None` if the pak is damaged. One that cannot be opened is an error: a virus scanner or an updater
-/// holds it, which says nothing about the game.
+/// holds it, or Windows denies it, which says nothing about the game.
 fn open_pak(path: &Path) -> Result<Option<Pak>> {
     let file = File::open(path).context(|| format!("Cannot open {}", path.display()))?;
     Ok(Pak::read_from(file, path).ok())
 }
 
-/// Tells versions of the game apart by what is in the paks, so that Steam and Epic share one.
+/// Tells versions of the game apart by what is in the paks, so that Steam and Epic share one. `None`
+/// while that cannot be told, because a pak cannot be opened or is being changed.
 ///
 /// Reading the lists of all paks takes seconds, so the result is remembered until a pak changes.
-pub fn content_of(paks_folder: &Path) -> Result<String> {
+pub fn content_of(paks_folder: &Path) -> Result<Option<String>> {
     type Known = HashMap<PathBuf, (String, String)>;
     static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
     let version = version_of(paks_folder)?;
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = known.get_or_insert_with(HashMap::new);
     if let Some((_, content)) = known.get(paks_folder).filter(|(v, _)| *v == version) {
-        return Ok(content.clone());
+        return Ok(Some(content.clone()));
     }
     let mut hash = Sha256::new();
     for path in list_paks(paks_folder)? {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        hash.update(format!("{}\n", name.to_lowercase()));
-        match open_pak(&path)? {
+        hash.update(format!("{}\n", pak_name(&path)));
+        let Ok(pak) = open_pak(&path) else {
+            return Ok(None);
+        };
+        match pak {
             Some(pak) => {
                 let mut entries: Vec<String> = pak
                     .entries
@@ -107,10 +130,11 @@ pub fn content_of(paks_folder: &Path) -> Result<String> {
         .map(|b| format!("{b:02x}"))
         .collect();
     // Something was written meanwhile, so this may be a mixture.
-    if version_of(paks_folder)? == version {
-        known.insert(paks_folder.into(), (version, content.clone()));
+    if version_of(paks_folder)? != version {
+        return Ok(None);
     }
-    Ok(content)
+    known.insert(paks_folder.into(), (version, content.clone()));
+    Ok(Some(content))
 }
 
 /// Whether nothing holds a pak, as an updater does while it writes one.
@@ -120,26 +144,26 @@ pub fn are_paks_free(paks_folder: &Path) -> bool {
 
 impl GameIndex {
     pub fn load(paks_folder: &Path) -> Result<Self> {
-        let mut index = Self::default();
-        let mut names: Vec<String> = std::fs::read_dir(paks_folder)
-            .context(|| format!("Cannot read {}", paks_folder.display()))?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.to_lowercase().ends_with(".pak"))
-            .collect();
+        let mut index = Self {
+            is_complete: true,
+            ..Self::default()
+        };
+        let mut paks = pak_files(paks_folder)?;
         // Always-loaded paks first, so that their spelling and size win.
-        names.sort_by_key(|n| (is_scoped(n), n.clone()));
-        for name in names {
-            let lower = name.to_lowercase();
-            index.paks.push(lower.clone());
-            if IGNORED_PAKS.contains(&lower.as_str()) {
+        paks.sort_by_key(|p| is_scoped(&pak_name(p)));
+        for path in paks {
+            let name = pak_name(&path);
+            index.paks.push(name.clone());
+            if is_ignored(&name) {
                 continue;
             }
-            // One damaged map pak must not stop every mod from working.
-            if let Some(pak) = open_pak(&paks_folder.join(&name))? {
-                index.add_pak(
-                    &lower,
-                    pak.entries.iter().map(|e| (e.name.as_str(), e.size)),
-                );
+            // One map pak that is damaged or cannot be opened must not stop every mod from working.
+            match open_pak(&path) {
+                Ok(Some(pak)) => {
+                    index.add_pak(&name, pak.entries.iter().map(|e| (e.name.as_str(), e.size)))
+                }
+                Ok(None) => {}
+                Err(_) => index.is_complete = false,
             }
         }
         if index.pak_size("initial.pak") == 0 {
@@ -148,7 +172,7 @@ impl GameIndex {
         Ok(index)
     }
 
-    /// Loads the index once per version of the game.
+    /// Loads the index once per version of the game. An incomplete one is not kept.
     pub fn cached(paks_folder: &Path) -> Result<Arc<Self>> {
         type Key = (PathBuf, String);
         static CACHE: Mutex<Option<(Key, Arc<GameIndex>)>> = Mutex::new(None);
@@ -160,7 +184,9 @@ impl GameIndex {
             }
         }
         let index = Arc::new(Self::load(paks_folder)?);
-        *cache = Some((key, index.clone()));
+        if index.is_complete {
+            *cache = Some((key, index.clone()));
+        }
         Ok(index)
     }
 

@@ -60,6 +60,8 @@ export class AppStateStore {
   /** Opening the same file again is a new request, so equal codes count as a change. */
   private readonly importCode = signal<string | null>(null, { equal: () => false });
   private installationQueue: Promise<unknown> = Promise.resolve();
+  /** The installation that the player has asked for, while the switch to it is not through. */
+  private wantedInstallationId = '';
   private isListening = false;
 
   readonly state = this.current.asReadonly();
@@ -149,8 +151,22 @@ export class AppStateStore {
 
   // Launching
 
-  launch(modded: boolean): Promise<boolean> {
-    return this.change('launch_game', 'launch_game', { modded });
+  /** Starts the game that was chosen when this was called, once every change before it is through. */
+  async launch(modded: boolean): Promise<boolean> {
+    const wanted = this.wantedInstallationId || this.activeInstallation()?.id;
+    // Set before it is this one's turn, so that the buttons cannot be pressed twice.
+    this.setPending('launch_game', true);
+    const isStarted = await this.inOrder(async () => {
+      if (this.activeInstallation()?.id === wanted) {
+        return this.change('launch_game', 'launch_game', { modded });
+      }
+      this.notifications.info(
+        `Nothing was started, because ${this.activeGame()} is in use now. Press Start again to play it.`,
+      );
+      return false;
+    });
+    this.setPending('launch_game', false);
+    return isStarted;
   }
 
   restoreGame(): Promise<boolean> {
@@ -328,13 +344,28 @@ export class AppStateStore {
     return this.inOrder(() => this.change('detect_games', 'detect_games'));
   }
 
-  selectInstallation(id: string): Promise<boolean> {
-    return this.inOrder(() => this.change('select_installation', 'select_installation', { id }));
+  async selectInstallation(id: string): Promise<boolean> {
+    this.wantedInstallationId = id;
+    const isSelected = await this.inOrder(() =>
+      this.change('select_installation', 'select_installation', { id }),
+    );
+    if (this.wantedInstallationId === id) {
+      this.wantedInstallationId = '';
+    }
+    return isSelected;
   }
 
   addInstallation(installPath: string, store: StoreId): Promise<boolean> {
     const params = { installPath, store };
     return this.inOrder(() => this.change('add_installation', 'add_installation', params));
+  }
+
+  /** For a game that the player has moved. */
+  changeInstallationFolder(id: string, installPath: string): Promise<boolean> {
+    const params = { id, installPath };
+    return this.inOrder(() =>
+      this.change('change_installation_folder', 'change_installation_folder', params),
+    );
   }
 
   removeInstallation(id: string): Promise<boolean> {
@@ -388,8 +419,9 @@ export class AppStateStore {
   // Plumbing
 
   /**
-   * The backend takes the settings as a whole, and they belong to the active installation. One
-   * change at a time stops quick ones from undoing each other or reaching the wrong installation.
+   * The backend takes the settings as a whole, and they belong to the active installation, as does
+   * a launch. One change at a time stops quick ones from undoing each other or reaching the wrong
+   * installation.
    */
   private inOrder(change: () => Promise<boolean>): Promise<boolean> {
     const result = this.installationQueue.then(change);

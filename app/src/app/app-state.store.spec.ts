@@ -44,7 +44,13 @@ describe('AppStateStore', () => {
 
     backend.emit('state-changed', {
       ...initial,
-      session: { phase: 'running', modded: true, message: '', game: 'Steam' },
+      session: {
+        phase: 'running',
+        modded: true,
+        message: '',
+        game: 'Steam',
+        phrase: 'the Steam game',
+      },
     });
     expect(store.isLocked()).toBe(true);
   });
@@ -123,6 +129,49 @@ describe('AppStateStore', () => {
     expect(backend.callsTo('update_settings')).toEqual([
       { settings: { ...onEpic.settings, smartMerge: false } },
     ]);
+  });
+
+  it('starts the game only once a switch before it is through', async () => {
+    const { backend, store } = await setUp({ ...initial, installations: [steamGame, epicGame] });
+    const onEpic = {
+      ...initial,
+      installations: [steamGame, epicGame],
+      activeInstallationId: epicGame.id,
+    };
+    const searched = deferred<AppState>();
+    backend.on('detect_games', () => searched.promise);
+    backend.on('select_installation', () => onEpic);
+    backend.on('launch_game', () => onEpic);
+    const all = [store.detectGames(), store.selectInstallation(epicGame.id), store.launch(true)];
+    expect(store.isPending('launch_game'), 'the buttons are off meanwhile').toBe(true);
+    await Promise.resolve();
+    expect(backend.callsTo('launch_game')).toEqual([]);
+    searched.resolve({ ...initial, installations: [steamGame, epicGame] });
+    expect(await Promise.all(all)).toEqual([true, true, true]);
+    expect(backend.calls.map((call) => call.name).slice(-3)).toEqual([
+      'detect_games',
+      'select_installation',
+      'launch_game',
+    ]);
+    expect(store.isPending('launch_game')).toBe(false);
+  });
+
+  it('does not start the other game when the switch before it is refused', async () => {
+    const { backend, store, notifications } = await setUp({
+      ...initial,
+      installations: [steamGame, epicGame],
+    });
+    backend.on('select_installation', () => Promise.reject('The folder is gone.'));
+    backend.on('launch_game', () => initial);
+    const switched = store.selectInstallation(epicGame.id);
+    const launched = store.launch(true);
+    expect(await switched).toBe(false);
+    expect(await launched).toBe(false);
+    expect(backend.callsTo('launch_game')).toEqual([]);
+    expect(store.isPending('launch_game')).toBe(false);
+    expect(messages(notifications)).toContain('The folder is gone.');
+    // Pressed again, it is the player's choice.
+    expect(await store.launch(true)).toBe(true);
   });
 
   it('announces a game that appears, but only once', async () => {
@@ -261,11 +310,23 @@ describe('AppStateStore', () => {
   it('announces how a session ended', async () => {
     const { backend, store, notifications } = await setUp({
       ...initial,
-      session: { phase: 'restoring', modded: true, message: '', game: 'Steam' },
+      session: {
+        phase: 'restoring',
+        modded: true,
+        message: '',
+        game: 'Steam',
+        phrase: 'the Steam game',
+      },
     });
     backend.emit('state-changed', {
       ...initial,
-      session: { phase: 'idle', modded: false, message: 'Game files restored', game: 'Steam' },
+      session: {
+        phase: 'idle',
+        modded: false,
+        message: 'Game files restored',
+        game: 'Steam',
+        phrase: 'the Steam game',
+      },
     });
     expect(store.isLocked()).toBe(false);
     expect(messages(notifications)).toEqual(['Game files restored']);

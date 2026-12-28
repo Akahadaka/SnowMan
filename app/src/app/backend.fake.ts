@@ -5,6 +5,7 @@ import {
   createFakeCatalog,
   createFakeGameSettings,
   createFakeState,
+  nameInstallations,
   planFor,
 } from './backend.fake-data';
 import type {
@@ -46,7 +47,8 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * `broken` (the game folder is wrong), `running` (a modded session is open), `unrestored` (the last
  * session's files could not be put back), `update` or `updating` (Steam has or installs an update of
  * the game), `shared` (started by opening a shared profile), `two` (Steam and Epic, Steam in use),
- * `choose` (both, none in use yet), or `waiting` (the Mods folder waits for the other game).
+ * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
+ * (the Mods folder waits for the other game), or `untidy` (only the Mods folder is not restored).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -102,12 +104,10 @@ class FakeBackend implements BackendBridge {
       await wait(700);
       const { installations } = this.state;
       const isKnown = (id: string) => installations.some((game) => game.id === id);
-      return this.patch({
-        installations: [
-          ...installations,
-          ...FAKE_INSTALLATIONS.filter((game) => !isKnown(game.id)),
-        ],
-      });
+      return this.setInstallations([
+        ...installations,
+        ...FAKE_INSTALLATIONS.filter((game) => !isKnown(game.id)),
+      ]);
     },
     select_installation: ({ id }) => {
       this.requireIdle();
@@ -125,9 +125,30 @@ class FakeBackend implements BackendBridge {
       const id = crypto.randomUUID();
       this.setInstallations([
         ...installations,
-        { id, store, installPath, name: '', isFound: true, isDetected: false },
+        { id, store, installPath, name: '', phrase: '', isFound: true, isDetected: false },
       ]);
       return this.activate(id);
+    },
+    change_installation_folder: ({ id, installPath }) => {
+      this.requireIdle();
+      const { isDetected, isFound } = this.findInstallation(id);
+      if (isDetected && isFound) {
+        throw 'SnowMan found this game by itself, so its folder is known.';
+      }
+      const own = this.gameSettings.get(id);
+      if (own) {
+        this.gameSettings.set(id, { ...own, installPath });
+      }
+      this.setInstallations(
+        this.state.installations.map((game) =>
+          game.id === id ? { ...game, installPath, isFound: true, isDetected: false } : game,
+        ),
+      );
+      if (id !== this.state.activeInstallationId) {
+        return this.state;
+      }
+      const settings = { ...this.state.settings, installPath };
+      return this.patch({ settings, gameReady: true, gameProblem: '' });
     },
     remove_installation: ({ id }) => {
       this.requireIdle();
@@ -432,10 +453,12 @@ class FakeBackend implements BackendBridge {
       this.patch({ needsRestore: false });
       this.setSession({ phase: 'restoring', modded: true, message: '' });
       await wait(1500);
+      // Until now it says what is being restored.
+      this.state = { ...this.state, onlyModsFolderLeft: false };
       return this.setSession({ phase: 'idle', modded: false, message: 'Game files restored.' });
     },
 
-    forget_session: () => this.patch({ needsRestore: false }),
+    forget_session: () => this.patch({ needsRestore: false, onlyModsFolderLeft: false }),
 
     open_folder: () => null,
     open_url: () => null,
@@ -464,8 +487,9 @@ class FakeBackend implements BackendBridge {
     return this.state;
   }
 
-  private setSession(session: Omit<Session, 'game'>): AppState {
-    return this.patch({ session: { ...session, game: this.state.session.game } });
+  private setSession(session: Omit<Session, 'game' | 'phrase'>): AppState {
+    const { game, phrase } = this.state.session;
+    return this.patch({ session: { ...session, game, phrase } });
   }
 
   private requireIdle(): void {
@@ -482,15 +506,17 @@ class FakeBackend implements BackendBridge {
     return game;
   }
 
-  /** Names them by store, with the folder where two have the same. */
-  private setInstallations(games: Installation[]): void {
-    const names = { steam: 'Steam', epic: 'Epic', other: 'Other' };
-    this.patch({
-      installations: games.map((game) => {
-        const isAlone = games.filter((other) => other.store === game.store).length === 1;
-        const name = names[game.store];
-        return { ...game, name: isAlone ? name : `${name} (${game.installPath})` };
-      }),
+  /** A new name for one can come from a change of another. */
+  private setInstallations(games: Installation[]): AppState {
+    const installations = nameInstallations(games);
+    const active = installations.find((game) => game.id === this.state.activeInstallationId);
+    return this.patch({
+      installations,
+      session: {
+        ...this.state.session,
+        game: active?.name ?? '',
+        phrase: active?.phrase ?? 'the game',
+      },
     });
   }
 
@@ -517,7 +543,11 @@ class FakeBackend implements BackendBridge {
       activeInstallationId: id,
       activeProfileId: hasProfile ? lastProfileId : activeProfileId,
       settings: { ...settings, ...own },
-      session: { ...this.state.session, game: game?.name ?? '' },
+      session: {
+        ...this.state.session,
+        game: game?.name ?? '',
+        phrase: game?.phrase ?? 'the game',
+      },
       gameReady: !!game?.isFound,
       gameProblem: game && !game.isFound ? `initial.pak was not found in ${game.installPath}.` : '',
     });
@@ -675,7 +705,7 @@ class FakeBackend implements BackendBridge {
     this.setSession({
       phase: 'starting',
       modded,
-      message: `Waiting for the ${this.state.session.game} game to start`,
+      message: `Waiting for ${this.state.session.phrase} to start`,
     });
     await wait(1500);
     this.setSession({ phase: 'running', modded, message: '' });

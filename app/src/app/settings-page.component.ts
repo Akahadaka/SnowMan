@@ -25,6 +25,8 @@ export class SettingsPageComponent {
   protected readonly canChooseStore = computed(
     () => this.store.activeInstallation()?.isDetected === false,
   );
+  /** Without one, SnowRunner.exe is run whatever the launch mode says. */
+  protected readonly hasStore = computed(() => this.settings()?.store !== 'other');
   protected readonly lockReason = computed(() =>
     this.store.isLocked()
       ? 'These settings are locked until the game session ends.'

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubLocalStorage } from './backend.test-bridge';
-import { createTestState, epicGame, steamGame } from './backend.test-data';
+import { createTestState, epicGame, otherGame, steamGame } from './backend.test-data';
 import { announceNewInstallations } from './new-installations';
 
 const both = createTestState([], { installations: [steamGame, epicGame] });
@@ -34,9 +34,22 @@ describe('announceNewInstallations', () => {
   });
 
   it('names the folder of a copy that belongs to no store', () => {
-    const copy = { ...epicGame, store: 'other' as const, name: 'Other', installPath: 'D:\\Copy' };
-    expect(announceNewInstallations({ ...both, installations: [steamGame, copy] })).toBe(
+    const installations = [steamGame, otherGame];
+    expect(announceNewInstallations({ ...both, installations })).toBe(
       'SnowRunner was also found in D:\\Copy. Switch above the profile.',
+    );
+  });
+
+  it('names the folder in words if two games have the same store', () => {
+    const installations = ['C:\\Games', 'D:\\B$&'].map((installPath) => ({
+      ...steamGame,
+      id: installPath === 'C:\\Games' ? steamGame.id : 'steam-2',
+      installPath,
+      name: `Steam (${installPath})`,
+      phrase: `the Steam game in ${installPath}`,
+    }));
+    expect(announceNewInstallations({ ...both, installations })).toBe(
+      'SnowRunner was also found on Steam in D:\\B$&. Switch above the profile.',
     );
   });
 

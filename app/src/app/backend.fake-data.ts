@@ -197,6 +197,7 @@ const FAKE_STEAM: Installation = {
   store: 'steam',
   installPath: 'D:\\SteamLibrary\\steamapps\\common\\SnowRunner',
   name: 'Steam',
+  phrase: 'the Steam game',
   isFound: true,
   isDetected: true,
 };
@@ -206,9 +207,44 @@ const FAKE_EPIC: Installation = {
   store: 'epic',
   installPath: 'C:\\Program Files\\Epic Games\\SnowRunner',
   name: 'Epic',
+  phrase: 'the Epic game',
 };
 /** What a search for the game finds. */
 export const FAKE_INSTALLATIONS: readonly Installation[] = [FAKE_STEAM, FAKE_EPIC];
+
+/** Two from Steam, and one from no store. */
+const FAKE_COPIES = nameInstallations([
+  FAKE_STEAM,
+  {
+    ...FAKE_STEAM,
+    id: 'second',
+    installPath: 'F:\\Backup\\VeryLongFolderNameWithoutAnySpaces\\SnowRunner',
+    isDetected: false,
+    isFound: false,
+  },
+  {
+    ...FAKE_STEAM,
+    id: 'copy',
+    store: 'other',
+    installPath: 'E:\\OldSteamLibrary\\steamapps\\common\\SnowRunner',
+  },
+]);
+
+/** Names them as the backend does. */
+export function nameInstallations(games: readonly Installation[]): Installation[] {
+  const names: Record<StoreId, string> = { steam: 'Steam', epic: 'Epic', other: 'Other' };
+  return games.map((game) => {
+    const store = names[game.store];
+    const isAlone = games.filter((other) => other.store === game.store).length === 1;
+    const isClear = isAlone && (game.store !== 'other' || games.length === 1);
+    const phrase = game.store === 'other' ? 'the game' : `the ${store} game`;
+    return {
+      ...game,
+      name: isClear ? store : `${store} (${game.installPath})`,
+      phrase: isAlone && game.store !== 'other' ? phrase : `${phrase} in ${game.installPath}`,
+    };
+  });
+}
 
 /** The settings that belong to one installation, before the player changes them. */
 export function createFakeGameSettings(
@@ -223,7 +259,7 @@ export function createFakeGameSettings(
     store: game?.store ?? 'steam',
     installPath: game?.installPath ?? '',
     profileConfigPath: game ? profileConfigPaths[game.store] : '',
-    launchMode: game?.store === 'other' ? 'direct' : 'store',
+    launchMode: 'store',
   };
 }
 
@@ -237,7 +273,9 @@ export function createFakeState(scenario: string): AppState {
       ? []
       : scenario === 'two' || scenario === 'choose' || isWaiting
         ? [...FAKE_INSTALLATIONS]
-        : [{ ...FAKE_STEAM, isFound: !isBroken }];
+        : scenario === 'copies'
+          ? FAKE_COPIES
+          : [{ ...FAKE_STEAM, isFound: !isBroken }];
   const active = scenario === 'choose' ? undefined : installations.at(0);
 
   return {
@@ -284,6 +322,7 @@ export function createFakeState(scenario: string): AppState {
         ? 'The Steam game is back to normal. SnowMan tidies the Mods folder when the Epic game is closed.'
         : '',
       game: active?.name ?? '',
+      phrase: active?.phrase ?? 'the game',
     },
     account: {
       signedIn: false,
@@ -296,7 +335,8 @@ export function createFakeState(scenario: string): AppState {
     gameUpdate: scenario === 'updating' ? 'running' : scenario === 'update' ? 'waiting' : 'none',
     gameProblem: isBroken ? 'initial.pak was not found in the game folder.' : '',
     dataPath: 'C:\\Users\\driver\\AppData\\Roaming\\SnowMan',
-    needsRestore: scenario === 'unrestored',
+    needsRestore: scenario === 'unrestored' || scenario === 'untidy',
+    onlyModsFolderLeft: scenario === 'untidy',
     revision: 0,
     appVersion: '0.2.0-dev',
   };

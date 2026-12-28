@@ -9,7 +9,7 @@ import { PromptDialogService } from './prompt-dialog.service';
   selector: 'app-session-panel',
   template: `
     <section
-      class="grid gap-2 rounded-lg border border-primary bg-base-100 p-3"
+      class="grid grid-cols-[minmax(0,1fr)] gap-2 rounded-lg border border-primary bg-base-100 p-3"
       role="status"
       aria-label="Game session"
     >
@@ -20,7 +20,7 @@ import { PromptDialogService } from './prompt-dialog.service';
           [class.loading-spinner]="phase() !== 'running'"
           aria-hidden="true"
         ></span>
-        {{ title() }}
+        <span class="min-w-0 break-words">{{ title() }}</span>
       </p>
       <p class="break-words text-xs opacity-80">{{ message() }}</p>
       @if (canRestore()) {
@@ -42,7 +42,10 @@ export class SessionPanelComponent {
   private readonly prompts = inject(PromptDialogService);
 
   protected readonly phase = this.store.sessionPhase;
-  protected readonly title = computed(() => describePhase(this.phase(), this.store.sessionGame()));
+  protected readonly title = computed(() => {
+    const state = this.store.state();
+    return state ? describePhase(state) : '';
+  });
   protected readonly canRestore = computed(
     () => this.phase() === 'running' || this.phase() === 'starting',
   );

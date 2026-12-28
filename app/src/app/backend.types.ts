@@ -8,8 +8,10 @@ export interface Installation {
   id: string;
   store: StoreId;
   installPath: string;
-  /** "Steam", "Epic" or "Other"; with the folder if two have the same store. */
+  /** For lists: "Steam", "Epic" or "Other", with the folder where that alone does not tell which. */
   name: string;
+  /** For sentences: "the Steam game", or "the game in D:\\Folder" if it is from no store. */
+  phrase: string;
   /** The game is there now. */
   isFound: boolean;
   /** SnowMan found it by itself, so its store is known and it cannot be removed while it is there. */
@@ -113,6 +115,8 @@ export interface Session {
   message: string;
   /** Name of the installation it belongs to, or of the active one. Empty if there is none. */
   game: string;
+  /** What sentences call it: "the Steam game", or "the game" if there is none. */
+  phrase: string;
 }
 
 export interface AccountState {
@@ -146,6 +150,8 @@ export interface AppState {
   gameUpdate: GameUpdate;
   /** The last session could not put the game's files back; `restore_game` tries again. */
   needsRestore: boolean;
+  /** The session's game is back to normal, and only the shared Mods folder is not. */
+  onlyModsFolderLeft: boolean;
   dataPath: string;
   appVersion: string;
 }
@@ -281,6 +287,8 @@ export interface Commands {
   select_installation: [{ id: string }, AppState];
   /** Makes it the active one. A folder that is already listed is just made active. */
   add_installation: [{ installPath: string; store: StoreId }, AppState];
+  /** For a game that was moved, unless it was detected and is still there. The rest stays. */
+  change_installation_folder: [{ id: string; installPath: string }, AppState];
   remove_installation: [{ id: string }, AppState];
   /** Changes the active installation and the global settings. */
   update_settings: [{ settings: Settings }, AppState];

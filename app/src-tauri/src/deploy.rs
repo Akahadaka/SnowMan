@@ -448,7 +448,7 @@ impl Op {
             Self::ModFolder { .. } => in_use.mods_folder,
             Self::Profile { path, .. } => {
                 let path = game::resolve(path);
-                in_use.profiles.iter().any(|p| game::resolve(p) == path)
+                in_use.any_profile || in_use.profiles.iter().any(|p| game::resolve(p) == path)
             }
             _ => false,
         }
@@ -780,6 +780,8 @@ pub struct InUse {
     /// The profile files of the others. Two copies from one store have the same one, and a game writes
     /// the list of mods that it read at its start back into it.
     pub profiles: Vec<PathBuf>,
+    /// The profile file of one is not known, so it can be any.
+    pub any_profile: bool,
 }
 
 #[derive(Debug, Default)]

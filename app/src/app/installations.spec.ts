@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createTestState, epicGame, steamGame } from './backend.test-data';
+import { createTestState, epicGame, otherGame, steamGame } from './backend.test-data';
 import type { SessionPhase } from './backend.types';
 import {
   describeInstallation,
@@ -14,6 +14,7 @@ const session = (phase: SessionPhase, game: string) => ({
   modded: true,
   message: '',
   game,
+  phrase: game ? `the ${game} game` : '',
 });
 
 describe('naming the game', () => {
@@ -31,6 +32,17 @@ describe('naming the game', () => {
     const state = createTestState([], { session: session('idle', '') });
     expect(nameSessionGame(state)).toBe('the Steam game');
     expect(nameSessionGame({ ...state, activeInstallationId: '' })).toBe('the game');
+  });
+
+  it('leaves the wording to the backend', () => {
+    const state = createTestState([], {
+      installations: [steamGame, otherGame],
+      activeInstallationId: otherGame.id,
+      session: { ...session('running', 'Other'), phrase: otherGame.phrase },
+    });
+    expect(nameActiveGame(state)).toBe('the game in D:\\Copy');
+    expect(nameSessionGame(state)).toBe('the game in D:\\Copy');
+    expect(describeInstallation(otherGame)).toBe('Other (D:\\Copy)');
   });
 
   it('marks an installation that is not there', () => {
@@ -51,6 +63,8 @@ describe('describeSwitchLock', () => {
   it('names the game that has to be restored first', () => {
     const state = createTestState([], { needsRestore: true, session: session('idle', 'Epic') });
     expect(describeSwitchLock(state)).toContain('Restore the files of the Epic game first');
+    const lock = describeSwitchLock({ ...state, onlyModsFolderLeft: true });
+    expect(lock).toBe('Restore the Mods folder first. Then you can switch.');
   });
 });
 

@@ -8,7 +8,9 @@ import { GameFinderComponent } from './game-finder.component';
   imports: [GameFinderComponent],
   template: `
     <main class="h-full overflow-y-auto bg-base-200">
-      <div class="mx-auto grid min-h-full max-w-2xl content-center gap-6 px-6 py-10">
+      <div
+        class="mx-auto grid min-h-full max-w-2xl grid-cols-[minmax(0,1fr)] content-center gap-6 px-6 py-10"
+      >
         <header class="flex items-center gap-4">
           <img src="assets/snowman-logo.svg" alt="" class="size-14" />
           <div>

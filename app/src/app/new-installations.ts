@@ -23,7 +23,12 @@ export function announceNewInstallations(state: AppState): string {
 }
 
 function describePlace(game: Installation): string {
-  return game.store === 'other' ? `in ${game.installPath}` : `on ${game.name}`;
+  const folder = `in ${game.installPath}`;
+  if (game.store === 'other') {
+    return folder;
+  }
+  // The name for lists has the folder in brackets if two games have the same store.
+  return `on ${game.name.replace(`(${game.installPath})`, () => folder)}`;
 }
 
 function readSeen(): string[] {

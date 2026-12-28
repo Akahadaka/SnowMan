@@ -10,14 +10,14 @@ import { guessStore } from './store-guess';
   selector: 'app-game-finder',
   imports: [IconComponent],
   template: `
-    <ul class="grid gap-2" aria-label="Installations of SnowRunner">
+    <ul class="grid grid-cols-[minmax(0,1fr)] gap-2" aria-label="Installations of SnowRunner">
       @for (game of store.installations(); track game.id) {
         <li
           #row
           tabindex="-1"
-          class="flex items-center gap-2 rounded-lg border border-base-300 bg-base-100 p-3"
+          class="flex flex-wrap items-center gap-2 rounded-lg border border-base-300 bg-base-100 p-3"
         >
-          <div class="min-w-0 flex-1">
+          <div class="min-w-0 flex-1 basis-56">
             <p class="flex flex-wrap items-center gap-2 font-semibold">
               <span class="min-w-0 break-words">{{ game.name }}</span>
               @if (game.id === activeId()) {
@@ -44,6 +44,16 @@ import { guessStore } from './store-guess';
             </button>
           }
           @if (!game.isDetected || !game.isFound) {
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              title="For a game that you have moved. Its settings stay."
+              [attr.aria-label]="'Change folder of ' + game.name"
+              [disabled]="isBlocked()"
+              (click)="changeFolder(game)"
+            >
+              Change folder…
+            </button>
             <button
               type="button"
               class="btn btn-ghost btn-sm"
@@ -131,6 +141,18 @@ export class GameFinderComponent {
   protected async remove(game: Installation, next: HTMLElement): Promise<void> {
     if (await this.store.removeInstallation(game.id)) {
       next.focus();
+    }
+  }
+
+  /** The settings of a game that was moved stay, which adding its new folder would not do. */
+  protected async changeFolder(game: Installation): Promise<void> {
+    this.note.set('');
+    const installPath = await this.dialogs.pickFolder(
+      'Choose the new folder of this game',
+      game.installPath,
+    );
+    if (installPath) {
+      await this.store.changeInstallationFolder(game.id, installPath);
     }
   }
 

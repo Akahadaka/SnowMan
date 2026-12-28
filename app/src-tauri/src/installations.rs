@@ -34,37 +34,52 @@ impl SavedInstallation {
         game::is_same_game(&self.install_path, install_path)
     }
 
+    /// Where SnowMan found a game by itself is a fact, for as long as the game is there.
+    fn can_be_moved(&self) -> bool {
+        !self.is_detected || game::folders(&self.install_path).is_err()
+    }
+
     /// The game writes this file when it runs for the first time.
     pub fn has_profile_file(&self) -> bool {
         Path::new(&self.profile_config_path).is_file()
     }
 }
 
-/// "Steam", "Epic" or "Other", with the folder if another installation has the same store.
-pub fn name_of(list: &[SavedInstallation], store: StoreId, install_path: &str) -> String {
-    let name = match store {
+pub fn store_name(store: StoreId) -> &'static str {
+    match store {
         StoreId::Steam => "Steam",
         StoreId::Epic => "Epic",
         StoreId::Other => "Other",
-    };
-    if list
-        .iter()
-        .any(|i| i.store == store && !i.is_at(install_path))
-    {
+    }
+}
+
+/// Whether another installation in the list has the same store.
+pub fn is_store_shared(list: &[SavedInstallation], store: StoreId, install_path: &str) -> bool {
+    let mut others = list.iter().filter(|i| !i.is_at(install_path));
+    others.any(|i| i.store == store)
+}
+
+/// The short name for lists: "Steam", "Epic" or "Other", with the folder if another installation has
+/// the same store. “Other” beside another game would read as the opposite of what it is.
+pub fn name_of(list: &[SavedInstallation], store: StoreId, install_path: &str) -> String {
+    let name = store_name(store);
+    let is_among_others = list.iter().any(|i| !i.is_at(install_path));
+    if is_store_shared(list, store, install_path) || (store == StoreId::Other && is_among_others) {
         format!("{name} ({install_path})")
     } else {
         name.into()
     }
 }
 
-/// What messages call an installation. With only one there is no need to tell it from others.
+/// What every sentence calls an installation, here and in the UI.
 pub fn phrase_of(list: &[SavedInstallation], store: StoreId, install_path: &str) -> String {
-    if list.iter().all(|i| i.is_at(install_path)) {
-        "the game".into()
-    } else if store == StoreId::Other {
+    let name = store_name(store);
+    if store == StoreId::Other {
         format!("the game in {install_path}")
+    } else if is_store_shared(list, store, install_path) {
+        format!("the {name} game in {install_path}")
     } else {
-        format!("the {} game", name_of(list, store, install_path))
+        format!("the {name} game")
     }
 }
 
@@ -211,7 +226,8 @@ impl Library {
             store: game.store,
             install_path: game.install_path.clone(),
             profile_config_path: game.profile_config_path.clone(),
-            launch_mode: game.launch_mode,
+            // A copy that no store can start is started directly all the same.
+            launch_mode: LaunchMode::Store,
             last_profile_id: String::new(),
             is_detected,
         });
@@ -275,7 +291,7 @@ impl Library {
             .installation(id)
             .ok_or("That installation is no longer in the list.")?;
         // It would only come back at the next start.
-        if item.is_detected && game::folders(&item.install_path).is_ok() {
+        if !item.can_be_moved() {
             return Err("SnowMan found this game by itself, so it stays in the list for as long as it is installed.".into());
         }
         self.installations.retain(|i| i.id != id);
@@ -287,30 +303,43 @@ impl Library {
         Ok(())
     }
 
+    /// Follows a game that the player has moved, which keeps everything else that is known about it.
+    pub fn change_folder(&mut self, id: &str, install_path: &str) -> Result<()> {
+        let item = self
+            .installation(id)
+            .ok_or("That installation is no longer in the list.")?;
+        if !item.can_be_moved() {
+            return Err("SnowMan found this game by itself, so its folder is known.".into());
+        }
+        game::folders(install_path)?;
+        let is_taken = |i: &SavedInstallation| i.id != id && i.is_game_at(install_path);
+        if self.installations.iter().any(is_taken) {
+            return Err("That folder is already in the list.".into());
+        }
+        for item in self.installations.iter_mut().filter(|i| i.id == id) {
+            item.install_path = install_path.into();
+            item.is_detected = false;
+        }
+        self.refresh_settings();
+        Ok(())
+    }
+
     /// Changes the active installation and what all of them share. The store and folder of one that
     /// SnowMan found itself are facts, not settings.
     pub fn change_settings(&mut self, mut new: Settings) -> Result<()> {
         let active = self.active_installation.clone();
-        let install_path = new.install_path.clone();
-        let is_taken = |i: &SavedInstallation| i.id != active && i.is_game_at(&install_path);
-        let is_free = !self.installations.iter().any(is_taken);
+        let is_moved =
+            |i: &SavedInstallation| i.can_be_moved() && i.install_path != new.install_path;
+        if self.active_game().is_some_and(is_moved) {
+            self.change_folder(&active, &new.install_path)?;
+        }
         for item in self.installations.iter_mut().filter(|i| i.id == active) {
             if !item.is_detected {
-                if !is_free {
-                    return Err("That folder is already in the list.".into());
-                }
-                if item.store != new.store {
-                    if is_foreign(&new.profile_config_path, new.store) {
-                        // It is that of the other game, which must not be changed.
-                        new.profile_config_path.clear();
-                    }
-                    if item.store == StoreId::Other {
-                        // It could only be started directly until now.
-                        new.launch_mode = LaunchMode::Store;
-                    }
+                if item.store != new.store && is_foreign(&new.profile_config_path, new.store) {
+                    // It is that of the other game, which must not be changed.
+                    new.profile_config_path.clear();
                 }
                 item.store = new.store;
-                item.install_path.clone_from(&new.install_path);
             }
             item.profile_config_path
                 .clone_from(&new.profile_config_path);
@@ -331,10 +360,6 @@ impl Library {
 /// Fits an installation to what was found in its folder.
 fn correct(item: &mut SavedInstallation, found: &DetectedGame) {
     let had_other_store = item.store != found.store;
-    if had_other_store && item.store == StoreId::Other {
-        // It could only be started directly until now.
-        item.launch_mode = found.launch_mode;
-    }
     item.store = found.store;
     if !item.is_at(&found.install_path) {
         // The player chose the language folder inside the one that the store knows and starts.
