@@ -125,9 +125,13 @@ copy of the game with most of its paks as sparse files, and a stand-in `SnowRunn
   profile, clean-up and uninstalling everywhere did what the rules say.
 - A second player without key or catalogue got a pinned version by downloading it from mod.io.
 
-**Not verified:** listing a mod's versions from the real mod.io, which needs a key; the required mods of
-an update, for the same reason; and a session with the real game. The older version in the test was a
-changed copy of a real one, because no real older file was known without the list.
+- With a mod.io key, the picker listed 205 versions of the largest mod tested. An older release was
+  downloaded, pinned, played, shared, and left alone by **Update all**.
+
+mod.io's file list returns only the current file unless it is asked for `live_and_approved`. The first
+build missed that, because it had only been tested without a key.
+
+**Not verified:** the required mods of an update, and a session with the real game.
 
 ## Out of scope
 

@@ -168,12 +168,7 @@ pub fn list_files(id: i64, credentials: &Credentials) -> Result<Vec<ModVersion>>
     let mut files = Vec::new();
     let mut offset = 0;
     loop {
-        let query = [
-            ("_limit", PAGE_SIZE.to_string()),
-            ("_offset", offset.to_string()),
-            ("_sort", "-id".to_string()),
-        ];
-        let page = get(&path, &query, credentials)?;
+        let page = get(&path, &file_query(offset), credentials)?;
         let data = page["data"].as_array().cloned().unwrap_or_default();
         files.extend(data.iter().filter_map(parse_file));
         offset += data.len() as u64;
@@ -181,6 +176,16 @@ pub fn list_files(id: i64, credentials: &Credentials) -> Result<Vec<ModVersion>>
             return Ok(files);
         }
     }
+}
+
+fn file_query(offset: u64) -> [(&'static str, String); 4] {
+    [
+        // By default only the current file comes back. Older ones are approved but no longer live.
+        ("platform_status", "live_and_approved".to_string()),
+        ("_limit", PAGE_SIZE.to_string()),
+        ("_offset", offset.to_string()),
+        ("_sort", "-id".to_string()),
+    ]
 }
 
 fn parse_file(json: &Value) -> Option<ModVersion> {
@@ -379,6 +384,13 @@ mod tests {
         // A mod without a file for this platform can be listed but not installed.
         assert!(!parse_mod(&json!({ "id": 6 })).unwrap().installable);
         assert!(parse_mod(&json!({})).is_none());
+    }
+
+    #[test]
+    fn asks_for_older_files_too() {
+        let query = file_query(100);
+        assert!(query.contains(&("platform_status", "live_and_approved".into())));
+        assert!(query.contains(&("_offset", "100".into())));
     }
 
     #[test]
