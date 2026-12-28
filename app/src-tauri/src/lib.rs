@@ -21,7 +21,7 @@ use app::{App, Event};
 use error::{Context, Result};
 use model::{
     AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, DetectedGame, ImportResult,
-    LaunchMode, ModDetails, Settings, SharedProfilePreview,
+    LaunchMode, ModDetails, ModVersions, Settings, SharedProfilePreview,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -75,7 +75,7 @@ async fn duplicate_profile(app: Shared<'_>, id: String, name: String) -> Result<
 
 #[tauri::command]
 async fn delete_profile(app: Shared<'_>, id: String) -> Result<AppState> {
-    background(&app, move |a| a.edit(|l| l.delete_profile(&id))).await
+    background(&app, move |a| a.delete_profile(&id)).await
 }
 
 #[tauri::command]
@@ -146,8 +146,32 @@ async fn move_mod(app: Shared<'_>, key: String, to_index: usize) -> Result<AppSt
 }
 
 #[tauri::command]
-async fn remove_mod(app: Shared<'_>, key: String) -> Result<AppState> {
-    background(&app, move |a| a.remove_mod(&key)).await
+async fn remove_mod(app: Shared<'_>, key: String, everywhere: bool) -> Result<AppState> {
+    background(&app, move |a| a.remove_mod(&key, everywhere)).await
+}
+
+#[tauri::command]
+async fn set_mod_pinned(app: Shared<'_>, key: String, pinned: bool) -> Result<AppState> {
+    background(&app, move |a| a.set_pinned(&key, pinned)).await
+}
+
+#[tauri::command]
+async fn mod_versions(app: Shared<'_>, modio_id: i64) -> Result<ModVersions> {
+    background(&app, move |a| Ok(a.mod_versions(modio_id))).await
+}
+
+/// `version` is what the list called it.
+#[tauri::command]
+async fn install_version(
+    app: Shared<'_>,
+    modio_id: i64,
+    file_id: i64,
+    version: String,
+) -> Result<AppState> {
+    background(&app, move |a| {
+        a.install_version(modio_id, file_id, &version)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -367,6 +391,7 @@ pub fn run() {
                 if app.recover() {
                     app.follow_game(true, true);
                 }
+                app.clean_up();
                 app.renew_old_plans();
             });
             Ok(())
@@ -398,6 +423,9 @@ pub fn run() {
             set_mod_enabled,
             set_all_enabled,
             set_mod_selection,
+            set_mod_pinned,
+            mod_versions,
+            install_version,
             move_mod,
             remove_mod,
             install_modio,

@@ -1,7 +1,8 @@
 //! The mod.io web API for SnowRunner. Downloads are public; everything else needs a key or a sign-in.
 
 use crate::error::{Context, Result};
-use crate::model::{CatalogMod, Dependency};
+use crate::model::{CatalogMod, Dependency, ModVersion};
+use regex::Regex;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -147,6 +148,60 @@ pub fn fetch_file(id: i64, file: i64, credentials: &Credentials) -> Result<Value
 /// Where any file of a mod can be downloaded, also without a key.
 pub fn file_url(id: i64, file: i64) -> String {
     format!("{API}/games/{GAME_ID}/mods/{id}/files/{file}/download")
+}
+
+/// Every file of a mod that this platform can use.
+pub fn list_files(id: i64, credentials: &Credentials) -> Result<Vec<ModVersion>> {
+    let path = format!("/games/{GAME_ID}/mods/{id}/files");
+    let mut files = Vec::new();
+    let mut offset = 0;
+    loop {
+        let query = [
+            ("_limit", PAGE_SIZE.to_string()),
+            ("_offset", offset.to_string()),
+            ("_sort", "-id".to_string()),
+        ];
+        let page = get(&path, &query, credentials)?;
+        let data = page["data"].as_array().cloned().unwrap_or_default();
+        files.extend(data.iter().filter_map(parse_file));
+        offset += data.len() as u64;
+        if data.is_empty() || offset >= page["result_total"].as_u64().unwrap_or(0) {
+            return Ok(files);
+        }
+    }
+}
+
+fn parse_file(json: &Value) -> Option<ModVersion> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    if text(&json["download"]["binary_url"]).is_empty() {
+        return None;
+    }
+    Some(ModVersion {
+        file_id: json["id"].as_i64()?,
+        version: text(&json["version"]),
+        changelog: strip_tags(&text(&json["changelog"])),
+        date_added: json["date_added"].as_i64().unwrap_or(0),
+        file_size: json["filesize"].as_u64().unwrap_or(0),
+        ..ModVersion::default()
+    })
+}
+
+/// Authors can write a changelog as HTML. Keeps the text and its lines.
+fn strip_tags(html: &str) -> String {
+    static BREAK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)<br\s*/?>|</(p|div|li|ul|ol|h[1-6])>").expect("a fixed pattern")
+    });
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"</?[A-Za-z][^<>]*>").expect("a fixed pattern"));
+    let text = BREAK.replace_all(html, "\n");
+    let text = TAG.replace_all(&text, "");
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines
+        .split(|line| line.is_empty())
+        .filter(|block| !block.is_empty())
+        .map(|block| block.join("\n"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn fetch_dependencies(id: i64, credentials: &Credentials) -> Result<Vec<Dependency>> {
@@ -303,6 +358,26 @@ mod tests {
         // A mod without a file for this platform can be listed but not installed.
         assert!(!parse_mod(&json!({ "id": 6 })).unwrap().installable);
         assert!(parse_mod(&json!({})).is_none());
+    }
+
+    #[test]
+    fn reads_a_file_record() {
+        let mut json = json!({
+            "id": 7, "version": "1.2", "date_added": 9, "filesize": 10,
+            "changelog": "<p>New <b>winch</b></p><ul><li>5 &lt; 6 tonnes</li><li>Fixes</li></ul>",
+            "download": { "binary_url": "https://g-306.modapi.io/v1/x/download" }
+        });
+        let file = parse_file(&json).unwrap();
+        assert_eq!((file.file_id, file.date_added, file.file_size), (7, 9, 10));
+        assert_eq!(file.version, "1.2");
+        // Entities are decoded by the UI, like those in names.
+        assert_eq!(file.changelog, "New winch\n5 &lt; 6 tonnes\nFixes");
+        json["changelog"] = Value::Null;
+        json["version"] = Value::Null;
+        let file = parse_file(&json).unwrap();
+        assert_eq!((file.version.as_str(), file.changelog.as_str()), ("", ""));
+        json["download"] = Value::Null;
+        assert!(parse_file(&json).is_none(), "nothing to download");
     }
 
     #[test]

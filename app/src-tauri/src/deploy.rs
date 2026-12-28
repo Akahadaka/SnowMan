@@ -23,8 +23,10 @@ const JOURNAL: &str = "journal.json";
 const STASH: &str = ".snowman";
 
 pub struct DeployMod {
-    pub key: String,
+    /// The version's folder in SnowMan's data. The prepared copies of its paks go by the same name.
+    pub folder: String,
     pub name: String,
+    pub pinned: bool,
     /// Folder the files' `source` paths are relative to.
     pub root: PathBuf,
     /// In the order they apply, those of the mod's base first.
@@ -74,8 +76,9 @@ struct Edit {
 }
 
 struct ModioFolder {
-    key: String,
+    folder: String,
     name: String,
+    pinned: bool,
     id: i64,
     json: Vec<u8>,
     files: Vec<(String, PathBuf)>,
@@ -192,8 +195,9 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
                 .paks
                 .extend(paks.iter().map(|(name, _)| format!("{}/{name}", item.name)));
             modio.push(ModioFolder {
-                key: item.key.clone(),
+                folder: item.folder.clone(),
                 name: item.name.clone(),
+                pinned: item.pinned,
                 id: item.modio_id,
                 json: item.modio_json.clone(),
                 files: paks,
@@ -264,26 +268,42 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
     })
 }
 
-/// Mods whose paks are already in the game's folder in another version. The game's copy is used.
-pub fn describe_game_copies(prepared: &Prepared, mods_path: &str) -> Vec<String> {
+/// Mods whose paks are already in the game's folder in another version. The game's copy is used, and
+/// the game keeps it up to date, so that a pinned mod does not get the version it is pinned to.
+pub fn describe_game_copies(prepared: &Prepared, mods_path: &str, pinned: bool) -> Vec<String> {
     let Ok(installed) = modio_folder(mods_path) else {
         return Vec::new();
     };
     let size = |path: &Path| path.metadata().map(|m| m.len()).ok();
+    let file_id = |record: &[u8]| {
+        let record: serde_json::Value = serde_json::from_slice(record).ok()?;
+        record["modfile"]["id"].as_i64().filter(|&id| id > 0)
+    };
+    let differs = |item: &&ModioFolder| {
+        let folder = installed.join(item.id.to_string());
+        let theirs = fs::read(folder.join("modio.json")).ok();
+        let theirs = theirs.and_then(|record| file_id(&record));
+        let ours = file_id(&item.json);
+        folder.exists()
+            && (theirs.is_some() && ours.is_some() && theirs != ours
+                || item
+                    .files
+                    .iter()
+                    .any(|(name, source)| size(&folder.join(name)) != size(source)))
+    };
     prepared
         .modio
         .iter()
-        .filter(|item| {
-            let folder = installed.join(item.id.to_string());
-            folder.exists()
-                && item
-                    .files
-                    .iter()
-                    .any(|(name, source)| size(&folder.join(name)) != size(source))
-        })
+        .filter(|item| item.pinned == pinned)
+        .filter(differs)
         .map(|item| {
+            let advice = if pinned {
+                "so the version you pinned cannot be used. Unsubscribe in the game's mod browser, or unpin the mod."
+            } else {
+                "which is the one that will be used. Update it there or unsubscribe in the game's mod browser."
+            };
             format!(
-                "{}: you are subscribed to this mod in the game, and the game has a different version of it. That version is used. Update it or unsubscribe in the game's mod browser.",
+                "{}: you are subscribed to this mod in the game, and the game has a different version of it, {advice}",
                 item.name
             )
         })
@@ -598,7 +618,7 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
                 continue;
             }
             for (name, source) in &item.files {
-                let stashed = stash(places.mods_path, &item.key, name, source)?;
+                let stashed = stash(places.mods_path, &item.folder, name, source)?;
                 links.push((stashed, folder.join(name)));
             }
             ops.push(Op::ModFolder {
@@ -607,7 +627,7 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
             let json = places
                 .data
                 .join("mods")
-                .join(&item.key)
+                .join(&item.folder)
                 .join("deployed-modio.json");
             if let Some(parent) = json.parent() {
                 fs::create_dir_all(parent).context(|| "Cannot create the mod's data folder")?;
@@ -877,8 +897,8 @@ pub fn installed_ids(folder: &Path) -> Vec<i64> {
     ids
 }
 
-fn stash(mods_path: &str, key: &str, name: &str, source: &Path) -> Result<PathBuf> {
-    let dest = Path::new(mods_path).join(STASH).join(key).join(name);
+fn stash(mods_path: &str, folder: &str, name: &str, source: &Path) -> Result<PathBuf> {
+    let dest = Path::new(mods_path).join(STASH).join(folder).join(name);
     let stamp = |p: &Path| {
         let meta = p.metadata().ok()?;
         Some((meta.len(), meta.modified().ok()?))
@@ -894,10 +914,10 @@ fn stash(mods_path: &str, key: &str, name: &str, source: &Path) -> Result<PathBu
     Ok(dest)
 }
 
-/// Removes the prepared copies of a mod's paks.
-pub fn clear_stash(mods_path: &str, key: &str) {
-    if !mods_path.is_empty() && !key.is_empty() {
-        let _ = fs::remove_dir_all(Path::new(mods_path).join(STASH).join(key));
+/// Removes the prepared copies of a version's paks.
+pub fn clear_stash(mods_path: &str, folder: &str) {
+    if !mods_path.is_empty() && !folder.is_empty() {
+        let _ = fs::remove_dir_all(Path::new(mods_path).join(STASH).join(folder));
     }
 }
 

@@ -14,6 +14,7 @@ use std::time::Duration;
 const FILE: &str = "state.json";
 const CODE_PREFIX: &str = "SNOWMAN1:";
 const MAX_CODE: u64 = 4 << 20;
+const NOT_INSTALLED: &str = "That mod is no longer installed.";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -21,8 +22,30 @@ pub struct Library {
     pub settings: Settings,
     pub profiles: Vec<Profile>,
     pub active_profile_id: String,
+    /// Every installed version of every mod.
     pub mods: Vec<LibraryMod>,
+    /// Folders of versions that are no longer installed, until they have been deleted.
+    pub discarded: Vec<String>,
     pub email: String,
+}
+
+/// Which profiles an installed version goes to.
+#[derive(Clone, Copy, Debug)]
+pub enum Reach<'a> {
+    /// The newest version. Every profile that has the mod gets it, except where it is pinned, and
+    /// this one gets it even if it does not have the mod yet.
+    Update(Option<&'a str>),
+    /// A particular version, for this profile alone. Also pins it, unpins it, or leaves that as it is.
+    Only(&'a str, Option<bool>),
+}
+
+/// Where a version's files are kept, below `mods`.
+pub fn version_folder(key: &str, file_id: i64) -> String {
+    if file_id > 0 {
+        format!("{key}@{file_id}")
+    } else {
+        key.into()
+    }
 }
 
 fn now() -> String {
@@ -85,7 +108,31 @@ impl Library {
         if library.profile(&library.active_profile_id).is_none() {
             library.active_profile_id = library.profiles[0].id.clone();
         }
+        library.settle_versions(data);
         Ok(library)
+    }
+
+    /// Brings a library from before there were versions up to date. Its mods are in folders named
+    /// after their keys, and its profiles do not say which version they use: the only one there is.
+    fn settle_versions(&mut self, data: &Path) {
+        for item in self.mods.iter_mut().filter(|m| m.folder.is_empty()) {
+            let folder = version_folder(&item.key, item.file_id);
+            // The second case: an older SnowMan saved the library of a newer one.
+            let has_old_folder = data.join("mods").join(&item.key).exists();
+            item.folder = match data.join("mods").join(&folder).exists() {
+                true if !has_old_folder => folder,
+                _ => item.key.clone(),
+            };
+        }
+        let mut profiles = std::mem::take(&mut self.profiles);
+        for entry in profiles.iter_mut().flat_map(|p| &mut p.mods) {
+            if self.find(&entry.key, entry.file_id).is_none() {
+                if let Some(item) = self.newest(&entry.key) {
+                    entry.file_id = item.file_id;
+                }
+            }
+        }
+        self.profiles = profiles;
     }
 
     pub fn save(&self, data: &Path) -> Result<()> {
@@ -93,8 +140,32 @@ impl Library {
         crate::deploy::write_atomic(&data.join(FILE), &bytes)
     }
 
-    pub fn find(&self, key: &str) -> Option<&LibraryMod> {
-        self.mods.iter().find(|m| m.key == key)
+    pub fn find(&self, key: &str, file_id: i64) -> Option<&LibraryMod> {
+        self.mods
+            .iter()
+            .find(|m| m.key == key && m.file_id == file_id)
+    }
+
+    /// The newest installed version of a mod.
+    pub fn newest(&self, key: &str) -> Option<&LibraryMod> {
+        self.mods
+            .iter()
+            .filter(|m| m.key == key)
+            .max_by_key(|m| m.file_id)
+    }
+
+    fn entry(&self, id: &str, key: &str) -> Option<&ProfileMod> {
+        self.profile(id)?.mods.iter().find(|m| m.key == key)
+    }
+
+    /// The version that a profile uses.
+    pub fn used_by(&self, id: &str, key: &str) -> Option<&LibraryMod> {
+        self.find(key, self.entry(id, key)?.file_id)
+    }
+
+    fn used_by_active(&self, key: &str) -> Result<&LibraryMod> {
+        self.used_by(&self.active().id, key)
+            .ok_or_else(|| NOT_INSTALLED.into())
     }
 
     pub fn profile(&self, id: &str) -> Option<&Profile> {
@@ -102,8 +173,11 @@ impl Library {
     }
 
     pub fn is_in_profile(&self, id: &str, key: &str) -> bool {
-        self.profile(id)
-            .is_some_and(|p| p.mods.iter().any(|m| m.key == key))
+        self.entry(id, key).is_some()
+    }
+
+    pub fn is_pinned(&self, id: &str, key: &str) -> bool {
+        self.entry(id, key).is_some_and(|m| m.pinned)
     }
 
     fn profile_mut(&mut self, id: &str) -> Result<&mut Profile> {
@@ -159,8 +233,11 @@ impl Library {
         if self.profiles.len() < 2 {
             return Err("You need at least one profile.".into());
         }
-        self.profile_mut(id)?;
+        let mods = std::mem::take(&mut self.profile_mut(id)?.mods);
         self.profiles.retain(|p| p.id != id);
+        for entry in mods {
+            self.prune(&entry.key);
+        }
         if self.active_profile_id == id {
             self.active_profile_id = self.profiles[0].id.clone();
         }
@@ -172,18 +249,113 @@ impl Library {
         plan.strategy != Strategy::Unsupported && !plan.opt_in
     }
 
-    /// Adds a library mod to a profile, at the end of the load order.
+    /// Adds a mod to a profile, at the end of the load order and in the newest version there is here.
     pub fn add_to_profile(&mut self, id: &str, key: &str) -> Result<()> {
-        let item = self.find(key).ok_or("That mod is no longer installed.")?;
-        let enabled = Self::starts_enabled(&item.plan);
-        let profile = self.profile_mut(id)?;
-        if profile.mods.iter().all(|m| m.key != key) {
-            profile.mods.push(ProfileMod {
-                key: key.into(),
-                enabled,
-                selected: None,
-            });
+        self.profile_mut(id)?;
+        if self.is_in_profile(id, key) {
+            return Ok(());
         }
+        let newest = self.newest(key).ok_or(NOT_INSTALLED)?.file_id;
+        self.place(key, newest, Reach::Only(id, None))
+    }
+
+    /// Points profiles to an installed version. Choices made for another one are kept where they
+    /// still exist.
+    pub fn place(&mut self, key: &str, file_id: i64, reach: Reach) -> Result<()> {
+        let plan = self.find(key, file_id).ok_or(NOT_INSTALLED)?.plan.clone();
+        for profile in &mut self.profiles {
+            let (is_target, pin) = match reach {
+                Reach::Update(id) => (id == Some(&*profile.id), None),
+                Reach::Only(id, pin) => (id == profile.id, pin),
+            };
+            let Some(entry) = profile.mods.iter_mut().find(|m| m.key == key) else {
+                if is_target {
+                    profile.mods.push(ProfileMod {
+                        key: key.into(),
+                        file_id,
+                        pinned: pin.unwrap_or(false),
+                        enabled: Self::starts_enabled(&plan),
+                        selected: None,
+                    });
+                }
+                continue;
+            };
+            let moves = match reach {
+                Reach::Update(_) => !entry.pinned && (is_target || entry.file_id < file_id),
+                Reach::Only(..) => is_target,
+            };
+            if moves && entry.file_id != file_id {
+                let old = self
+                    .mods
+                    .iter()
+                    .find(|m| m.key == key && m.file_id == entry.file_id);
+                carry_over(entry, old.map(|m| &m.plan), &plan);
+                entry.file_id = file_id;
+            }
+            if let Some(pin) = pin.filter(|_| is_target) {
+                entry.pinned = pin;
+            }
+        }
+        self.prune(key);
+        Ok(())
+    }
+
+    /// Discards the versions of a mod that no profile uses. If none is used at all, the newest one
+    /// stays: it may come from a file that the player no longer has.
+    fn prune(&mut self, key: &str) {
+        let used: Vec<i64> = self
+            .profiles
+            .iter()
+            .flat_map(|p| &p.mods)
+            .filter(|m| m.key == key)
+            .map(|m| m.file_id)
+            .collect();
+        let newest = self.newest(key).map(|m| m.file_id);
+        self.discard_mods(|item| {
+            let is_needed = if used.is_empty() {
+                newest == Some(item.file_id)
+            } else {
+                used.contains(&item.file_id)
+            };
+            item.key == key && !is_needed
+        });
+    }
+
+    fn discard_mods(&mut self, is_surplus: impl Fn(&LibraryMod) -> bool) {
+        let (gone, kept) = std::mem::take(&mut self.mods)
+            .into_iter()
+            .partition(is_surplus);
+        self.mods = kept;
+        for item in gone {
+            self.discard(item.folder);
+        }
+    }
+
+    /// Has a folder deleted, unless a version that is still installed is in it.
+    fn discard(&mut self, folder: String) {
+        if !self.uses_folder(&folder) && !self.discarded.contains(&folder) {
+            self.discarded.push(folder);
+        }
+    }
+
+    pub fn uses_folder(&self, folder: &str) -> bool {
+        self.mods.iter().any(|m| m.folder == folder)
+    }
+
+    /// Keeps the active profile's version of a mod out of reach of updates, or ends that.
+    pub fn set_pinned(&mut self, key: &str, pinned: bool) -> Result<()> {
+        if self.used_by_active(key)?.modio_id <= 0 {
+            return Err("Only mods from mod.io have versions to pin.".into());
+        }
+        for entry in self.active_mut().mods.iter_mut().filter(|m| m.key == key) {
+            entry.pinned = pinned;
+        }
+        Ok(())
+    }
+
+    pub fn remove_from_profile(&mut self, id: &str, key: &str) -> Result<()> {
+        self.profile_mut(id)?.mods.retain(|m| m.key != key);
+        self.prune(key);
         Ok(())
     }
 
@@ -199,16 +371,15 @@ impl Library {
     }
 
     pub fn is_enabled(&self, id: &str, key: &str) -> bool {
-        self.profile(id)
-            .is_some_and(|p| p.mods.iter().any(|m| m.key == key && m.enabled))
+        self.entry(id, key).is_some_and(|m| m.enabled)
     }
 
-    /// Puts a mod from a shared profile at the end of a profile, with the other player's choices.
+    /// Moves a mod from a shared profile to the end of a profile, with the other player's choices.
     /// Returns whether it was left off although it was on for the other player: a mod that can do harm
     /// is only ever turned on by the user, and one that cannot be installed never is.
     pub fn add_shared(&mut self, id: &str, key: &str, shared: &SharedMod) -> Result<SharedOutcome> {
-        self.add_to_profile(id, key)?;
-        let item = self.find(key).ok_or("That mod is no longer installed.")?;
+        let item = self.used_by(id, key).ok_or(NOT_INSTALLED)?;
+        let file_id = item.file_id;
         let enabled = shared.enabled && Self::starts_enabled(&item.plan);
         let selected = shared
             .selected
@@ -220,6 +391,9 @@ impl Library {
         mods.retain(|m| m.key != key);
         mods.push(ProfileMod {
             key: key.into(),
+            file_id,
+            // Another version than the shared one is nobody's choice, so it is not kept on purpose.
+            pinned: shared.pinned && file_id == shared.file,
             enabled,
             selected,
         });
@@ -229,42 +403,47 @@ impl Library {
         })
     }
 
-    /// Adds or replaces a mod. Choices made for the old version are kept where they still exist.
-    pub fn put_mod(&mut self, item: LibraryMod) {
-        let old_plan = self.find(&item.key).map(|old| old.plan.clone());
-        let was_opt_in = old_plan.as_ref().is_some_and(|old| old.opt_in);
-        for profile in &mut self.profiles {
-            for entry in profile.mods.iter_mut().filter(|m| m.key == item.key) {
-                entry.selected = entry
-                    .selected
-                    .take()
-                    .and_then(|ids| renew_selection(old_plan.as_ref(), &item.plan, &ids));
-                let newly_risky = item.plan.opt_in && !was_opt_in;
-                if item.plan.strategy == Strategy::Unsupported || newly_risky {
-                    entry.enabled = false;
-                }
-            }
-        }
-        match self.mods.iter_mut().find(|m| m.key == item.key) {
-            Some(old) => *old = item,
-            None => self.mods.push(item),
+    /// Replaces an installed version's plan. Does nothing if that version has gone in the meantime.
+    pub fn renew_plan(&mut self, key: &str, file_id: i64, plan: InstallPlan) {
+        if let Some(item) = self.find(key, file_id).cloned() {
+            self.put_mod(LibraryMod { plan, ..item });
         }
     }
 
+    /// Adds an installed version, or replaces it if it is there already. `place` says who uses it.
+    pub fn put_mod(&mut self, item: LibraryMod) {
+        let same = |key: &str, file_id: i64| key == item.key && file_id == item.file_id;
+        let Some(at) = self.mods.iter().position(|m| same(&m.key, m.file_id)) else {
+            self.discarded.retain(|f| *f != item.folder);
+            self.mods.push(item);
+            return;
+        };
+        for profile in &mut self.profiles {
+            for entry in profile.mods.iter_mut() {
+                if same(&entry.key, entry.file_id) {
+                    carry_over(entry, Some(&self.mods[at].plan), &item.plan);
+                }
+            }
+        }
+        self.discarded.retain(|f| *f != item.folder);
+        let old = std::mem::replace(&mut self.mods[at], item);
+        self.discard(old.folder);
+    }
+
     pub fn remove_mod(&mut self, key: &str) {
-        self.mods.retain(|m| m.key != key);
+        self.discard_mods(|m| m.key == key);
         for profile in &mut self.profiles {
             profile.mods.retain(|m| m.key != key);
         }
     }
 
     pub fn set_enabled(&mut self, key: &str, enabled: bool) -> Result<()> {
-        let item = self.find(key).ok_or("That mod is no longer installed.")?;
+        let active = self.active().id.clone();
+        self.add_to_profile(&active, key)?;
+        let item = self.used_by_active(key)?;
         if enabled && item.plan.strategy == Strategy::Unsupported {
             return Err(format!("{} cannot be installed automatically.", item.name));
         }
-        let active = self.active().id.clone();
-        self.add_to_profile(&active, key)?;
         for entry in self.active_mut().mods.iter_mut().filter(|m| m.key == key) {
             entry.enabled = enabled;
         }
@@ -273,19 +452,22 @@ impl Library {
 
     /// Mods that can do harm are only ever turned on one by one.
     pub fn set_all_enabled(&mut self, enabled: bool) {
-        let safe: Vec<String> = self
+        let safe: Vec<(String, i64)> = self
             .mods
             .iter()
             .filter(|m| Self::starts_enabled(&m.plan))
-            .map(|m| m.key.clone())
+            .map(|m| (m.key.clone(), m.file_id))
             .collect();
         for entry in &mut self.active_mut().mods {
-            entry.enabled = enabled && (entry.enabled || safe.contains(&entry.key));
+            let is_safe = safe
+                .iter()
+                .any(|(key, file_id)| *key == entry.key && *file_id == entry.file_id);
+            entry.enabled = enabled && (entry.enabled || is_safe);
         }
     }
 
     pub fn set_selection(&mut self, key: &str, selected: Option<&[String]>) -> Result<()> {
-        let item = self.find(key).ok_or("That mod is no longer installed.")?;
+        let item = self.used_by_active(key)?;
         let selected = selected.and_then(|ids| valid_selection(&item.plan, ids));
         for entry in self.active_mut().mods.iter_mut().filter(|m| m.key == key) {
             entry.selected.clone_from(&selected);
@@ -312,12 +494,13 @@ impl Library {
                 .mods
                 .iter()
                 .filter_map(|entry| {
-                    let item = self.find(&entry.key)?;
+                    let item = self.find(&entry.key, entry.file_id)?;
                     Some(SharedMod {
                         id: item.modio_id,
                         name: item.name.clone(),
                         file: item.file_id,
                         version: item.version.clone(),
+                        pinned: entry.pinned,
                         enabled: entry.enabled,
                         selected: spell_out_selection(&item.plan, entry.selected.as_deref()),
                     })
@@ -369,7 +552,20 @@ fn spell_out_selection(plan: &InstallPlan, selected: Option<&[String]>) -> Optio
     valid_selection(plan, &on)
 }
 
-/// Carries a selection over to a new version of a mod: what is new or renamed gets its default.
+/// Fits an entry's choices to another version of its mod. One that can do harm, unlike the version
+/// before, is switched off.
+fn carry_over(entry: &mut ProfileMod, old: Option<&InstallPlan>, new: &InstallPlan) {
+    entry.selected = entry
+        .selected
+        .take()
+        .and_then(|ids| renew_selection(old, new, &ids));
+    let newly_risky = new.opt_in && !old.is_some_and(|old| old.opt_in);
+    if new.strategy == Strategy::Unsupported || newly_risky {
+        entry.enabled = false;
+    }
+}
+
+/// Carries a selection over to another version of a mod: what is new or renamed gets its default.
 fn renew_selection(
     old: Option<&InstallPlan>,
     new: &InstallPlan,
@@ -436,6 +632,9 @@ pub struct SharedMod {
     pub file: i64,
     #[serde(default)]
     pub version: String,
+    /// The other player keeps this version on purpose. Absent in codes from before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<Vec<String>>,
@@ -469,6 +668,7 @@ mod tests {
             author: String::new(),
             modio_id,
             file_id: 1,
+            folder: key.into(),
             version: String::new(),
             thumbnail_url: String::new(),
             profile_url: String::new(),
@@ -555,9 +755,12 @@ mod tests {
             name: String::new(),
             file: 1,
             version: String::new(),
+            pinned: false,
             enabled: true,
             selected: Some(vec!["y".into()]),
         };
+        l.add_to_profile(&new, "a").unwrap();
+        l.add_to_profile(&new, "b").unwrap();
         let added = l.add_shared(&new, "a", &shared).unwrap();
         assert!(!added.is_left_off && !added.options_differ);
         let added = l.add_shared(&new, "b", &shared).unwrap();
@@ -690,5 +893,199 @@ mod tests {
             Library::load(dir.path()).unwrap().active_profile_id,
             l.active_profile_id
         );
+    }
+
+    /// Three profiles that use version 1 of mod "a": the first, "Two" and "Three".
+    fn three_profiles() -> (Library, [String; 3]) {
+        let mut l = library();
+        let first = l.active_profile_id.clone();
+        l.duplicate_profile(&first, "Two").unwrap();
+        let second = l.active_profile_id.clone();
+        l.duplicate_profile(&first, "Three").unwrap();
+        let third = l.active_profile_id.clone();
+        l.select_profile(&first).unwrap();
+        (l, [first, second, third])
+    }
+
+    fn version(key: &str, file_id: i64) -> LibraryMod {
+        LibraryMod {
+            file_id,
+            folder: version_folder(key, file_id),
+            ..item(
+                key,
+                1,
+                Strategy::PakOverlay,
+                &[("x", "g"), ("y", "g"), ("z", "")],
+            )
+        }
+    }
+
+    fn files(l: &Library, profiles: &[String], key: &str) -> Vec<i64> {
+        let file = |id: &String| l.entry(id, key).map_or(-1, |m| m.file_id);
+        profiles.iter().map(file).collect()
+    }
+
+    fn versions(l: &Library, key: &str) -> Vec<i64> {
+        let mods = l.mods.iter().filter(|m| m.key == key);
+        mods.map(|m| m.file_id).collect()
+    }
+
+    #[test]
+    fn an_update_reaches_every_profile_that_did_not_pin() {
+        let (mut l, ids) = three_profiles();
+        l.select_profile(&ids[1]).unwrap();
+        l.set_pinned("a", true).unwrap();
+        l.put_mod(version("a", 5));
+        l.place("a", 5, Reach::Update(Some(&ids[0]))).unwrap();
+        assert_eq!(files(&l, &ids, "a"), [5, 1, 5]);
+        assert_eq!(versions(&l, "a"), [1, 5]);
+        assert!(l.discarded.is_empty(), "the pinned version is still in use");
+
+        // Unpinned again, it stays where it is until the next update.
+        l.set_pinned("a", false).unwrap();
+        assert_eq!(files(&l, &ids, "a"), [5, 1, 5]);
+        l.place("a", 5, Reach::Update(None)).unwrap();
+        assert_eq!(files(&l, &ids, "a"), [5, 5, 5]);
+        assert_eq!(versions(&l, "a"), [5]);
+        assert_eq!(l.discarded, ["a"]);
+    }
+
+    #[test]
+    fn an_update_never_moves_a_pinned_mod_or_goes_back() {
+        let (mut l, ids) = three_profiles();
+        l.set_pinned("a", true).unwrap();
+        l.put_mod(version("a", 9));
+        l.place("a", 9, Reach::Only(&ids[2], None)).unwrap();
+        l.put_mod(version("a", 5));
+        // Pinned while the update was being downloaded.
+        l.place("a", 5, Reach::Update(Some(&ids[0]))).unwrap();
+        assert_eq!(files(&l, &ids, "a"), [1, 5, 9]);
+    }
+
+    #[test]
+    fn choosing_a_version_is_for_one_profile() {
+        let (mut l, ids) = three_profiles();
+        l.put_mod(version("a", 5));
+        l.place("a", 5, Reach::Only(&ids[0], Some(true))).unwrap();
+        assert_eq!(files(&l, &ids, "a"), [5, 1, 1]);
+        assert!(l.is_pinned(&ids[0], "a") && !l.is_pinned(&ids[1], "a"));
+        // Choosing again leaves the pin alone unless told otherwise.
+        l.put_mod(version("a", 6));
+        l.place("a", 6, Reach::Only(&ids[0], None)).unwrap();
+        assert_eq!(files(&l, &ids, "a"), [6, 1, 1]);
+        assert!(l.is_pinned(&ids[0], "a"));
+        assert_eq!(versions(&l, "a"), [1, 6]);
+        assert_eq!(l.discarded, ["a@5"]);
+        // What is installed again is not deleted.
+        l.put_mod(version("a", 5));
+        assert!(l.discarded.is_empty());
+    }
+
+    #[test]
+    fn options_follow_an_entry_to_an_older_version() {
+        let ids = |v: &[&str]| -> Vec<String> { v.iter().map(|s| (*s).to_string()).collect() };
+        let mut l = library();
+        let active = l.active_profile_id.clone();
+        l.set_selection("a", Some(&ids(&["y", "z"]))).unwrap();
+        let mut old = version("a", 2);
+        old.plan.components.retain(|c| c.id != "z");
+        l.put_mod(old);
+        l.place("a", 2, Reach::Only(&active, Some(true))).unwrap();
+        assert_eq!(l.active().mods[0].selected, Some(ids(&["y"])));
+
+        let mut risky = version("a", 3);
+        risky.plan.opt_in = true;
+        l.put_mod(risky);
+        assert!(l.active().mods[0].enabled);
+        l.place("a", 3, Reach::Only(&active, None)).unwrap();
+        assert!(!l.active().mods[0].enabled);
+    }
+
+    #[test]
+    fn versions_that_nobody_uses_are_discarded() {
+        let (mut l, ids) = three_profiles();
+        l.put_mod(version("a", 5));
+        l.place("a", 5, Reach::Only(&ids[2], Some(true))).unwrap();
+        l.delete_profile(&ids[2]).unwrap();
+        assert_eq!(versions(&l, "a"), [1]);
+        assert_eq!(l.discarded, ["a@5"]);
+
+        // The last version of a mod stays, also when no profile has it: it may be a local file.
+        l.remove_from_profile(&ids[0], "a").unwrap();
+        assert_eq!(files(&l, &ids[..2], "a"), [-1, 1]);
+        l.remove_from_profile(&ids[1], "a").unwrap();
+        assert_eq!(versions(&l, "a"), [1]);
+        // A profile that has gone in the meantime gets nothing.
+        l.put_mod(version("a", 7));
+        l.place("a", 7, Reach::Update(Some("gone"))).unwrap();
+        assert_eq!(versions(&l, "a"), [7]);
+
+        l.add_to_profile(&ids[1], "a").unwrap();
+        l.put_mod(version("a", 8));
+        l.place("a", 8, Reach::Only(&ids[0], None)).unwrap();
+        l.remove_mod("a");
+        assert_eq!(files(&l, &ids[..2], "a"), [-1, -1]);
+        assert!(versions(&l, "a").is_empty());
+        assert_eq!(l.discarded, ["a@5", "a", "a@7", "a@8"]);
+    }
+
+    #[test]
+    fn a_copy_of_a_profile_has_the_same_versions_and_pins() {
+        let mut l = library();
+        let first = l.active_profile_id.clone();
+        l.set_pinned("a", true).unwrap();
+        l.duplicate_profile(&first, "Copy").unwrap();
+        assert!(l.is_pinned(&l.active_profile_id, "a"));
+        // "c" is a local mod, which has no other versions.
+        assert!(l.set_pinned("c", true).is_err());
+        assert!(l.set_pinned("nope", true).is_err());
+    }
+
+    #[test]
+    fn a_shared_code_carries_versions_and_pins() {
+        let mut l = library();
+        let id = l.active_profile_id.clone();
+        l.set_pinned("a", true).unwrap();
+        l.put_mod(version("b", 5));
+        l.place("b", 5, Reach::Update(Some(&id))).unwrap();
+        let shared = read_profile_code(&l.export_profile(&id).unwrap()).unwrap();
+        let sent: Vec<_> = shared.mods.iter().map(|m| (m.file, m.pinned)).collect();
+        assert_eq!(sent[..2], [(1, true), (5, false)]);
+        // An older SnowMan never wrote the field.
+        let old = r#"{"id":5,"name":"M","file":3,"enabled":true}"#;
+        assert!(!serde_json::from_str::<SharedMod>(old).unwrap().pinned);
+
+        let new = l.add_profile("Shared", Vec::new()).unwrap();
+        for (key, shared) in ["a", "b"].into_iter().zip(&shared.mods) {
+            l.add_to_profile(&new, key).unwrap();
+            l.add_shared(&new, key, shared).unwrap();
+        }
+        assert!(l.is_pinned(&new, "a") && !l.is_pinned(&new, "b"));
+    }
+
+    #[test]
+    fn a_library_from_before_there_were_versions_is_understood() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = library();
+        let active = old.active_profile_id.clone();
+        old.set_selection("a", Some(&["y".to_string()])).unwrap();
+        let mut json = serde_json::to_value(&old).unwrap();
+        json.as_object_mut().unwrap().remove("discarded");
+        for item in json["mods"].as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("folder");
+        }
+        for entry in json["profiles"][0]["mods"].as_array_mut().unwrap() {
+            entry.as_object_mut().unwrap().remove("fileId");
+            entry.as_object_mut().unwrap().remove("pinned");
+        }
+        fs::write(dir.path().join(FILE), json.to_string()).unwrap();
+
+        let l = Library::load(dir.path()).unwrap();
+        assert_eq!(l.active().mods, old.active().mods);
+        assert_eq!(l.used_by(&active, "a").unwrap().folder, "a");
+        l.save(dir.path()).unwrap();
+        let again = Library::load(dir.path()).unwrap();
+        assert_eq!(again.active().mods, old.active().mods);
+        assert!(!dir.path().join("state.damaged.json").exists());
     }
 }
