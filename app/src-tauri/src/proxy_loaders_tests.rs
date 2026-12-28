@@ -75,6 +75,7 @@ impl World {
             &self.mods,
             &self.bin(),
             &HashSet::new(),
+            &[],
         )
     }
 }
@@ -185,7 +186,13 @@ fn a_name_that_is_in_use_is_not_given_again() {
     assert_eq!(settled.conflicts, [("dinput8.dll".into(), vec![0, 2])]);
     fs::remove_file(world.bin().join("winmm.dll")).unwrap();
     let taken = HashSet::from(["winmm.dll".to_string()]);
-    let settled = settle(world.loaders.clone(), &world.mods, &world.bin(), &taken);
+    let settled = settle(
+        world.loaders.clone(),
+        &world.mods,
+        &world.bin(),
+        &taken,
+        &[],
+    );
     assert_eq!(settled.conflicts.len(), 1);
 }
 
@@ -197,7 +204,7 @@ fn two_that_could_both_move_do_not_both_move() {
     let settled = world.settle();
     assert_eq!(
         names(&world, &settled),
-        ["Cargo: powrprof.dll", "Walk: version.dll"]
+        ["Cargo: version.dll", "Walk: winmm.dll"]
     );
     assert_eq!(settled.notes.len(), 1);
 }
@@ -408,14 +415,14 @@ fn a_newer_loader_of_the_player_is_used() {
     assert!(settled.loaders.is_empty() && settled.warnings.is_empty());
     assert!(settled.notes[0].contains("newer version"));
 
-    // Another mod needs the name. The loader still runs, from the mod's copy.
+    // Another mod needs the name. The loader still runs, but from the mod's older copy.
     world.add("Map", "dinput8.dll", &asi_loader(&[]), "");
     let settled = world.settle();
     assert_eq!(
         names(&world, &settled),
         ["Map: dinput8.dll", "Walk: version.dll"]
     );
-    assert!(settled.warnings.is_empty());
+    assert!(settled.warnings[0].contains("older version"));
 }
 
 #[test]
@@ -434,6 +441,141 @@ fn nothing_moves_if_a_library_of_the_game_cannot_be_read() {
         .unwrap();
     assert_eq!(world.settle().conflicts.len(), 1);
     drop(held);
+}
+
+#[test]
+fn of_several_the_last_mod_wins_also_if_it_brings_a_copy() {
+    let mut world = World::new();
+    world.add("Map", "dinput8.dll", &asi_loader(&[]), "");
+    world.add("Gearbox", "dinput8.dll", &library(&[DINPUT]), "");
+    world.add("Other map", "dinput8.dll", &asi_loader(&[]), "");
+    let settled = world.settle();
+    assert_eq!(names(&world, &settled), ["Other map: dinput8.dll"]);
+    assert_eq!(settled.conflicts, [("dinput8.dll".into(), vec![1, 0, 2])]);
+}
+
+#[test]
+fn versions_that_a_newer_one_replaces_are_no_conflict() {
+    let versions = [
+        library(&[DINPUT, &["Mark"]]),
+        write_library(&[DINPUT, &["Mark"]].concat(), &[], b"built again"),
+        library(&[DINPUT, &["Mark", "New"]]),
+    ];
+    for order in [[0, 1, 2], [2, 0, 1], [0, 2, 1]] {
+        let mut world = World::new();
+        for at in order {
+            world.add(&format!("V{at}"), "dinput8.dll", &versions[at], "");
+        }
+        let settled = world.settle();
+        assert_eq!(names(&world, &settled), ["V2: dinput8.dll"]);
+        assert!(settled.conflicts.is_empty(), "{order:?}");
+        assert_eq!(settled.notes.len(), 1);
+    }
+}
+
+#[test]
+fn what_tools_add_to_a_library_does_not_make_two_the_same() {
+    for tool in [
+        "DotNetRuntimeDebugHeader",
+        "_cgo_dummy_export",
+        "DetourFinishHelperProcess",
+    ] {
+        let mut world = World::new();
+        world.add("P", "dinput8.dll", &library(&[DINPUT, &[tool]]), "");
+        world.add(
+            "Q",
+            "dinput8.dll",
+            &library(&[DINPUT, VERSION, &[tool]]),
+            "version.dll",
+        );
+        assert_eq!(world.settle().loaders.len(), 2);
+    }
+}
+
+#[test]
+fn as_many_as_possible_are_installed_in_every_load_order() {
+    let mods = [
+        ("A", library(&[DINPUT, VERSION, &["A"]]), "version.dll"),
+        ("B", library(&[DINPUT, VERSION, &["B"]]), "version.dll"),
+        ("C", library(&[DINPUT, WINMM, &["C"]]), "winmm.dll"),
+    ];
+    let mut results = HashSet::new();
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut world = World::new();
+        for at in order {
+            let (name, bytes, readme) = &mods[at];
+            world.add(name, "dinput8.dll", bytes, readme);
+        }
+        let settled = world.settle();
+        assert_eq!(settled.loaders.len(), 3, "{order:?}");
+        assert!(settled.conflicts.is_empty());
+        results.insert(names(&world, &settled));
+    }
+    assert_eq!(results.len(), 1, "the order makes no difference");
+}
+
+#[test]
+fn the_name_of_the_players_newer_loader_is_left_to_it() {
+    let newer = library(&[DINPUT, VERSION, WINMM, &["GarageStatsLoader", "New"]]);
+    for walk_first in [true, false] {
+        let mut world = World::new();
+        fs::write(world.bin().join("dinput8.dll"), &newer).unwrap();
+        if walk_first {
+            world.add("Walk", "dinput8.dll", &walk(), WALK_README);
+        }
+        world.add("Cargo", "dinput8.dll", &cargo(), CARGO_README);
+        if !walk_first {
+            world.add("Walk", "dinput8.dll", &walk(), WALK_README);
+        }
+        let settled = world.settle();
+        assert_eq!(names(&world, &settled), ["Cargo: powrprof.dll"]);
+        assert!(settled.warnings.is_empty() && settled.conflicts.is_empty());
+    }
+
+    // It also wins with the mod that needs it, and the mod that loses is named.
+    let mut world = World::new();
+    fs::write(world.bin().join("dinput8.dll"), &newer).unwrap();
+    world.add("Gearbox", "dinput8.dll", &library(&[DINPUT]), "");
+    world.add("Walk", "dinput8.dll", &walk(), "");
+    let settled = world.settle();
+    assert!(settled.loaders.is_empty());
+    assert_eq!(settled.conflicts, [("dinput8.dll".into(), vec![0, 1])]);
+}
+
+#[test]
+fn a_loader_must_also_have_what_the_mods_need() {
+    let mut world = World::new();
+    world.add("Map", "dinput8.dll", &asi_loader(&[]), "");
+    world.add("Walk", "dinput8.dll", &walk(), WALK_README);
+    let part = world.dir.path().join("Part.dll");
+    let needs = |function: &str| write_library(&[], &[("version.dll", &[function])], b"");
+    let settle_with_part = |world: &World| {
+        let loaders = world.loaders.clone();
+        let parts = [part.clone()];
+        settle(loaders, &world.mods, &world.bin(), &HashSet::new(), &parts)
+    };
+    fs::write(&part, needs("VerQueryValueW")).unwrap();
+    assert_eq!(
+        names(&world, &settle_with_part(&world))[1],
+        "Walk: version.dll"
+    );
+    fs::write(&part, needs("VerFindFileW")).unwrap();
+    assert_eq!(
+        names(&world, &settle_with_part(&world))[1],
+        "Walk: winmm.dll"
+    );
+
+    // The same goes for the loaders themselves.
+    let other = write_library(DINPUT, &[("version.dll", &["VerFindFileW"])], b"");
+    world.add("Gearbox", "xinput1_3.dll", &other, "");
+    assert_eq!(names(&world, &world.settle())[2], "Walk: winmm.dll");
 }
 
 /// Checks the rules on the real files. Only reads them.

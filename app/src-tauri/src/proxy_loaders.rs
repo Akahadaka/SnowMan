@@ -32,7 +32,7 @@ const MAX_TEXTS: usize = 200;
 const TEXT_DEPTH: usize = 3;
 
 /// What compilers and drivers put into libraries. It does not tell programs apart.
-const COMMON_EXPORTS: [&str; 9] = [
+const COMMON_EXPORTS: [&str; 12] = [
     "DllMain",
     "DllEntryPoint",
     "_fltused",
@@ -42,6 +42,9 @@ const COMMON_EXPORTS: [&str; 9] = [
     "memset",
     "NvOptimusEnablement",
     "AmdPowerXpressRequestHighPerformance",
+    "DotNetRuntimeDebugHeader",
+    "_cgo_dummy_export",
+    "DetourFinishHelperProcess",
 ];
 
 /// The functions of Windows' own libraries, which loaders pass on.
@@ -88,6 +91,8 @@ struct Program {
     /// Functions that only this program has.
     marks: BTreeSet<String>,
     is_asi_loader: bool,
+    /// Libraries that it needs itself. Under one of these names it would get itself.
+    needs: BTreeSet<String>,
 }
 
 impl Program {
@@ -99,6 +104,8 @@ impl Program {
             .filter(|e| !COMMON_EXPORTS.contains(&e.as_str()) && !SYSTEM_EXPORTS.contains(*e))
             .cloned()
             .collect();
+        let needs = pe::imports(&bytes).unwrap_or_default();
+        let needs = needs.into_keys().collect();
         let lower = bytes.to_ascii_lowercase();
         let wide: Vec<u8> = ASI_LOADER
             .encode_utf16()
@@ -111,6 +118,7 @@ impl Program {
             exports,
             marks,
             is_asi_loader,
+            needs,
         })
     }
 
@@ -137,6 +145,8 @@ fn contains(bytes: &[u8], part: &[u8]) -> bool {
 /// What the game needs from the libraries whose names loaders take. Read only when it is asked for.
 struct Game<'a> {
     bin: &'a Path,
+    /// The libraries of the mods. They get the same files as the game.
+    mod_libraries: Vec<PathBuf>,
     needs: OnceCell<Needs>,
 }
 
@@ -152,15 +162,16 @@ impl Game<'_> {
         // Only what the program itself asks for is loaded for certain, and in time.
         let mut needs = read(&self.bin.join(PROCESS_NAME))?;
         needs.retain(|name, _| NEW_NAMES.contains(&name.as_str()));
-        // The game's other libraries then get the same file.
+        // All other libraries then get the same file.
+        let mut libraries = self.mod_libraries.clone();
         for entry in fs::read_dir(self.bin).ok()? {
             let path = entry.ok()?.path();
-            if !path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("dll"))
-            {
-                continue;
+            let extension = path.extension();
+            if extension.is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
+                libraries.push(path);
             }
+        }
+        for path in libraries {
             for (name, functions) in read(&path)? {
                 if let Some(known) = needs.get_mut(&name) {
                     *known = match (known.take(), functions) {
@@ -175,7 +186,8 @@ impl Game<'_> {
 
     fn accepts(&self, program: &Program, name: &str) -> bool {
         let functions = self.needs().get(name).and_then(Option::as_ref);
-        functions.is_some_and(|f| !f.is_empty() && f.is_subset(&program.exports))
+        let fits = |f: &BTreeSet<String>| !f.is_empty() && f.is_subset(&program.exports);
+        !program.needs.contains(name) && functions.is_some_and(fits)
     }
 }
 
@@ -235,17 +247,17 @@ fn has_companion(item: &DeployMod, loader: &str) -> bool {
 
 /// A loader, and every mod that brings it, in whatever version.
 struct Entry {
+    /// The copy that is used.
     loader: Loader,
     program: Program,
+    /// The versions that are not used.
+    others: Vec<Program>,
     writers: Vec<usize>,
-    /// The versions differ, and one of them is known to be the newest.
-    has_older: bool,
-    /// The versions differ, and only the load order says which one to use.
-    is_disputed: bool,
+    /// The names it can get, best first.
+    new_names: Vec<&'static str>,
 }
 
 impl Entry {
-    /// The names it can get, best first. `is_free` says which ones are still to be had.
     fn list_new_names(
         &self,
         mods: &[DeployMod],
@@ -277,44 +289,134 @@ impl Entry {
         names
     }
 
+    /// The place in the load order: that of the last mod that needs it.
+    fn rank(&self) -> usize {
+        self.writers.iter().copied().max().unwrap_or_default()
+    }
+
     /// The mods that bring it, the one whose copy is used last.
     fn list_writers(&self) -> Vec<usize> {
         let used = self.loader.writer;
         let others = self.writers.iter().copied().filter(|w| *w != used);
         others.chain([used]).collect()
     }
+
+    /// Whether nothing but the load order says which version to use.
+    fn is_disputed(&self) -> bool {
+        self.others
+            .iter()
+            .any(|other| !self.program.is_newer_than(other))
+    }
 }
 
-/// One name, and the loaders that cannot or need not get another.
+/// One name, and the different loaders that want it.
 struct Group {
     name: String,
+    entries: Vec<Entry>,
     /// The file that has the name in the game's folder. It is the player's own.
     own: Option<Program>,
-    /// The player's own loader is among the mods' and runs under another name.
-    is_own_moved: bool,
-    staying: Vec<Entry>,
 }
 
-/// Decides which name each loader gets. `taken` holds the other files that go beside the game.
+impl Group {
+    /// Which of the entries is the player's own loader, perhaps in another version.
+    fn find_own(&self) -> Option<usize> {
+        let own = self.own.as_ref()?;
+        self.entries.iter().position(|e| e.program.is_same_as(own))
+    }
+}
+
+/// Which entry gets each of `NEW_NAMES`, as positions of its group and in the group.
+type Moves = [Option<(usize, usize)>; NEW_NAMES.len()];
+
+/// How bad a choice is, the worst first. The smallest one is the best.
+type Cost = (usize, Vec<usize>, usize, usize, usize, Vec<String>);
+
+fn find_cost(groups: &[Group], moves: &Moves, mods: &[DeployMod]) -> Cost {
+    let is_moved = |at: (usize, usize)| moves.contains(&Some(at));
+    let mut lost = Vec::new();
+    let mut replaced = 0;
+    let mut own_moved = 0;
+    for (g, group) in groups.iter().enumerate() {
+        let staying = (0..group.entries.len()).filter(|&e| !is_moved((g, e)));
+        let mut ranks: Vec<usize> = staying.map(|e| group.entries[e].rank()).collect();
+        ranks.sort_unstable();
+        let is_replaced = ranks.pop().is_some();
+        lost.extend(ranks);
+        match group.find_own() {
+            Some(own) => own_moved += usize::from(is_moved((g, own))),
+            None => replaced += usize::from(group.own.is_some() && is_replaced),
+        }
+    }
+    // Rather an early mod than a late one, as everywhere.
+    lost.sort_unstable_by(|a, b| b.cmp(a));
+    let used = moves.iter().enumerate().filter(|(_, m)| m.is_some());
+    // The load order must not decide between choices that are equally good.
+    let moved = moves.iter().flatten();
+    let folders = moved.map(|&(g, e)| mods[groups[g].entries[e].loader.writer].folder.clone());
+    (
+        lost.len() + replaced,
+        lost,
+        used.clone().count(),
+        own_moved,
+        used.map(|(at, _)| at).sum(),
+        folders.collect(),
+    )
+}
+
+/// Tries every way to give the new names away. There are few, as there are only three names.
+fn choose_moves(groups: &[Group], mods: &[DeployMod]) -> Moves {
+    let options = |name: &'static str| {
+        let mut list = vec![None];
+        for (g, group) in groups.iter().enumerate() {
+            let fitting = |e: &&(usize, &Entry)| e.1.new_names.contains(&name);
+            let entries = group.entries.iter().enumerate().collect::<Vec<_>>();
+            list.extend(entries.iter().filter(fitting).map(|(e, _)| Some((g, *e))));
+        }
+        list
+    };
+    let [first, second, third] = NEW_NAMES.map(options);
+    let mut best = ([None; NEW_NAMES.len()], None);
+    for &a in &first {
+        for &b in &second {
+            for &c in &third {
+                let is_twice = |x: Option<_>, y: Option<_>| x.is_some() && x == y;
+                if is_twice(a, b) || is_twice(a, c) || is_twice(b, c) {
+                    continue;
+                }
+                let cost = find_cost(groups, &[a, b, c], mods);
+                if best.1.as_ref().is_none_or(|known| cost < *known) {
+                    best = ([a, b, c], Some(cost));
+                }
+            }
+        }
+    }
+    best.0
+}
+
+/// Decides which name each loader gets. `taken` holds the other files that go beside the game, and
+/// `libraries` the DLLs among them.
 pub fn settle(
     loaders: Vec<Loader>,
     mods: &[DeployMod],
     bin: &Path,
     taken: &HashSet<String>,
+    libraries: &[PathBuf],
 ) -> Settled {
     let mut settled = Settled::default();
+    let sources = loaders.iter().map(|l| l.source.clone());
+    let game = Game {
+        bin,
+        mod_libraries: sources.chain(libraries.iter().cloned()).collect(),
+        needs: OnceCell::new(),
+    };
     let mut names: BTreeMap<String, Vec<Loader>> = BTreeMap::new();
     for loader in loaders {
         names.entry(loader.key()).or_default().push(loader);
     }
-    let mut taken: HashSet<String> = taken.iter().chain(names.keys()).cloned().collect();
-    let game = Game {
-        bin,
-        needs: OnceCell::new(),
-    };
+    let taken: HashSet<String> = taken.iter().chain(names.keys()).cloned().collect();
+    let is_free = |name: &str| !taken.contains(name) && !bin.join(name).exists();
 
     let mut groups = Vec::new();
-    let mut moving: Vec<(usize, Vec<&'static str>, Entry)> = Vec::new();
     for (name, loaders) in names {
         let own_path = bin.join(&name);
         let is_there = own_path.is_file();
@@ -326,108 +428,135 @@ pub fn settle(
         for loader in loaders {
             add_entry(&mut entries, loader);
         }
-        let own = Program::read(&own_path).filter(|_| is_there);
-        let is_foreign = |own: &Program| !entries.iter().any(|e| e.program.is_same_as(own));
-        let is_occupied = own.as_ref().is_some_and(is_foreign);
-
-        let mut staying = Vec::new();
-        let mut movable = Vec::new();
-        if entries.len() == 1 && !is_occupied {
-            staying = entries;
-        } else {
-            let is_free = |name: &str| !taken.contains(name) && !bin.join(name).exists();
-            for entry in entries {
-                let options = entry.list_new_names(mods, &game, is_free);
-                if options.is_empty() {
-                    staying.push(entry);
-                } else {
-                    movable.push((groups.len(), options, entry));
-                }
+        let mut group = Group {
+            name,
+            entries,
+            own: Program::read(&own_path).filter(|_| is_there),
+        };
+        let is_occupied = group.own.is_some() && group.find_own().is_none();
+        if group.entries.len() > 1 || is_occupied {
+            for entry in &mut group.entries {
+                entry.new_names = entry.list_new_names(mods, &game, is_free);
             }
         }
-        if staying.is_empty() && !is_occupied {
-            // All of them could go, but one can stay: the one with the fewest other names.
-            let fewest = movable.iter().map(|(_, options, _)| options.len()).min();
-            let at = movable
-                .iter()
-                .rposition(|(_, options, _)| Some(options.len()) == fewest);
-            staying.extend(at.map(|at| movable.remove(at).2));
-        }
-        moving.extend(movable);
-        groups.push(Group {
-            name,
-            own,
-            is_own_moved: false,
-            staying,
-        });
+        groups.push(group);
     }
-
-    // Those with the least choice go first.
-    moving.sort_by_key(|(_, options, _)| options.len());
-    for (group, options, mut entry) in moving {
-        let group = &mut groups[group];
-        let Some(name) = options.into_iter().find(|name| !taken.contains(*name)) else {
-            group.staying.push(entry);
-            continue;
-        };
-        taken.insert(name.to_string());
-        let own = group.own.as_ref();
-        group.is_own_moved |= own.is_some_and(|own| entry.program.is_same_as(own));
-        let reason = match group.staying.last() {
-            Some(other) => format!(
-                "{} needs the name {}",
-                mods[other.loader.writer].name, group.name
-            ),
-            None => format!("the game's folder already has another {}", group.name),
-        };
-        settled.notes.push(format!(
-            "The loader of {} is installed as {name}, because {reason}.",
-            mods[entry.loader.writer].name
-        ));
-        entry.loader.name = name.to_string();
-        use_entry(entry, Vec::new(), mods, &mut settled);
-    }
-    for group in groups {
-        finish(group, mods, &mut settled);
+    let moves = choose_moves(&groups, mods);
+    for (at, group) in groups.into_iter().enumerate() {
+        install_group(at, group, &moves, mods, &mut settled);
     }
     settled
 }
 
-/// Adds a loader to those that want the same name. Of the same loader, the newest version is kept.
+/// Adds a loader to those that want the same name. Of the same loader, the newest version is used.
 fn add_entry(entries: &mut Vec<Entry>, loader: Loader) {
     let program = Program::read(&loader.source).unwrap_or_default();
-    let same = entries.iter_mut().find(|e| e.program.is_same_as(&program));
+    let same = entries.iter_mut().find(|e| {
+        let mut versions = e.others.iter().chain([&e.program]);
+        versions.any(|version| version.is_same_as(&program))
+    });
     let Some(known) = same else {
         entries.push(Entry {
             writers: vec![loader.writer],
             loader,
             program,
-            has_older: false,
-            is_disputed: false,
+            others: Vec::new(),
+            new_names: Vec::new(),
         });
         return;
     };
     known.writers.push(loader.writer);
-    if known.program.bytes == program.bytes {
-        return;
-    }
     if known.program.is_newer_than(&program) {
-        known.has_older = true;
+        known.others.push(program);
         return;
-    }
-    if program.is_newer_than(&known.program) {
-        known.has_older = true;
-    } else {
-        known.is_disputed = true;
     }
     known.loader = loader;
-    known.program = program;
+    if known.program.bytes != program.bytes {
+        let other = std::mem::replace(&mut known.program, program);
+        known.others.push(other);
+    }
+}
+
+/// Installs the loaders that want one name: some under a new one, and the last of the rest under its
+/// own, as with any other file.
+fn install_group(
+    at: usize,
+    group: Group,
+    moves: &Moves,
+    mods: &[DeployMod],
+    settled: &mut Settled,
+) {
+    let own_at = group.find_own();
+    let mut moved = Vec::new();
+    let mut staying = Vec::new();
+    for (e, entry) in group.entries.into_iter().enumerate() {
+        match moves.iter().position(|m| *m == Some((at, e))) {
+            Some(name) => moved.push((NEW_NAMES[name], entry, own_at == Some(e))),
+            None => staying.push(entry),
+        }
+    }
+    staying.sort_by_key(Entry::rank);
+    let winner = staying.pop();
+    let winner_name = winner.as_ref().map(|w| &mods[w.loader.writer].name);
+
+    let mut is_own_running = false;
+    for (name, mut entry, is_own) in moved {
+        let mod_name = &mods[entry.loader.writer].name;
+        let reason = match winner_name {
+            Some(other) => format!("{other} needs the name {}", group.name),
+            None => format!("the game's folder already has another {}", group.name),
+        };
+        settled.notes.push(format!(
+            "The loader of {mod_name} is installed as {name}, because {reason}."
+        ));
+        if is_own {
+            is_own_running = true;
+            let own = group.own.as_ref();
+            if own.is_some_and(|own| own.is_newer_than(&entry.program)) {
+                settled.warnings.push(format!(
+                    "The {} in the game's folder is replaced while you play. It is a newer version of the loader of {mod_name}, whose older version is used instead. It is put back afterwards.",
+                    group.name
+                ));
+            }
+        }
+        entry.loader.name = name.to_string();
+        use_entry(entry, Vec::new(), mods, settled);
+    }
+
+    let Some(winner) = winner else {
+        return;
+    };
+    let mut beaten: Vec<usize> = staying.iter().flat_map(Entry::list_writers).collect();
+    beaten.sort_unstable();
+    let name = &mods[winner.loader.writer].name;
+    if let Some(own) = &group.own {
+        if own.is_same_as(&winner.program) {
+            if own.is_newer_than(&winner.program) {
+                settled.notes.push(format!(
+                    "The game's folder already has a newer version of the loader of {name}, {}. That one is used.",
+                    group.name
+                ));
+                if !beaten.is_empty() {
+                    beaten.extend(winner.list_writers());
+                    settled.conflicts.push((group.name, beaten));
+                }
+                return;
+            }
+        } else if !is_own_running {
+            settled.warnings.push(format!(
+                "{name} replaces another {} in the game's folder while you play. What that file starts will not run. It is put back afterwards.",
+                group.name
+            ));
+        }
+    }
+    use_entry(winner, beaten, mods, settled);
 }
 
 /// Installs a loader under the name it has now. `beaten` are the mods whose loaders wanted it too.
 fn use_entry(entry: Entry, mut beaten: Vec<usize>, mods: &[DeployMod], settled: &mut Settled) {
     let writers = entry.list_writers();
-    if entry.has_older && !entry.is_disputed {
+    let is_disputed = entry.is_disputed();
+    if !entry.others.is_empty() && !is_disputed {
         let names: Vec<&str> = writers.iter().map(|&w| mods[w].name.as_str()).collect();
         settled.notes.push(format!(
             "{} bring the same loader. The newest one, from {}, is used for all of them.",
@@ -435,41 +564,13 @@ fn use_entry(entry: Entry, mut beaten: Vec<usize>, mods: &[DeployMod], settled: 
             mods[entry.loader.writer].name
         ));
     }
-    if entry.is_disputed || !beaten.is_empty() {
+    if is_disputed || !beaten.is_empty() {
         beaten.extend(writers);
         settled.conflicts.push((entry.loader.name.clone(), beaten));
     }
     settled.loaders.push(entry.loader);
 }
 
-/// Gives the name to the last of the loaders that are left, as with any other file.
-fn finish(mut group: Group, mods: &[DeployMod], settled: &mut Settled) {
-    group.staying.sort_by_key(|e| e.loader.writer);
-    let Some(winner) = group.staying.pop() else {
-        return;
-    };
-    let mut beaten: Vec<usize> = group.staying.iter().flat_map(Entry::list_writers).collect();
-    beaten.sort_unstable();
-    let name = &mods[winner.loader.writer].name;
-    if let Some(own) = &group.own {
-        if !own.is_same_as(&winner.program) {
-            if !group.is_own_moved {
-                settled.warnings.push(format!(
-                    "{name} replaces another {} in the game's folder while you play. What that file starts will not run. It is put back afterwards.",
-                    group.name
-                ));
-            }
-        } else if beaten.is_empty() && own.is_newer_than(&winner.program) {
-            settled.notes.push(format!(
-                "The game's folder already has a newer version of the loader of {name}, {}. That one is used.",
-                group.name
-            ));
-            return;
-        }
-    }
-    use_entry(winner, beaten, mods, settled);
-}
-
 #[cfg(test)]
-#[path = "loaders_tests.rs"]
+#[path = "proxy_loaders_tests.rs"]
 mod tests;

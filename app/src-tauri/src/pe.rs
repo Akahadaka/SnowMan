@@ -11,6 +11,8 @@ const IMPORTS: usize = 1;
 /// More than any real library has.
 const MAX_ITEMS: usize = 20_000;
 const MAX_NAME: usize = 1024;
+/// Of all libraries together. The game needs a few thousand.
+const MAX_NEEDS: usize = 100_000;
 
 /// The functions that are needed from each library.
 pub type Needs = BTreeMap<String, Option<BTreeSet<String>>>;
@@ -122,6 +124,7 @@ pub fn imports(bytes: &[u8]) -> Option<Needs> {
     let table = image.directory(IMPORTS)?;
     {
         let mut libraries = BTreeMap::new();
+        let mut budget = MAX_NEEDS;
         for at in 0..MAX_ITEMS {
             let entry = table + at * 20;
             let name = image.u32(entry + 12)?;
@@ -131,7 +134,10 @@ pub fn imports(bytes: &[u8]) -> Option<Needs> {
             let list = Some(image.u32(entry)?)
                 .filter(|a| *a > 0)
                 .or_else(|| image.u32(entry + 16))?;
-            let functions = read_functions(&image, image.offset(list)?);
+            let functions = read_functions(&image, image.offset(list)?, &mut budget);
+            if budget == 0 {
+                return None;
+            }
             let library = libraries
                 .entry(image.text(name)?.to_lowercase())
                 .or_insert_with(|| Some(BTreeSet::new()));
@@ -144,13 +150,14 @@ pub fn imports(bytes: &[u8]) -> Option<Needs> {
     }
 }
 
-fn read_functions(image: &Image, list: usize) -> Option<BTreeSet<String>> {
+fn read_functions(image: &Image, list: usize, budget: &mut usize) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     for at in 0..MAX_ITEMS {
         let item = image.u64(list + at * 8)?;
         if item == 0 {
             return Some(names);
         }
+        *budget = budget.checked_sub(1)?;
         // The top bit marks a number. Otherwise it is the address of a hint and a name.
         let address = usize::try_from(item).ok().filter(|_| item >> 63 == 0)?;
         names.insert(image.text(address.checked_add(2)?)?);
@@ -254,6 +261,25 @@ pub mod tests {
         let file = std::fs::read(format!("{system}/System32/version.dll")).unwrap();
         assert!(exports(&file).contains("GetFileVersionInfoW"));
         assert!(!imports(&file).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_made_to_waste_time_is_given_up() {
+        // Every entry points to the same long list.
+        let list: Vec<String> = (0..2_000).map(|at| format!("{at:0>900}")).collect();
+        let list: Vec<&str> = list.iter().map(String::as_str).collect();
+        let mut file = write_library(&[], &[("a.dll", &list)], b"");
+        let image = Image::parse(&file).unwrap();
+        let table = image.directory(IMPORTS).unwrap();
+        let entry = file[table..table + 20].to_vec();
+        file.truncate(table);
+        file.extend(entry.repeat(2_000));
+        file.extend([0; 20]);
+        let size = u32::try_from(file.len() - 0x200).unwrap().to_le_bytes();
+        file[0x58 + 240 + 16..][..4].copy_from_slice(&size);
+        let started = std::time::Instant::now();
+        assert_eq!(imports(&file), None);
+        assert!(started.elapsed().as_secs() < 10);
     }
 
     #[test]

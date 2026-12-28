@@ -11,10 +11,11 @@ SnowMan gives one of them another name, so that both work. The player does nothi
 ## Acceptance criteria
 
 - **AC-01** If two active mods want the same name for different loaders, and one of the loaders can work
-  under a free name, it gets that name. The load order makes no difference.
+  under a free name, it gets that name. As many loaders as possible are installed. The load order only
+  decides who loses if not all can be.
 - **AC-02** A loader is moved only if all of this is true:
   - `SnowRunner.exe` itself loads a library of the new name at its start.
-  - The loader has every function that the game's program and libraries need from it.
+  - The loader has every function that the game, its libraries and those of the mods need from it.
   - The texts of a mod that brings this loader mention the new name.
   - No file of these mods goes by the loader's name, such as `dinput8.ini`.
   - It is not the Ultimate ASI Loader.
@@ -23,13 +24,16 @@ SnowMan gives one of them another name, so that both work. The player does nothi
 - **AC-04** If two mods bring the same loader, one is enough. The newer one is used where that can be told.
 - **AC-05** A loader that the player put in the game's folder keeps its name, and a mod's loader moves. If
   it is a newer version of the mod's loader, it is used for the mod too. If the mod's
-  loader cannot move, it replaces the player's file during the session as before, and SnowMan says so.
+  loader cannot move, or another mod needs the name, a mod replaces the player's file during the
+  session as before, and SnowMan says so.
 - **AC-06** If nothing can be moved, the last mod wins as before and **Check conflicts** lists it.
 - **AC-07** **Check conflicts** and SnowMan's log say what was solved.
 - **AC-08** Restoring removes the file under its new name.
 
 ## Decisions
 
+- Every way to give the three names away is tried, and the best one taken. Deciding one loader after the
+  other left some without a name in some load orders.
 - The names are decided at every start, not stored. They depend on which mods are on.
 - DLLs are only read, never loaded or run.
 - The functions alone are not enough evidence. The Ultimate ASI Loader has those of `version.dll`, but
@@ -42,9 +46,9 @@ SnowMan gives one of them another name, so that both work. The player does nothi
   programs depend on which one they are.
 - Two loaders are the same if one has all the functions of the other that are not Windows' own, such as
   `SnowRunnerModLoader`. The one with all functions of the other and more is the newer one.
-- If a library of the game cannot be read, nothing is moved: what it needs is then unknown.
+- If a library cannot be read, nothing is moved: what it needs is then unknown.
 
 ## Tests
 
-`pe.rs`, `loaders_tests.rs` and `app_tests.rs`. `real_loaders` checks the rules on the game and real
+`pe.rs`, `proxy_loaders_tests.rs` and `app_tests.rs`. `real_loaders` checks the rules on the game and real
 loaders, and is run by hand.

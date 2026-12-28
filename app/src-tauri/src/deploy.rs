@@ -6,11 +6,11 @@
 use crate::analyse::{is_loader_dll, PlanFile, Target};
 use crate::error::{Context, Result};
 use crate::game::GameFolders;
-use crate::loaders::{self, Loader};
 use crate::merge::{merge_strings, merge_versions, same_content};
 use crate::model::{DeployPreview, FileConflict};
 use crate::pak::{normalise, patch, Content, Pak, PakEntry, PakSnapshot, Replacement};
 use crate::profile_config::{self, SavedKeys};
+use crate::proxy_loaders::{self, Loader};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -218,11 +218,17 @@ pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Res
         }
     }
 
-    let settled = loaders::settle(
+    let libraries: Vec<PathBuf> = game_files
+        .values()
+        .map(|(_, _, source)| source.clone())
+        .filter(|source| is_library(source))
+        .collect();
+    let settled = proxy_loaders::settle(
         loaders,
         mods,
         &game.bin,
         &game_files.keys().cloned().collect(),
+        &libraries,
     );
     for loader in settled.loaders {
         let place = (loader.writer, loader.name.clone(), loader.source);
