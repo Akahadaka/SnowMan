@@ -7,12 +7,15 @@ import type {
   CatalogMod,
   Commands,
   ImportResult,
+  LibraryMod,
+  ModVersion,
   Profile,
   Session,
   SharedModStatus,
   TaskProgress,
 } from './backend.types';
 import type { DialogBridge } from './dialog.bridge';
+import { listInstalledMods } from './installed-mods';
 import { moveProfileMod } from './load-order';
 
 type FakeCommands = {
@@ -120,11 +123,12 @@ class FakeBackend implements BackendBridge {
         throw 'You need at least one profile.';
       }
       const profiles = this.state.profiles.filter((profile) => profile.id !== id);
-      return this.patch({
+      this.patch({
         profiles,
         activeProfileId:
           this.state.activeProfileId === id ? profiles[0].id : this.state.activeProfileId,
       });
+      return this.prune();
     },
     select_profile: ({ id }) => this.patch({ activeProfileId: this.findProfile(id).id }),
     export_profile: () => SHARED_CODE,
@@ -139,12 +143,13 @@ class FakeBackend implements BackendBridge {
       if (!code.startsWith('SNOWMAN1:')) {
         throw 'That is not a SnowMan profile code.';
       }
-      const statuses: SharedModStatus[] = ['installed', 'otherVersion', 'download', 'unavailable'];
+      const statuses: SharedModStatus[] = ['installed', 'download', 'download', 'unavailable'];
       return {
         name: 'Alaska crew',
         mods: this.catalog.slice(0, 9).map((mod, index) => ({
           name: mod.name,
           version: mod.version,
+          pinned: index % 4 === 1,
           enabled: index !== 5,
           status: statuses[index % statuses.length],
         })),
@@ -155,16 +160,20 @@ class FakeBackend implements BackendBridge {
         throw 'That is not a SnowMan profile code.';
       }
       await wait(900);
-      const mods = this.state.library
-        .slice(0, 3)
-        .map((mod, index) => ({ key: mod.key, enabled: index < 2, selected: null }));
+      const mods = this.state.library.slice(0, 3).map((mod, index) => ({
+        key: mod.key,
+        fileId: mod.fileId,
+        pinned: index === 1,
+        enabled: index < 2,
+        selected: null,
+      }));
       this.addProfile(name, mods);
       return {
         installed: this.state.library.slice(0, 2).map((mod) => mod.name),
         leftOff: this.state.library.slice(2, 3).map((mod) => mod.name),
         failed: [{ name: 'Frozen Trails', error: 'The author removed this mod from mod.io.' }],
         notes: [
-          'Longer Winch: changed from version 1.1 to 1.0 in all your profiles, to match the shared one.',
+          'Longer Winch: the shared version 1.0 is no longer on mod.io. You have 1.1, not pinned, so playing together may not work.',
         ],
       };
     },
@@ -175,15 +184,51 @@ class FakeBackend implements BackendBridge {
     set_mod_selection: ({ key, selected }) => this.patchMod(key, { selected }),
     move_mod: ({ key, toIndex }) =>
       this.patchActiveMods((mods) => moveProfileMod(mods, key, toIndex)),
-    remove_mod: ({ key }) => {
-      this.patch({
+    remove_mod: ({ key, everywhere }) => {
+      if (!everywhere) {
+        this.patchActiveMods((mods) => mods.filter((mod) => mod.key !== key));
+        return this.prune();
+      }
+      return this.patch({
         library: this.state.library.filter((mod) => mod.key !== key),
         profiles: this.state.profiles.map((profile) => ({
           ...profile,
           mods: profile.mods.filter((mod) => mod.key !== key),
         })),
       });
-      return this.state;
+    },
+    set_mod_pinned: ({ key, pinned }) => this.patchMod(key, { pinned }),
+    mod_versions: async ({ modioId }) => {
+      await wait(500);
+      const versions = this.listVersions(modioId);
+      if (this.state.account.signedIn || this.state.account.hasApiKey) {
+        return { versions, problem: '' };
+      }
+      return {
+        versions: versions.filter((version) => version.isInstalled || version.isNewest),
+        problem: 'mod.io needs a sign-in or an API key first. Add one in Settings.',
+      };
+    },
+    install_version: async ({ modioId, fileId }) => {
+      const key = `modio-${modioId}`;
+      const version = this.listVersions(modioId).find((entry) => entry.fileId === fileId);
+      const mod = this.state.library.find((entry) => entry.key === key);
+      if (!version || !mod) {
+        throw 'This mod is no longer on mod.io.';
+      }
+      if (!version.isInstalled) {
+        await this.simulateInstall(key, mod.name, version.fileSize);
+      }
+      const entry = this.findProfile(this.state.activeProfileId).mods.find((m) => m.key === key);
+      const updateAvailable = this.listVersions(modioId).some(
+        (v) => v.isNewest && v.fileId > fileId,
+      );
+      this.addVersion({ ...mod, fileId, version: version.version, updateAvailable });
+      if (entry?.fileId === fileId) {
+        return this.state;
+      }
+      this.patchMod(key, { fileId, pinned: !version.isNewest });
+      return version.isNewest ? this.moveUnpinned(key, fileId) : this.prune();
     },
 
     install_modio: async ({ modioId }) => {
@@ -191,6 +236,11 @@ class FakeBackend implements BackendBridge {
       const key = `modio-${modioId}`;
       if (!mod) {
         throw 'This mod is no longer on mod.io.';
+      }
+      if (
+        this.findProfile(this.state.activeProfileId).mods.some((m) => m.key === key && m.pinned)
+      ) {
+        throw 'This mod is pinned in this profile, so it stays at its version. Unpin it to update it.';
       }
       await this.simulateInstall(key, mod.name, mod.fileSize);
       if (mod.name.includes('Broken')) {
@@ -201,14 +251,17 @@ class FakeBackend implements BackendBridge {
       return this.install(mod);
     },
     update_all: async () => {
-      const outdated = this.state.library.filter((mod) => mod.updateAvailable);
+      const outdated = listInstalledMods(this.state)
+        .filter((item) => item.canUpdate)
+        .map((item) => item.mod);
       for (const mod of outdated) {
         await this.simulateInstall(mod.key, mod.name, mod.sizeBytes);
-        this.patch({
-          library: this.state.library.map((other) =>
-            other.key === mod.key ? { ...other, updateAvailable: false, version: '9.0' } : other,
-          ),
-        });
+        const newest = this.catalog.find((entry) => entry.modioId === mod.modioId);
+        if (newest) {
+          const { fileId, version } = newest;
+          this.addVersion({ ...mod, fileId, version, updateAvailable: false });
+          this.moveUnpinned(mod.key, fileId);
+        }
       }
       return { installed: outdated.map((mod) => mod.name), leftOff: [], failed: [], notes: [] };
     },
@@ -403,32 +456,98 @@ class FakeBackend implements BackendBridge {
   }
 
   private install(mod: CatalogMod, key = `modio-${mod.modioId}`): AppState {
-    this.patch({
-      library: [
-        ...this.state.library.filter((other) => other.key !== key),
-        {
-          key,
-          name: mod.name,
-          summary: mod.summary,
-          author: mod.author,
-          modioId: mod.modioId,
-          fileId: mod.fileId,
-          version: mod.version,
-          thumbnailUrl: mod.thumbnailUrl,
-          profileUrl: mod.profileUrl,
-          tags: mod.tags,
-          installedAt: new Date().toISOString(),
-          sizeBytes: mod.fileSize,
-          plan: planFor(mod.manual ? 'pakOverlay' : 'modioPak'),
-          updateAvailable: false,
-        },
-      ],
+    const { fileId } = mod;
+    this.addVersion({
+      key,
+      name: mod.name,
+      summary: mod.summary,
+      author: mod.author,
+      modioId: mod.modioId,
+      fileId,
+      version: mod.version,
+      thumbnailUrl: mod.thumbnailUrl,
+      profileUrl: mod.profileUrl,
+      tags: mod.tags,
+      installedAt: new Date().toISOString(),
+      sizeBytes: mod.fileSize,
+      plan: planFor(mod.manual ? 'pakOverlay' : 'modioPak'),
+      updateAvailable: false,
     });
-    return this.patchActiveMods((mods) =>
+    this.patchActiveMods((mods) =>
       mods.some((other) => other.key === key)
         ? mods
-        : [...mods, { key, enabled: true, selected: null }],
+        : [...mods, { key, fileId, pinned: false, enabled: true, selected: null }],
     );
+    return this.moveUnpinned(key, fileId);
+  }
+
+  private addVersion(mod: LibraryMod): void {
+    const others = this.state.library.filter(
+      (other) => other.key !== mod.key || other.fileId !== mod.fileId,
+    );
+    this.patch({ library: [...others, mod] });
+  }
+
+  /** Updates a mod in every profile that did not pin it. */
+  private moveUnpinned(key: string, fileId: number): AppState {
+    this.patch({
+      profiles: this.state.profiles.map((profile) => ({
+        ...profile,
+        mods: profile.mods.map((mod) =>
+          mod.key === key && !mod.pinned ? { ...mod, fileId } : mod,
+        ),
+      })),
+    });
+    return this.prune();
+  }
+
+  /** Drops versions that no profile uses, unless no version of that mod is used. */
+  private prune(): AppState {
+    const used = this.state.profiles.flatMap((profile) => profile.mods);
+    return this.patch({
+      library: this.state.library.filter((mod) => {
+        const uses = used.filter((entry) => entry.key === mod.key);
+        return !uses.length || uses.some((entry) => entry.fileId === mod.fileId);
+      }),
+    });
+  }
+
+  private listVersions(modioId: number): ModVersion[] {
+    const newest = this.catalog.find((mod) => mod.modioId === modioId);
+    const installed = this.state.library.filter((mod) => mod.modioId === modioId);
+    const known: ModVersion[] = installed.map((mod) => ({
+      fileId: mod.fileId,
+      version: mod.version,
+      changelog: '',
+      dateAdded: 1_755_000_000,
+      fileSize: mod.sizeBytes,
+      isNewest: mod.fileId === newest?.fileId,
+      isInstalled: true,
+    }));
+    if (newest && !known.some((version) => version.isNewest)) {
+      known.push({
+        fileId: newest.fileId,
+        version: newest.version,
+        changelog: 'Tuned for the current game &amp; its new trailers.\nFixes the rear axle.',
+        dateAdded: newest.dateUpdated,
+        fileSize: newest.fileSize,
+        isNewest: true,
+        isInstalled: false,
+      });
+    }
+    const older = ['0.9', '0.8', ''].map((version, index) => ({
+      fileId: modioId - index,
+      version,
+      changelog: index ? '' : 'First version with working headlights.',
+      dateAdded: 1_750_000_000 - index * 3_000_000,
+      fileSize: 5_100_000,
+      isNewest: false,
+      isInstalled: false,
+    }));
+    return [
+      ...known,
+      ...older.filter((version) => !known.some((other) => other.fileId === version.fileId)),
+    ].sort((a, b) => b.fileId - a.fileId);
   }
 
   private async simulateInstall(key: string, label: string, total: number): Promise<void> {

@@ -47,11 +47,27 @@ While a modded session waits for the game to start, two polls in a row that find
 the session and restore. That is safe while Steam downloads, because Steam replaces the files last and
 restoring leaves replaced paks alone.
 
+## Versions of a mod
+
+The library holds one `LibraryMod` per installed version, identified by `key` and `file_id`; `version` is
+only text for people. A profile's entry names the version it uses and whether that is pinned. The rules are
+in [spec 15](../../plan/spec-15-mod-versions.md). `Library::put_mod` adds an installed version, and
+`Library::place` gives it to profiles by these rules, through `Reach`:
+
+- `Reach::Update`: the newest version, for all unpinned entries on an older one.
+- `Reach::Only`: one profile, and whether to pin, unpin or leave it. Used by the picker, imports,
+  dependencies, and adding a mod to a profile.
+
+`LibraryMod.folder` is the folder in `mods/`. A new version always gets a new one, and older libraries
+keep `mods/<key>`. A version that no profile uses is taken out of `state.json` and its folder listed in
+`discarded`. `App::clean_up` deletes only what is on that list, holds the `files` lock and does
+nothing during a session, because the game folder can hold hard links to these files.
+
 ## Shared profiles
 
 A code is `SNOWMAN1:` and the compressed `SharedProfile`; a `.snowman` file holds the same text. Each
 mod carries its mod.io file id, and the options are written out. A file id of 0 comes from an older
-code and means the newest file. Downloads by file id are public, so neither key nor catalogue is
+code and means the newest file. `pinned` is missing in older codes, which means not pinned. Downloads by file id are public, so neither key nor catalogue is
 needed. `inspect_profile` compares a code with the library without downloading anything.
 
 ## Icon

@@ -7,6 +7,8 @@ import type {
   DetectedGame,
   ImportResult,
   LibraryMod,
+  ModVersion,
+  ModVersions,
   Settings,
   SharedProfilePreview,
   TaskProgress,
@@ -93,7 +95,7 @@ export class AppStateStore {
   /** While a session is open the game's files belong to it, so mods must not change. */
   readonly isLocked = computed(() => this.sessionPhase() !== 'idle');
   readonly updateCount = computed(
-    () => this.installedMods().filter((item) => item.mod.updateAvailable).length,
+    () => this.installedMods().filter((item) => item.canUpdate).length,
   );
 
   async load(): Promise<void> {
@@ -234,8 +236,31 @@ export class AppStateStore {
     return moved;
   }
 
-  removeMod(key: string): Promise<boolean> {
-    return this.change('remove_mod', key, { key });
+  /** Without `everywhere`, other profiles keep the mod. */
+  removeMod(key: string, everywhere: boolean): Promise<boolean> {
+    return this.change('remove_mod', key, { key, everywhere });
+  }
+
+  /** Updates leave a pinned mod at its version. */
+  setModPinned(key: string, pinned: boolean): Promise<boolean> {
+    return this.change('set_mod_pinned', `pin:${key}`, { key, pinned });
+  }
+
+  /** Never fails: `problem` then says why there is nothing to choose from. */
+  async listVersions(modioId: number): Promise<ModVersions> {
+    try {
+      return await this.backend.invokeCommand('mod_versions', { modioId });
+    } catch (error) {
+      return { versions: [], problem: describeError(error) };
+    }
+  }
+
+  installVersion(
+    modioId: number,
+    { fileId, version }: Pick<ModVersion, 'fileId' | 'version'>,
+  ): Promise<boolean> {
+    const params = { modioId, fileId, version };
+    return this.change('install_version', modioKey(modioId), params);
   }
 
   async installMod(modioId: number): Promise<boolean> {

@@ -43,7 +43,8 @@ let nextDialogId = 1;
             <app-icon name="close" />
           </button>
         </header>
-        <div class="min-h-0 flex-1 overflow-y-auto px-6 py-4"><ng-content /></div>
+        <!-- Positioned, which keeps hidden text for screen readers from stretching the dialog. -->
+        <div class="relative min-h-0 flex-1 overflow-y-auto px-6 py-4"><ng-content /></div>
         <footer
           class="flex flex-wrap items-center justify-end gap-2 border-t border-base-300 px-6 py-3"
         >
