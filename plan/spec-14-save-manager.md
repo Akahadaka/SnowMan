@@ -58,8 +58,9 @@ cost many saves. Space is not the problem that B leaves open.
   the existing zip has them (section 6).
 - Slots that are not stored yet are copied on start-up and before each start of the game. A failed copy
   never prevents playing: SnowMan names the slot that has no fresh copy.
-- The window minimises instead of closing while the game runs and copying is on, while a mod session is
-  open (as today), and while a save is being put back.
+- Closing the window does not stop SnowMan while the game runs, a mod session is open, or files are being
+  copied or put back. It carries on without a window and quits when all of that is finished. Opening
+  SnowMan again brings the window back.
 - If another Steam account's save folder is newer than the one in the settings, SnowMan says that saves of
   that account are not being copied.
 - A new setting, **Keep copies of my saves**, on by default. When it is off, the Saves page says so.
@@ -172,6 +173,26 @@ A new page **Saves** in the sidebar, usable during a session.
 
 Map names come from the game's own language file; unknown maps, such as those of mods, show their code.
 
+### 8. Running whenever the game runs
+
+SnowMan started by hand works as described above. For players who start the game elsewhere, it can start
+without a window (`SnowMan.exe --background`), copy the saves, and quit after the game. It is the same
+program, so there are never two that change files. Nothing runs while nobody plays, unless the player
+chooses the last option. All are off by default; the Saves page and Settings offer the one that fits.
+
+| Option | For | How | Known weakness |
+|---|---|---|---|
+| **Steam launch option** | Steam, offered first | The player pastes one line, which SnowMan shows with a Copy button, into the game's properties | The game must still start when SnowMan was moved or removed. The line has to be built and tested for that |
+| **Starter in the game folder** | Epic and others; Steam as an alternative | SnowMan places a small DLL beside `SnowRunner.exe`. The game loads it, and it only starts SnowMan | Stays in the game folder between sessions; may clash with ReShade; virus scanners may object |
+| **Start with Windows** | Anyone, offered last | Waits without a window for the game | One more program that always runs |
+
+- Such a session copies saves but has no mods: those must be in place before the game starts.
+- The starter must never keep the game from starting: if SnowMan is missing, it does nothing. It is
+  removed by the same switch, by the uninstaller, and is listed as SnowMan's own when files are checked.
+- Order of building: the window rule in section 1 and `--background` first, then the Steam option, then
+  Start with Windows. The DLL comes last, after a check of which file name the game accepts, that ReShade
+  still works, and what Windows Defender says. If that check fails, Epic players get the other option.
+
 ## Where it goes in the code
 
 | New file | Job |
@@ -212,7 +233,10 @@ Rust tests with a pretend save folder unless noted, written first.
   session. Both warnings of section 5 appear.
 - **AC-10 Accounts.** Copies of one save folder are never offered for another.
 - **AC-11 Page (UI tests).** Lists, marks, asks before going back, and works while a session is open.
-- **AC-12 Real game.** Andrew repeats the test below with SnowMan itself, once with a map visited only
+- **AC-12 Background.** Without a window, SnowMan quits after the game has closed and its last work is done,
+  not before. A second start opens the window of the first. The Steam line starts the game also when
+  SnowMan is missing (checked by hand).
+- **AC-13 Real game.** Andrew repeats the test below with SnowMan itself, once with a map visited only
   after the chosen copy: Steam must not bring its files back.
 
 ## The test that decides
@@ -232,8 +256,8 @@ new game with $2,750.
 
 ## Not in this iteration
 
-- Starting with Windows, or running in the tray. Without SnowMan open, nothing is copied. *Question for
-  Andrew: should this become an optional setting later?*
+- Starting mods from Steam's own Play button. A tray icon.
+- Two installations of the game (Steam and Epic): `feature/16-two-installations`.
 - Moving a save to another slot, sharing saves, going back for the shared files.
 - Co-op: what going back does for a guest is unknown.
 - Detecting the main menu. Hotkeys.
