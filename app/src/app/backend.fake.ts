@@ -1,6 +1,7 @@
 import type { AppBridges } from './app.config';
 import type { BackendBridge, CommandName, CommandResult } from './backend.bridge';
 import { createFakeCatalog, createFakeState, planFor } from './backend.fake-data';
+import { FakeLogs } from './backend.fake-logs';
 import type {
   AppState,
   BackendEvents,
@@ -57,10 +58,12 @@ class FakeBackend implements BackendBridge {
   private catalog: CatalogMod[];
   private syncedAt: number;
   private openedProfile: string | null;
+  private readonly logs: FakeLogs;
   private readonly listeners = new Map<string, Set<(payload: never) => void>>();
 
   constructor(scenario: string) {
     this.state = createFakeState(scenario);
+    this.logs = new FakeLogs(scenario);
     this.catalog = scenario === 'empty' ? [] : createFakeCatalog();
     this.openedProfile = scenario === 'shared' ? SHARED_CODE : null;
     this.syncedAt = scenario === 'empty' ? 0 : Math.floor(Date.now() / 1000) - 7300;
@@ -338,12 +341,9 @@ class FakeBackend implements BackendBridge {
     open_folder: () => null,
     open_url: () => null,
     open_steam_downloads: () => null,
-    read_log: () =>
-      Array.from(
-        { length: 40 },
-        (_, i) =>
-          `2026-01-12T18:${String(i).padStart(2, '0')}:07Z INFO  deploy: patched [media]\\classes\\trucks\\truck_${i}.xml in initial.pak`,
-      ).join('\n'),
+    list_logs: () => this.logs.list(),
+    read_log: ({ id }) => this.logs.read(id),
+    show_log: () => null,
   };
 
   private emit<N extends keyof BackendEvents>(name: N, payload: BackendEvents[N]): void {

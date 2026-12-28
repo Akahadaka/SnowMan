@@ -17,4 +17,4 @@ After each completed iteration:
 
 ## Current Baseline
 - Active baseline branch pattern: `feature/<iter>-<slug>` from `develop`
-- Active spec: `plan/spec-13-snowrunner-mod-manager.md`
+- Active spec: `plan/spec-18-log-reader.md`

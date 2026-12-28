@@ -59,17 +59,26 @@ SnowMan cannot see waiting updates from the Epic Games Store.
 
 Mods that cannot be installed (tools, save games, 3D sources) stay in the list with the reason.
 
+## Logs
+
+**Logs** shows what SnowMan, your mods and the game wrote down, so there is no need to look for the
+files. SnowMan names the mod that a log belongs to when it can tell. Lines that look like a problem are
+marked, and **Only problems** hides the rest. The page follows a log while the game writes to it.
+
+Mods make their logs while you play, so a mod that never ran has none. Of a very long log, only the
+last part is shown.
+
 ## Troubleshooting
 
 | Problem | What to do |
 |---|---|
-| A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version |
+| A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version: mods with program code say so in their log, see **Logs** |
 | Truck or map mods (.pak) do not show up | See whether **Settings** says that the game does not use the chosen mods folder |
 | The game does not start | Start vanilla. If that works, switch off half of the mods at a time to find the cause |
 | **Restore game files** is offered | Something kept a game file open. Close the game and click it |
 | Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let Steam verify the game |
 | Files still look wrong | Steam: Properties > Installed Files > Verify. SnowMan notices the new files |
-| Asking for help | **Help** shows the log. Include it |
+| Asking for help | Include the log of the mod, or SnowMan's own. **Logs** > **Copy** or **Show in folder** |
 
 SnowMan copies your save games before every modded session. The copies are in its data folder.
 Mods that add content can leave traces in a save, so keep a copy before removing such a mod.

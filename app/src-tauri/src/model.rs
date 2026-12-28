@@ -304,6 +304,35 @@ pub struct SharedModPreview {
     pub status: SharedModStatus,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LogSource {
+    Snowman,
+    Mod,
+    Game,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LogFile {
+    /// Its full path. The UI hands it back to read the log.
+    pub id: String,
+    pub name: String,
+    pub source: LogSource,
+    /// Names of the mods it belongs to. Empty if that is not certain.
+    pub mods: Vec<String>,
+    pub size: u64,
+    /// Unix seconds.
+    pub modified: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogText {
+    pub text: String,
+    /// The log is so long that its beginning was left out.
+    pub is_truncated: bool,
+}
+
 /// What a shared profile holds, before anything is downloaded.
 #[derive(Clone, Debug, Serialize)]
 pub struct SharedProfilePreview {

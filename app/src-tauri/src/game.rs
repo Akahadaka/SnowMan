@@ -94,6 +94,11 @@ fn game_mods_path(documents: &Path) -> PathBuf {
     my_games(documents).join("base/Mods")
 }
 
+/// Where the game writes its own logs.
+pub fn logs_path(documents: &Path) -> PathBuf {
+    my_games(documents).join("base").join("logs")
+}
+
 /// The game never looks in any other folder, so mods packed as `.pak` would silently do nothing.
 pub fn mods_path_problem(mods_path: &str, documents: &Path) -> String {
     let own = game_mods_path(documents);

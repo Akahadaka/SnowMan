@@ -18,6 +18,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 11 branch: feature/11-modio-catalog-browse-search
 - Iteration 12 branch: feature/12-modio-auth-install
 - Iteration 13 branch: feature/13-snowrunner-mod-manager
+- Iteration 18 branch: feature/18-log-reader
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -38,6 +39,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 
 - Iteration 13: shared profiles pin the exact mod.io file, and importing one replaces another installed version. Reason: co-op needs equal versions, and SnowMan keeps one version per mod.
 - Iteration 13: "SnowMan" stands for Snow[Runner] Mod Man[ager]. The icon is a gear with a snowflake, not a snowman.
+- Iteration 18: the UI may only read logs that the backend lists. Reason: a command that reads any path would hand every file of the player to a flaw in the UI.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.

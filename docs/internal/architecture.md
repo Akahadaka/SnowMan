@@ -15,6 +15,7 @@ change both together.
 | `option_notes.rs` | Gives each option the readme of its own folder |
 | `merge.rs` | Three-way merge against the game's own file |
 | `deploy.rs`, `pak.rs` | Prepares, applies and restores a session |
+| `logs.rs` | Finds and reads the logs of SnowMan, of mods and of the game |
 | `profile_config.rs` | Switches mod.io paks on in the game's own `user_profile.cfg` |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 
@@ -46,6 +47,17 @@ waits while a session is open.
 While a modded session waits for the game to start, two polls in a row that find a running update end
 the session and restore. That is safe while Steam downloads, because Steam replaces the files last and
 restoring leaves replaced paks alone.
+
+## Logs
+
+`logs.rs` lists `snowman.log`, the logs at and below the folder of `SnowRunner.exe`, and the game's own in
+`Documents/My Games/SnowRunner/base/logs`. A mod's log stays in the game folder after a session, because
+the folder it is in is only removed when empty. `ReShade.log` is removed, so restoring first copies it to
+`reshade` in the data folder.
+
+The UI names a log by its path, but `App::log_path` only accepts paths that are in a fresh list. Keep it
+that way: otherwise the UI could read any file. The page asks for the list every three seconds, and reads
+the log again only if its size or date has changed.
 
 ## Shared profiles
 

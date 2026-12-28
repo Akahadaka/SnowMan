@@ -590,3 +590,37 @@ fn mods_are_analysed_again_when_the_game_changes() {
     }
     assert_eq!(fs::read(&plan).unwrap(), second);
 }
+
+#[test]
+fn reads_the_logs_in_the_list_and_nothing_else() {
+    let w = world();
+    let zip = w.archive(
+        "Walk Mode.zip",
+        &[
+            ("mods/WalkMode.dll", "MZ"),
+            ("mods/WalkMode/WalkMode.ini", "[keys]"),
+            ("dinput8.dll", "MZ"),
+        ],
+    );
+    let state = w.app.import_local(&zip, true).unwrap();
+    assert_eq!(state.library[0].plan.strategy, Strategy::GameDir);
+    let at = w.dir.path().join("game/Sources/Bin/mods/WalkMode");
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("WalkMode.log"), "unknown game version").unwrap();
+
+    let logs = w.app.list_logs();
+    let log = logs.iter().find(|l| l.name == "WalkMode.log").unwrap();
+    assert_eq!(log.mods, ["Walk Mode"]);
+    assert_eq!(
+        w.app.read_log(&log.id).unwrap().text,
+        "unknown game version"
+    );
+    let own = logs.iter().find(|l| l.name == "snowman.log").unwrap();
+    assert!(w.app.read_log(&own.id).unwrap().text.contains("started"));
+
+    let other = w.dir.path().join("data/state.json");
+    assert!(other.is_file());
+    assert!(w.app.read_log(&other.to_string_lossy()).is_err());
+    let detour = at.join("..\\WalkMode\\WalkMode.log");
+    assert!(w.app.read_log(&detour.to_string_lossy()).is_err());
+}

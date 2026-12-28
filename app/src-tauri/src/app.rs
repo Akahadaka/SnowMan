@@ -1,6 +1,6 @@
 //! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
 
-use crate::analyse::{ComponentKind, InstallPlan, Strategy, GAME_EDITS};
+use crate::analyse::{ComponentKind, InstallPlan, Strategy, Target, GAME_EDITS};
 use crate::archive;
 use crate::catalog::Catalog;
 use crate::deploy::{self, DeployMod, Places, Prepared};
@@ -8,10 +8,11 @@ use crate::error::{Context, Result};
 use crate::game::{self, GameFolders};
 use crate::game_index::{self, GameIndex};
 use crate::library::{read_profile_code, Library, SharedMod, SharedOutcome};
+use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
-    ImportResult, LibraryMod, ModDetails, Session, SessionPhase, Settings, SharedModPreview,
-    SharedModStatus, SharedProfilePreview, TaskPhase, TaskProgress,
+    ImportResult, LibraryMod, LogFile, LogText, ModDetails, Session, SessionPhase, Settings,
+    SharedModPreview, SharedModStatus, SharedProfilePreview, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
 use crate::secrets::{self, Secret};
@@ -201,8 +202,57 @@ impl App {
             .and_then(|mut f| writeln!(f, "{time}  {line}"));
     }
 
-    pub fn read_log(&self) -> String {
-        fs::read_to_string(self.data.join("snowman.log")).unwrap_or_default()
+    /// The logs of SnowMan, of mods and of the game.
+    pub fn list_logs(&self) -> Vec<LogFile> {
+        let library = lock(&self.library).clone();
+        let folders = game::folders(&library.settings.install_path);
+        let places = LogPlaces {
+            data: self.data.clone(),
+            bin: folders.ok().map(|f| f.bin),
+            documents: self.documents.clone(),
+        };
+        let mods: Vec<ModFiles> = library
+            .mods
+            .iter()
+            .filter_map(|m| self.files_in_game_folder(m))
+            .collect();
+        logs::list(&places, &mods)
+    }
+
+    /// What a mod puts beside the game's program. Only such mods can write logs.
+    fn files_in_game_folder(&self, item: &LibraryMod) -> Option<ModFiles> {
+        let mut components = item.plan.components.iter();
+        if !components.any(|c| c.strategy == Strategy::GameDir) {
+            return None;
+        }
+        let files = read_plan(&self.mod_folder(&item.key))?
+            .plan
+            .components
+            .into_iter()
+            .flat_map(|c| c.files)
+            .filter_map(|f| match f.target {
+                Target::Game { path } => Some(path),
+                _ => None,
+            })
+            .collect();
+        Some(ModFiles {
+            name: item.name.clone(),
+            readme: item.plan.readme.clone(),
+            files,
+        })
+    }
+
+    /// Only finds listed logs, so that the UI cannot ask for any other file.
+    pub fn log_path(&self, id: &str) -> Result<PathBuf> {
+        self.list_logs()
+            .into_iter()
+            .find(|log| log.id == id)
+            .map(|log| PathBuf::from(log.id))
+            .ok_or_else(|| "This log no longer exists.".into())
+    }
+
+    pub fn read_log(&self, id: &str) -> Result<LogText> {
+        logs::read(&self.log_path(id)?)
     }
 
     // ----- state
