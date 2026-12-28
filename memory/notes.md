@@ -40,6 +40,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 
 - Iteration 13: shared profiles name the exact mod.io file. Reason: co-op needs equal versions. (Importing no longer replaces other versions, see iteration 15.)
 - Iteration 13: "SnowMan" stands for Snow[Runner] Mod Man[ager]. The icon is a gear with a snowflake, not a snowman.
+- Epic's new launcher: its games are found through the installed programs of Windows, not `installations.jsonl`. Reason: that file is undocumented and only ever appended to. Entries for the whole PC (HKLM) are read too, but were never seen.
 - Iteration 15: each profile has its own version of a mod. Updates reach every profile, except where the mod is pinned; sharing carries the version, and the pin only if the sharer pinned it. Reason: the owner's decision, with npm as the example.
 - Iteration 15: choosing the newest version in the picker ends a pin. Reason: "pinned at the newest" would silently go stale; whoever wants that can pin it with one more click.
 - Iteration 15: migration moves no files, and a version's folder is never replaced in place. Reason: nothing can then be interrupted halfway.
@@ -51,5 +52,6 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 ## Risks / Follow-ups
 - Environment: some terminals may not have Node/NPM on PATH even when repository scripts assume it.
 - The first session with the real game worked (2026-12-27). A Steam update came in between; see the follow-up in spec 13.
+- Epic: every modded start seems to raise its "Cloud sync conflict" question (seen twice on 2026-12-28), because `user_profile.dat` is synced. Players have to choose the local saves. Find a way around it with spec 16.
 - mod.io lists only a mod's current file unless `platform_status=live_and_approved` is sent. Without the `X-Modio-Platform` header it lists console files too.
 - mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.

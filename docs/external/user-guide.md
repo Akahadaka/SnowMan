@@ -5,7 +5,7 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 
 ## First start
 
-1. SnowMan looks for the game. If it finds nothing, choose the folder that holds `en_us` and `Sources`.
+1. SnowMan looks for the game on Steam and Epic (old and new launcher). If it finds nothing, choose the folder that holds `en_us` and `Sources`.
 2. To browse mods online, open **Settings** and add a mod.io API key (free, from
    <https://mod.io/me/access>). Some builds include a key, and then there is nothing to do. Signing in
    by email is optional. Without a key you can still import files you downloaded yourself.
@@ -83,6 +83,7 @@ Mods that cannot be installed (tools, save games, 3D sources) stay in the list w
 | A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version |
 | Truck or map mods (.pak) do not show up | See whether **Settings** says that the game does not use the chosen mods folder |
 | The game does not start | Start vanilla. If that works, switch off half of the mods at a time to find the cause |
+| Epic reports a **Cloud sync conflict** when you start modded | Choose **Use local saves**, unless you have played on another PC since. SnowMan has just switched your mods on in a file that Epic syncs with your saves. With the cloud copy, .pak mods may not load |
 | **Restore game files** is offered | Something kept a game file open. Close the game and click it |
 | Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let Steam verify the game |
 | Files still look wrong | Steam: Properties > Installed Files > Verify. SnowMan notices the new files |
