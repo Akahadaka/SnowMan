@@ -10,5 +10,31 @@
   </head>
   <body>
     <app-root></app-root>
+    <!-- Painted before any script runs. AppComponent removes it once there is something to show. -->
+    <div
+      id="splash"
+      class="fixed inset-0 z-50 grid place-content-center bg-base-100"
+      role="status"
+      aria-label="SnowMan is starting"
+    >
+      <img src="assets/snowman-logo.svg" alt="" width="144" height="144" />
+      <svg
+        class="splash-snowflake absolute bottom-8 right-8 size-12 text-primary"
+        viewBox="0 0 48 48"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M24 21V5M19 7l5 5 5-5" transform="rotate(0 24 24)" />
+        <path d="M24 21V5M19 7l5 5 5-5" transform="rotate(60 24 24)" />
+        <path d="M24 21V5M19 7l5 5 5-5" transform="rotate(120 24 24)" />
+        <path d="M24 21V5M19 7l5 5 5-5" transform="rotate(180 24 24)" />
+        <path d="M24 21V5M19 7l5 5 5-5" transform="rotate(240 24 24)" />
+        <path d="M24 21V5M19 7l5 5 5-5" transform="rotate(300 24 24)" />
+      </svg>
+    </div>
   </body>
 </html>

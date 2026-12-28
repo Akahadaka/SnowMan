@@ -25,7 +25,12 @@ use model::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{Emitter, Manager, State, WindowEvent};
+use tauri::window::Color;
+use tauri::{Emitter, Manager, State, WebviewWindowBuilder, WindowEvent};
+
+/// `base-100` of the app's themes in `tailwind.config.js`.
+const DARK_BACKGROUND: Color = Color(0x1d, 0x23, 0x2a, 0xff);
+const LIGHT_BACKGROUND: Color = Color(0xff, 0xff, 0xff, 0xff);
 
 type Shared<'a> = State<'a, Arc<App>>;
 
@@ -331,6 +336,36 @@ fn show_main_window(handle: &tauri::AppHandle) {
     }
 }
 
+/// Creates the window with its colour, because the web page needs a few seconds to paint the first time.
+fn create_main_window(handle: &tauri::AppHandle) -> tauri::Result<()> {
+    let background = if prefers_light_theme() {
+        LIGHT_BACKGROUND
+    } else {
+        DARK_BACKGROUND
+    };
+    for config in &handle.config().app.windows {
+        WebviewWindowBuilder::from_config(handle, config)?
+            .background_color(background)
+            .build()?;
+    }
+    Ok(())
+}
+
+/// The setting behind `prefers-color-scheme`. Tauri only knows the theme of a window that exists.
+#[cfg(windows)]
+fn prefers_light_theme() -> bool {
+    // Windows is light when the value is missing.
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
+        .map_or(true, |value| value != 0)
+}
+
+#[cfg(not(windows))]
+fn prefers_light_theme() -> bool {
+    false
+}
+
 fn create_app(handle: &tauri::AppHandle) -> Result<Arc<App>> {
     // Lets a developer try things without touching their own mods.
     let sandbox = std::env::var_os("SNOWMAN_DATA_DIR").map(PathBuf::from);
@@ -380,6 +415,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|tauri| {
+            create_main_window(tauri.handle())?;
             let app = create_app(tauri.handle())?;
             tauri.manage(Arc::clone(&app));
             app.open_profile_file(std::env::args_os().skip(1).map(PathBuf::from));
