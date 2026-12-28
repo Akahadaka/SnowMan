@@ -24,6 +24,8 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 | Play without mods | **Start vanilla**. Mods you switched on in the game itself are off for that session too |
 | Use the game's own mod browser | Do it in a vanilla session. Changes made there in a modded session are not kept |
 | Keep mods up to date | **Installed mods** > **Update all**. SnowMan refreshes its list of online mods once a day |
+| Keep a mod at its version | Click the pin in its row. No update changes it in this profile, whichever profile you update from |
+| Go back to an older version | Open the mod's details with the arrow in its row, then **Other versions…**. This pins it, in this profile only |
 | Play together with the same mods | **Manage profiles** > **Share**. Send the code or the file to the others |
 | Use a profile that you were sent | Open the `.snowman` file, or **Manage profiles** > **Import** and paste the code |
 
@@ -39,9 +41,24 @@ Nobody needs a mod.io account for it. SnowMan tells you about the exceptions:
 - Versions that the author has deleted. SnowMan then takes the newest one.
 - Mods with program code and complete game files stay off until each player turns them on.
 
-SnowMan keeps one version of each mod, so a shared profile can change the version in your other
-profiles too. The preview says so before you import. **Update all** moves on to the newest versions, so
-agree on it with the others, or share the profile again.
+Importing makes a new profile and leaves your others as they are. Mods that were pinned in the shared
+profile are pinned in yours too. The rest changes when you update, so pin what has to stay the same
+before you share, or share the profile again after updating.
+
+## Versions
+
+Each profile knows which version of a mod it uses. Updating a mod, or installing its newest version in
+another profile, changes it in every profile that has it, except where it is pinned. Unpin a mod to be offered updates again, or choose the newest version.
+
+- A pin covers that mod only. Pin the mods it needs too if they have to stay the same.
+- An older version may not suit the current game. SnowMan cannot check that.
+- The list of versions comes from mod.io and needs an API key or a sign-in. Pinning does not.
+- SnowMan deletes versions that no profile uses. It asks first if you had pinned that version, because
+  the author may have removed it from mod.io.
+- If you subscribed to a mod in the game itself, the game uses its own copy and keeps that up to date.
+  If that is another version than the one you pinned, **Start modded** stops and says so. Unsubscribe in
+  the game, or unpin the mod.
+- Mods that you imported from a file have no other versions.
 
 ## When the game is updated
 

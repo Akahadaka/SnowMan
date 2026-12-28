@@ -38,6 +38,37 @@
 }
 
 @layer components {
+  /* The arms of the snowflake light up in turn, clockwise. */
+  .splash-snowflake path {
+    animation: splash-arm 1200ms linear infinite;
+  }
+
+  .splash-snowflake path:nth-child(2) {
+    animation-delay: -1000ms;
+  }
+
+  .splash-snowflake path:nth-child(3) {
+    animation-delay: -800ms;
+  }
+
+  .splash-snowflake path:nth-child(4) {
+    animation-delay: -600ms;
+  }
+
+  .splash-snowflake path:nth-child(5) {
+    animation-delay: -400ms;
+  }
+
+  .splash-snowflake path:nth-child(6) {
+    animation-delay: -200ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .splash-snowflake path {
+      animation: none;
+    }
+  }
+
   .btn-ghost.btn-square[disabled] {
     @apply bg-transparent;
   }
@@ -57,5 +88,15 @@
   .cdk-drag-animating,
   .cdk-drop-list-dragging li:not(.cdk-drag-placeholder) {
     transition: transform 180ms ease;
+  }
+}
+
+@keyframes splash-arm {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0.15;
   }
 }

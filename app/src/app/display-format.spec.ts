@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TaskProgress } from './backend.types';
 import {
+  describeVersion,
   describeTask,
   formatBytes,
   formatCount,
@@ -75,5 +76,12 @@ describe('task progress', () => {
     expect(describeTask(task({ received: 2048 }))).toBe('Downloading 2.0 KB');
     expect(describeTask(task({ phase: 'analysing' }))).toBe('Analysing…');
     expect(describeTask(task({ phase: 'failed', error: 'No disk space' }))).toBe('No disk space');
+  });
+});
+
+describe('describeVersion', () => {
+  it('decodes the version and copes without one', () => {
+    expect(describeVersion('1.2 &amp; hotfix')).toBe('version 1.2 & hotfix');
+    expect(describeVersion('')).toBe('the version without a number');
   });
 });

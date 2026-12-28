@@ -46,9 +46,11 @@ impl Default for Settings {
     }
 }
 
+/// One installed version of a mod. Profiles can use different versions, so a key can occur twice.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryMod {
+    /// Names the mod. Together with `file_id` it names the version.
     pub key: String,
     pub name: String,
     pub summary: String,
@@ -56,6 +58,10 @@ pub struct LibraryMod {
     /// 0 for mods imported from disk.
     pub modio_id: i64,
     pub file_id: i64,
+    /// Its folder below `mods`. Empty in a library from before there were versions.
+    #[serde(default)]
+    pub folder: String,
+    /// What the author calls this version. Can be empty, and two can have the same.
     pub version: String,
     pub thumbnail_url: String,
     pub profile_url: String,
@@ -71,6 +77,12 @@ pub struct LibraryMod {
 #[serde(rename_all = "camelCase")]
 pub struct ProfileMod {
     pub key: String,
+    /// The version that this profile uses.
+    #[serde(default)]
+    pub file_id: i64,
+    /// Updates leave a pinned mod at its version.
+    #[serde(default)]
+    pub pinned: bool,
     pub enabled: bool,
     pub selected: Option<Vec<String>>,
 }
@@ -232,6 +244,31 @@ pub struct ModDetails {
     pub dependencies: Vec<Dependency>,
 }
 
+/// A version of a mod to choose from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModVersion {
+    pub file_id: i64,
+    pub version: String,
+    /// Plain text.
+    pub changelog: String,
+    /// Unix seconds; 0 when unknown.
+    pub date_added: i64,
+    pub file_size: u64,
+    /// The one that updates lead to.
+    pub is_newest: bool,
+    /// On this computer, so that nothing has to be downloaded.
+    pub is_installed: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ModVersions {
+    /// Newest first.
+    pub versions: Vec<ModVersion>,
+    /// Why the list is not complete, if so.
+    pub problem: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FileConflict {
     pub target: String,
@@ -288,9 +325,8 @@ pub struct ImportResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SharedModStatus {
+    /// In the same version.
     Installed,
-    /// Installed in another version, which importing replaces in every profile.
-    OtherVersion,
     Download,
     /// Comes from the other player's computer, so it cannot be downloaded.
     Unavailable,
@@ -300,6 +336,7 @@ pub enum SharedModStatus {
 pub struct SharedModPreview {
     pub name: String,
     pub version: String,
+    pub pinned: bool,
     pub enabled: bool,
     pub status: SharedModStatus,
 }

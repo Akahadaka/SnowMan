@@ -22,11 +22,16 @@ use app::{App, Event};
 use error::{Context, Result};
 use model::{
     AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, DetectedGame, ImportResult,
-    LaunchMode, LogFile, LogText, ModDetails, Settings, SharedProfilePreview,
+    LaunchMode, LogFile, LogText, ModDetails, ModVersions, Settings, SharedProfilePreview,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{Emitter, Manager, State, WindowEvent};
+use tauri::window::Color;
+use tauri::{Emitter, Manager, State, WebviewWindowBuilder, WindowEvent};
+
+/// `base-100` of the app's themes in `tailwind.config.js`.
+const DARK_BACKGROUND: Color = Color(0x1d, 0x23, 0x2a, 0xff);
+const LIGHT_BACKGROUND: Color = Color(0xff, 0xff, 0xff, 0xff);
 
 type Shared<'a> = State<'a, Arc<App>>;
 
@@ -76,7 +81,7 @@ async fn duplicate_profile(app: Shared<'_>, id: String, name: String) -> Result<
 
 #[tauri::command]
 async fn delete_profile(app: Shared<'_>, id: String) -> Result<AppState> {
-    background(&app, move |a| a.edit(|l| l.delete_profile(&id))).await
+    background(&app, move |a| a.delete_profile(&id)).await
 }
 
 #[tauri::command]
@@ -147,8 +152,32 @@ async fn move_mod(app: Shared<'_>, key: String, to_index: usize) -> Result<AppSt
 }
 
 #[tauri::command]
-async fn remove_mod(app: Shared<'_>, key: String) -> Result<AppState> {
-    background(&app, move |a| a.remove_mod(&key)).await
+async fn remove_mod(app: Shared<'_>, key: String, everywhere: bool) -> Result<AppState> {
+    background(&app, move |a| a.remove_mod(&key, everywhere)).await
+}
+
+#[tauri::command]
+async fn set_mod_pinned(app: Shared<'_>, key: String, pinned: bool) -> Result<AppState> {
+    background(&app, move |a| a.set_pinned(&key, pinned)).await
+}
+
+#[tauri::command]
+async fn mod_versions(app: Shared<'_>, modio_id: i64) -> Result<ModVersions> {
+    background(&app, move |a| Ok(a.mod_versions(modio_id))).await
+}
+
+/// `version` is what the list called it.
+#[tauri::command]
+async fn install_version(
+    app: Shared<'_>,
+    modio_id: i64,
+    file_id: i64,
+    version: String,
+) -> Result<AppState> {
+    background(&app, move |a| {
+        a.install_version(modio_id, file_id, &version)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -323,6 +352,36 @@ fn show_main_window(handle: &tauri::AppHandle) {
     }
 }
 
+/// Creates the window with its colour, because the web page needs a few seconds to paint the first time.
+fn create_main_window(handle: &tauri::AppHandle) -> tauri::Result<()> {
+    let background = if prefers_light_theme() {
+        LIGHT_BACKGROUND
+    } else {
+        DARK_BACKGROUND
+    };
+    for config in &handle.config().app.windows {
+        WebviewWindowBuilder::from_config(handle, config)?
+            .background_color(background)
+            .build()?;
+    }
+    Ok(())
+}
+
+/// The setting behind `prefers-color-scheme`. Tauri only knows the theme of a window that exists.
+#[cfg(windows)]
+fn prefers_light_theme() -> bool {
+    // Windows is light when the value is missing.
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
+        .map_or(true, |value| value != 0)
+}
+
+#[cfg(not(windows))]
+fn prefers_light_theme() -> bool {
+    false
+}
+
 fn create_app(handle: &tauri::AppHandle) -> Result<Arc<App>> {
     // Lets a developer try things without touching their own mods.
     let sandbox = std::env::var_os("SNOWMAN_DATA_DIR").map(PathBuf::from);
@@ -372,6 +431,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|tauri| {
+            create_main_window(tauri.handle())?;
             let app = create_app(tauri.handle())?;
             tauri.manage(Arc::clone(&app));
             app.open_profile_file(std::env::args_os().skip(1).map(PathBuf::from));
@@ -383,6 +443,7 @@ pub fn run() {
                 if app.recover() {
                     app.follow_game(true, true);
                 }
+                app.clean_up();
                 app.renew_old_plans();
             });
             Ok(())
@@ -414,6 +475,9 @@ pub fn run() {
             set_mod_enabled,
             set_all_enabled,
             set_mod_selection,
+            set_mod_pinned,
+            mod_versions,
+            install_version,
             move_mod,
             remove_mod,
             install_modio,

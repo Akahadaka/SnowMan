@@ -1,4 +1,11 @@
-import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DOCUMENT,
+  OnInit,
+  inject,
+  signal,
+} from '@angular/core';
 import { AppShellComponent } from './app-shell.component';
 import { AppStateStore } from './app-state.store';
 import { GameSetupPageComponent } from './game-setup-page.component';
@@ -42,6 +49,7 @@ import { PromptDialogComponent } from './prompt-dialog.component';
 export class AppComponent implements OnInit {
   protected readonly store = inject(AppStateStore);
   protected readonly needsSetup = signal(false);
+  private readonly document = inject(DOCUMENT);
 
   ngOnInit(): void {
     void this.load();
@@ -52,6 +60,8 @@ export class AppComponent implements OnInit {
     await this.store.load();
     const state = this.store.state();
     this.needsSetup.set(!!state && !state.gameReady && !state.settings.installPath);
+    // The splash screen of index.html has covered the page until now.
+    this.document.getElementById('splash')?.remove();
   }
 
   /** `system-theme.js` sets the first theme before anything is painted. */

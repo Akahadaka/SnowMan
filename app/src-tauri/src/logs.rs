@@ -143,6 +143,8 @@ fn find_owners(log: &str, mods: &[ModFiles]) -> Vec<String> {
             .filter(|m| is_owner(m))
             .map(|m| m.name.clone())
             .collect();
+        // The same mod from mod.io and from a file.
+        names.sort();
         names.dedup();
         names
     };

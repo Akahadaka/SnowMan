@@ -46,7 +46,9 @@ export interface InstallPlan {
   optIn: boolean;
 }
 
+/** One installed version of a mod. Profiles can use different ones, so a key can occur twice. */
 export interface LibraryMod {
+  /** Names the mod. Together with `fileId` it names the version. */
   key: string;
   name: string;
   summary: string;
@@ -54,6 +56,7 @@ export interface LibraryMod {
   /** 0 for mods imported from disk. */
   modioId: number;
   fileId: number;
+  /** What the author calls this version. Can be empty, and two can have the same. */
   version: string;
   thumbnailUrl: string;
   profileUrl: string;
@@ -61,12 +64,16 @@ export interface LibraryMod {
   installedAt: string;
   sizeBytes: number;
   plan: InstallPlan;
-  /** Set when the catalogue knows a newer file. */
+  /** Set when there is a newer version. A profile that pinned this one does not want it. */
   updateAvailable: boolean;
 }
 
 export interface ProfileMod {
   key: string;
+  /** The version that this profile uses. */
+  fileId: number;
+  /** Updates leave a pinned mod at its version. */
+  pinned: boolean;
   enabled: boolean;
   /** Ids of the non-base components that are on. `null` means the plan's defaults. */
   selected: string[] | null;
@@ -178,6 +185,28 @@ export interface ModDetails {
   dependencies: { modioId: number; name: string }[];
 }
 
+/** A version of a mod to choose from. */
+export interface ModVersion {
+  fileId: number;
+  version: string;
+  /** Plain text, with HTML entities. */
+  changelog: string;
+  /** Unix seconds; 0 when unknown. */
+  dateAdded: number;
+  fileSize: number;
+  /** The one that updates lead to. */
+  isNewest: boolean;
+  /** On this computer, so that nothing has to be downloaded. */
+  isInstalled: boolean;
+}
+
+export interface ModVersions {
+  /** Newest first. */
+  versions: ModVersion[];
+  /** Why the list is not complete, or empty. */
+  problem: string;
+}
+
 export interface FileConflict {
   target: string;
   /** Mod names in load order. The last one wins if the edits could not be merged. */
@@ -193,7 +222,7 @@ export interface DeployPreview {
 }
 
 export interface TaskProgress {
-  /** Library key of the mod (`modio-<id>`, `local-<slug>`) or `catalog`. */
+  /** Key of the mod (`modio-<id>`, `local-<slug>`) or `catalog`. */
   key: string;
   label: string;
   phase: 'downloading' | 'extracting' | 'analysing' | 'syncing' | 'done' | 'failed';
@@ -212,14 +241,20 @@ export interface ImportResult {
   notes: string[];
 }
 
-/** `otherVersion`: installed, but importing changes it to the shared version. */
-export type SharedModStatus = 'installed' | 'otherVersion' | 'download' | 'unavailable';
+/** `installed`: in the same version. */
+export type SharedModStatus = 'installed' | 'download' | 'unavailable';
 
 /** What a profile code holds, before anything is downloaded. */
 export interface SharedProfilePreview {
   /** Empty in codes from older versions of SnowMan. */
   name: string;
-  mods: { name: string; version: string; enabled: boolean; status: SharedModStatus }[];
+  mods: {
+    name: string;
+    version: string;
+    pinned: boolean;
+    enabled: boolean;
+    status: SharedModStatus;
+  }[];
 }
 
 export type LogSource = 'snowman' | 'mod' | 'game';
@@ -264,8 +299,14 @@ export interface Commands {
   set_all_enabled: [{ enabled: boolean }, AppState];
   set_mod_selection: [{ key: string; selected: string[] | null }, AppState];
   move_mod: [{ key: string; toIndex: number }, AppState];
-  remove_mod: [{ key: string }, AppState];
+  /** Without `everywhere`, other profiles keep the mod. */
+  remove_mod: [{ key: string; everywhere: boolean }, AppState];
+  /** Installs the newest version, also in other profiles that have the mod and did not pin it. */
   install_modio: [{ modioId: number }, AppState];
+  set_mod_pinned: [{ key: string; pinned: boolean }, AppState];
+  mod_versions: [{ modioId: number }, ModVersions];
+  /** Changes the active profile to one version. Pins it, unless it is the newest. */
+  install_version: [{ modioId: number; fileId: number; version: string }, AppState];
   update_all: [void, ImportResult];
   /** Without `replace`, a mod of the same name is kept beside the new one. */
   import_local: [{ path: string; replace: boolean }, AppState];
