@@ -12,6 +12,9 @@ const IMPORTS: usize = 1;
 const MAX_ITEMS: usize = 20_000;
 const MAX_NAME: usize = 1024;
 
+/// The functions that are needed from each library.
+pub type Needs = BTreeMap<String, Option<BTreeSet<String>>>;
+
 struct Section {
     address: usize,
     size: usize,
@@ -106,11 +109,18 @@ pub fn exports(bytes: &[u8]) -> BTreeSet<String> {
 }
 
 /// What a program needs from each library, by lower-case name of the library. `None` in place of the
-/// functions means that some are only known by number. Empty if the program cannot be read.
-pub fn imports(bytes: &[u8]) -> BTreeMap<String, Option<BTreeSet<String>>> {
-    let read = || {
-        let image = Image::parse(bytes)?;
-        let table = image.directory(IMPORTS)?;
+/// functions means that some are only known by number. `None` if a 64-bit program is damaged; a file of
+/// another kind needs nothing.
+pub fn imports(bytes: &[u8]) -> Option<Needs> {
+    let Some(image) = Image::parse(bytes) else {
+        return Some(Needs::new());
+    };
+    let (start, count) = image.directories;
+    if count <= IMPORTS || image.u32(start + IMPORTS * 8)? == 0 {
+        return Some(Needs::new());
+    }
+    let table = image.directory(IMPORTS)?;
+    {
         let mut libraries = BTreeMap::new();
         for at in 0..MAX_ITEMS {
             let entry = table + at * 20;
@@ -131,8 +141,7 @@ pub fn imports(bytes: &[u8]) -> BTreeMap<String, Option<BTreeSet<String>>> {
             }
         }
         Some(libraries)
-    };
-    read().unwrap_or_default()
+    }
 }
 
 fn read_functions(image: &Image, list: usize) -> Option<BTreeSet<String>> {
@@ -234,7 +243,7 @@ pub mod tests {
             b"",
         );
         assert_eq!(exports(&file).into_iter().collect::<Vec<_>>(), ["A", "B"]);
-        let needs = imports(&file);
+        let needs = imports(&file).unwrap();
         assert_eq!(needs["version.dll"].as_ref().unwrap().len(), 2);
         assert_eq!(needs["ws2_32.dll"], None, "a number says too little");
     }
@@ -244,7 +253,7 @@ pub mod tests {
         let system = std::env::var("SystemRoot").unwrap();
         let file = std::fs::read(format!("{system}/System32/version.dll")).unwrap();
         assert!(exports(&file).contains("GetFileVersionInfoW"));
-        assert!(!imports(&file).is_empty());
+        assert!(!imports(&file).unwrap().is_empty());
     }
 
     #[test]
@@ -262,6 +271,10 @@ pub mod tests {
                 imports(&broken);
             }
         }
-        assert!(exports(b"MZ").is_empty() && imports(b"not a program").is_empty());
+        assert!(exports(b"MZ").is_empty());
+        assert_eq!(imports(b"not a program"), Some(BTreeMap::new()));
+        // A program whose needs cannot be told is not one without needs.
+        let end = file.len() - 60;
+        assert_eq!(imports(&file[..end]), None);
     }
 }

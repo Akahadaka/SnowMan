@@ -106,10 +106,11 @@ fn cargo() -> Vec<u8> {
 
 /// Has the functions of every library, but may not have every name.
 fn asi_loader(extra: &[&str]) -> Vec<u8> {
-    let setting: Vec<u8> = ASI_LOADER
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
+    asi_loader_with("DontLoadFromDllMain", extra)
+}
+
+fn asi_loader_with(setting: &str, extra: &[&str]) -> Vec<u8> {
+    let setting: Vec<u8> = setting.encode_utf16().flat_map(u16::to_le_bytes).collect();
     write_library(
         &[DINPUT, VERSION, WINMM, POWRPROF, extra].concat(),
         &[],
@@ -259,7 +260,7 @@ fn a_loader_of_the_player_keeps_its_name() {
     assert!(settled.conflicts.is_empty());
 
     // The player has the very same loader.
-    fs::write(world.bin().join("dinput8.dll"), asi_loader(&["More"])).unwrap();
+    fs::write(world.bin().join("dinput8.dll"), asi_loader(&[])).unwrap();
     assert!(world.settle().warnings.is_empty());
 }
 
@@ -280,7 +281,7 @@ fn one_of_the_same_loader_is_enough() {
         world.add("B", "dinput8.dll", &second, WALK_README);
         let settled = world.settle();
         assert_eq!(names(&world, &settled), [format!("{winner}: dinput8.dll")]);
-        assert!(settled.notes[0].contains(&format!("from {winner}, is used for both")));
+        assert!(settled.notes[0].contains(&format!("from {winner}, is used for all")));
         assert!(settled.conflicts.is_empty());
     }
 
@@ -303,6 +304,136 @@ fn a_loader_that_only_passes_on_windows_functions_is_nobodys_older_version() {
         names(&world, &settled),
         ["Gearbox: dinput8.dll", "Walk: version.dll"]
     );
+}
+
+#[test]
+fn the_asi_loader_is_never_moved() {
+    let readme = "It can also be named version.dll or winmm.dll";
+    // Versions before 10 spell the setting in lower case.
+    for setting in ["DontLoadFromDllMain", "dontloadfromdllmain"] {
+        let asi = asi_loader_with(setting, &[]);
+        for asi_first in [true, false] {
+            let mut world = World::new();
+            if asi_first {
+                world.add("Map", "dinput8.dll", &asi, readme);
+            }
+            world.add("Gearbox", "dinput8.dll", &library(&[DINPUT]), "");
+            if !asi_first {
+                world.add("Map", "dinput8.dll", &asi, readme);
+            }
+            let settled = world.settle();
+            assert_eq!(settled.loaders.len(), 1);
+            assert_eq!(settled.loaders[0].name, "dinput8.dll");
+            assert_eq!(settled.conflicts.len(), 1);
+        }
+        let mut world = World::new();
+        fs::write(
+            world.bin().join("dinput8.dll"),
+            library(&[DINPUT, &["Spotter"]]),
+        )
+        .unwrap();
+        world.add("Map", "dinput8.dll", &asi, readme);
+        let settled = world.settle();
+        assert_eq!(names(&world, &settled), ["Map: dinput8.dll"]);
+        assert_eq!(settled.warnings.len(), 1);
+    }
+}
+
+#[test]
+fn what_one_mod_says_about_a_shared_loader_counts_for_all() {
+    let newer = library(&[DINPUT, VERSION, WINMM, &["GarageStatsLoader", "New"]]);
+    for other in [walk(), newer] {
+        for walk_first in [true, false] {
+            let mut world = World::new();
+            if walk_first {
+                world.add("Walk", "dinput8.dll", &walk(), WALK_README);
+            }
+            world.add("Sibling", "dinput8.dll", &other, "Nothing about names");
+            if !walk_first {
+                world.add("Walk", "dinput8.dll", &walk(), WALK_README);
+            }
+            world.add("Map", "dinput8.dll", &asi_loader(&[]), "");
+            let settled = world.settle();
+            assert_eq!(settled.loaders.len(), 2);
+            assert!(settled.loaders.iter().any(|l| l.name == "version.dll"));
+            assert!(settled.conflicts.is_empty());
+
+            // The settings of either mod go by the name.
+            for at in [0, 1] {
+                world.mods[at].files.push(PlanFile {
+                    source: "dinput8.ini".into(),
+                    target: Target::Game {
+                        path: "dinput8.ini".into(),
+                    },
+                });
+                let settled = world.settle();
+                assert_eq!(names(&world, &settled), ["Map: dinput8.dll"]);
+                // Everyone who loses is named, and nothing is said to be used that is not.
+                assert_eq!(settled.conflicts, [("dinput8.dll".into(), vec![0, 1, 2])]);
+                assert!(settled.notes.is_empty());
+                world.mods[at].files.pop();
+            }
+        }
+    }
+}
+
+#[test]
+fn the_one_with_a_free_name_moves() {
+    for walk_first in [true, false] {
+        let mut world = World::new();
+        fs::write(world.bin().join("winmm.dll"), "somebody else's").unwrap();
+        if walk_first {
+            world.add("Walk", "version.dll", &walk(), WALK_README);
+        }
+        world.add("Cargo", "version.dll", &cargo(), CARGO_README);
+        if !walk_first {
+            world.add("Walk", "version.dll", &walk(), WALK_README);
+        }
+        let settled = world.settle();
+        assert_eq!(
+            names(&world, &settled),
+            ["Cargo: powrprof.dll", "Walk: version.dll"]
+        );
+        assert!(settled.conflicts.is_empty());
+    }
+}
+
+#[test]
+fn a_newer_loader_of_the_player_is_used() {
+    let mut world = World::new();
+    let newer = library(&[DINPUT, VERSION, WINMM, &["GarageStatsLoader", "New"]]);
+    fs::write(world.bin().join("dinput8.dll"), newer).unwrap();
+    world.add("Walk", "dinput8.dll", &walk(), WALK_README);
+    let settled = world.settle();
+    assert!(settled.loaders.is_empty() && settled.warnings.is_empty());
+    assert!(settled.notes[0].contains("newer version"));
+
+    // Another mod needs the name. The loader still runs, from the mod's copy.
+    world.add("Map", "dinput8.dll", &asi_loader(&[]), "");
+    let settled = world.settle();
+    assert_eq!(
+        names(&world, &settled),
+        ["Map: dinput8.dll", "Walk: version.dll"]
+    );
+    assert!(settled.warnings.is_empty());
+}
+
+#[test]
+fn nothing_moves_if_a_library_of_the_game_cannot_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut world = World::new();
+    world.add("Map", "dinput8.dll", &asi_loader(&[]), "");
+    world.add("Walk", "dinput8.dll", &walk(), WALK_README);
+    let other = world.bin().join("Other.dll");
+    fs::write(&other, "no program at all").unwrap();
+    assert!(world.settle().conflicts.is_empty());
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&other)
+        .unwrap();
+    assert_eq!(world.settle().conflicts.len(), 1);
+    drop(held);
 }
 
 /// Checks the rules on the real files. Only reads them.
@@ -328,6 +459,7 @@ fn real_loaders() {
     world.add("Cargo", "version.dll", &cargo, &text("cargo/Readme_EN.txt"));
     for asi in fs::read_dir(folder.join("asi")).unwrap().flatten() {
         let bytes = fs::read(asi.path()).unwrap();
+        assert!(Program::read(&asi.path()).unwrap().is_asi_loader);
         world.add("Asi", "dinput8.dll", &bytes, "version.dll winmm.dll");
         let started = std::time::Instant::now();
         let settled = world.settle();

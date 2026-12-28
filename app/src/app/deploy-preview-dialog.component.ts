@@ -79,7 +79,12 @@ import { ModalDialogComponent } from './modal-dialog.component';
           </ul>
         } @else {
           <p class="mt-1 flex items-center gap-2 text-sm">
-            <app-icon class="text-success" name="check" /> No two active mods change the same file.
+            <app-icon class="text-success" name="check" />
+            {{
+              result.notes.length
+                ? 'Nothing else needs your attention.'
+                : 'No two active mods change the same file.'
+            }}
           </p>
         }
       } @else {
