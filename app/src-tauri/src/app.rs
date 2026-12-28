@@ -1944,7 +1944,7 @@ fn local_key(name: &str) -> String {
 
 fn game_version(folders: &GameFolders) -> Result<String> {
     /// Raise this when plans hold something new, so that installed mods get it too.
-    const PLAN_FORMAT: u32 = 2;
+    const PLAN_FORMAT: u32 = 3;
     // A new version of SnowMan may know better, too.
     Ok(format!(
         "{}-{}-{PLAN_FORMAT}",
