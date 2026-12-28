@@ -17,4 +17,4 @@ After each completed iteration:
 
 ## Current Baseline
 - Active baseline branch pattern: `feature/<iter>-<slug>` from `develop`
-- Active spec: `plan/spec-15-mod-versions.md`
+- Active spec: `plan/spec-16-two-installations.md`

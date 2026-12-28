@@ -1,6 +1,6 @@
 # Spec 16: Two installations of the game
 
-Status: **being built** (since 2026-12-28).
+Status: **built** (2026-12-28). Open: AC-14 and Epic tests 6 and 7.
 Builds on [spec 13](spec-13-snowrunner-mod-manager.md), on spec 15 (mod versions, PR #14) and on the fix that finds
 Epic's games with its new launcher (PR #20).
 
@@ -77,9 +77,11 @@ to which (section 3).
 - One that is no longer there stays in the list as "Not found" and can be removed from it. Folders chosen by hand can
   be removed too. The installation of an open session cannot.
 - First start: one found, it is used, as today. **Several found: SnowMan asks**, on the existing welcome page.
-- Names: "Steam", "Epic". If two have the same store, their folder is added.
+- Names: "the Steam game", "the Epic game". If two have the same store, their folder is added. A copy without a store is
+  "the game in" its folder.
 - A Steam folder without Steam's `appmanifest` next to it is a copy that Steam will not start. It is
   offered as "Other", and started directly.
+- A copy that SnowMan did not find itself can be given another folder, for when it was moved. It keeps its settings.
 - Epic games are found in two places: the old launcher's manifests in `ProgramData`, and the new launcher's entries
   among the installed programs (`Uninstall\EpicGames-*`, `InstallLocation` and `EpicAppId`, for the user and for the PC).
   The start address is made from the id, as today.
@@ -111,7 +113,7 @@ the contents really differ, a mod that does not fit one game is switched off **i
 after switching back.
 
 A game version is recognised by its content instead: names, sizes and checksums from the paks' own file lists.
-The result is remembered per installation and only worked out again when `initial.pak` changes (under 3 seconds
+The result is remembered per installation and only worked out again when a pak changes (under 3 seconds
 for the 84 paks here). Steam and Epic have the same content, so they share every plan.
 
 One case remains: one store updates days before the other. A mod that does not fit the new version is then
@@ -238,7 +240,7 @@ Scripts in the planning repo, `feature/16-two-installations`; reports in `D:\Tem
 | 5 | Does Epic load SnowMan's mods, and are its files put back? | **Yes**, with the build of PR #20, started through Epic's launcher: a mod in `initial.pak` and one with its own `.pak` both work, and all files were put back. Epic asks about a cloud sync conflict, see section 5 |
 | 6 | Is an update announced? | **Open** until Epic has one. The fields for it exist |
 | 7 | Does opening the mod browser in one game remove the other's mods? | **Open.** Mods installed by SnowMan have their own files, so they are safe either way |
-| 8 | AC-14, and starting the other game during a session | After building |
+| 8 | AC-14, and starting the other game during a session | With pretend games: every case in section 5 passes (AC-13, `e2e/run.sh` in the planning repo). With the real games: **open** |
 
 ## Not in this iteration
 

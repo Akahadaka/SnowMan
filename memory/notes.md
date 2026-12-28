@@ -20,7 +20,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 13 branch: feature/13-snowrunner-mod-manager
 - Iteration 15 branch: feature/15-mod-versions (on top of 13)
 - Iteration 17 branch: feature/17-splash-screen
-- Iteration 16 branch: feature/16-two-installations (being built, on top of fix/epic-new-launcher, #20)
+- Iteration 16 branch: feature/16-two-installations (built; AC-14 with the real games is open)
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -54,5 +54,6 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Environment: some terminals may not have Node/NPM on PATH even when repository scripts assume it.
 - The first session with the real game worked (2026-12-27). A Steam update came in between; see the follow-up in spec 13.
 - Epic: every modded start seems to raise its "Cloud sync conflict" question (seen twice on 2026-12-28), because `user_profile.dat` is synced. Players have to choose the local saves. Spec 16 only explains it at the start; preventing it is open.
+- Iteration 16: `e2e/run.sh` in the planning repo's `feature/16-two-installations` plays every case of two games against the real SnowMan, with a stand-in game. Needs no store and takes about 5 minutes.
 - mod.io lists only a mod's current file unless `platform_status=live_and_approved` is sent. Without the `X-Modio-Platform` header it lists console files too.
 - mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.
