@@ -32,15 +32,20 @@ folders below another root are optional extras. The strategies are listed in
    file that will be added or replaced.
 3. Paks are changed by appending new entries and a new central directory. The original bytes stay.
 4. Restoring cuts the pak to its original length and checks the tail hash. If the game was updated in
-   the meantime, the file is left alone.
+   the meantime, the file is left alone. The same goes for a `.dll`, `.asi` or `.exe` that is no longer
+   the one SnowMan wrote. Other loose files are always put back, as the game may write to them.
 5. The journal is deleted last. If it exists at start-up, the session is restored first.
 
 ## Updates of the game
 
 `game::update_state` reads `StateFlags` in Steam's `appmanifest_1465360.acf`: 2 is a waiting update,
-1024 a running one. A thread polls it for the UI. While a modded session waits for the game to start,
-two polls in a row that find a running update end the session and restore. That is safe while Steam
-downloads, because Steam replaces the files last and restoring leaves replaced paks alone.
+1024 a running one. Either blocks Start modded. A thread polls it for the UI, and renews the plans of
+all mods once any pak has changed, all stayed the same for two polls and none is being written. It
+waits while a session is open.
+
+While a modded session waits for the game to start, two polls in a row that find a running update end
+the session and restore. That is safe while Steam downloads, because Steam replaces the files last and
+restoring leaves replaced paks alone.
 
 ## Versions of a mod
 

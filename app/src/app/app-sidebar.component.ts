@@ -36,27 +36,8 @@ export class AppSidebarComponent {
   /** Steam installs the update before it starts the game, over the modded files. */
   protected readonly hasUpdate = computed(() => {
     const state = this.store.state();
-    return state?.gameUpdate === 'waiting' && state.gameReady && !state.needsRestore;
+    return !!state && state.gameUpdate !== 'none' && state.gameReady && !state.needsRestore;
   });
-
-  protected async startModded(): Promise<void> {
-    if (this.hasUpdate()) {
-      const answer = await this.prompts.choose({
-        title: 'Update SnowRunner first?',
-        message:
-          'Steam has an update for the game, and usually installs it before the game starts. That replaces the files your mods are in. SnowMan would then take the mods out, and you would have to start again after the update.',
-        confirmLabel: 'Open Steam downloads',
-        alternativeLabel: 'Start anyway',
-      });
-      if (answer === 'confirm') {
-        await this.store.openSteamDownloads();
-      }
-      if (answer !== 'alternative') {
-        return;
-      }
-    }
-    await this.store.launch(true);
-  }
 
   protected async selectProfile(select: HTMLSelectElement): Promise<void> {
     if (!(await this.store.selectProfile(select.value))) {

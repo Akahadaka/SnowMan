@@ -44,6 +44,11 @@ export function describeLaunchReadiness(state: AppState): LaunchReadiness {
     return blocked(state.gameProblem || 'SnowMan does not know where SnowRunner is yet.', true);
   }
 
+  if (state.gameUpdate === 'waiting') {
+    return onlyVanilla(
+      'Steam has an update for SnowRunner, which replaces modded files. Install it before you start modded.',
+    );
+  }
   if (state.gameUpdate === 'running') {
     return onlyVanilla(
       'Steam has started to update SnowRunner. You can start modded when it is done.',
@@ -56,9 +61,6 @@ export function describeLaunchReadiness(state: AppState): LaunchReadiness {
   }
 
   const messages = [`${pluralise(active.length, 'mod')} will be active.`];
-  if (state.gameUpdate === 'waiting') {
-    messages.push('Steam has an update for SnowRunner, which replaces modded files. Update first.');
-  }
   const needsModsPath =
     !!state.modsPathProblem && active.some((item) => item.mod.plan.strategy === 'modioPak');
   if (needsModsPath) {

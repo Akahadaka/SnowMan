@@ -526,6 +526,12 @@ fn takes_the_mods_out_when_steam_updates_the_game() {
 
     set_steam_state(6);
     assert_eq!(w.app.state().game_update, GameUpdate::Waiting);
+    assert!(w.app.begin_session(true).unwrap_err().contains("waiting"));
+    assert_eq!(fs::read(&pak).unwrap(), vanilla);
+    w.app.begin_session(false).unwrap();
+    w.app.set_session(SessionPhase::Idle, false, "");
+
+    set_steam_state(4);
     w.app.begin_session(true).unwrap();
     assert_ne!(fs::read(&pak).unwrap(), vanilla);
     set_steam_state(1030);
@@ -855,4 +861,64 @@ fn a_pin_and_a_subscription_in_the_game_exclude_each_other() {
     w.app.set_pinned("modio-5", false).unwrap();
     w.app.begin_session(true).unwrap();
     w.app.restore("").unwrap();
+}
+
+#[test]
+fn mods_are_analysed_again_when_the_game_changes() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    let plan = w
+        .app
+        .mod_folder(&w.app.state().library[0])
+        .join("plan.json");
+    let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
+    let update_game = |seconds: u64| {
+        let file = fs::OpenOptions::new().write(true).open(&pak).unwrap();
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+        file.set_modified(time).unwrap();
+    };
+    let mut watch = GameWatch::default();
+    w.app.watch_game_version(&mut watch);
+    w.app.watch_game_version(&mut watch);
+    let first = fs::read(&plan).unwrap();
+
+    update_game(1_000_000_000);
+    w.app.watch_game_version(&mut watch);
+    assert_eq!(fs::read(&plan).unwrap(), first, "it may still be changing");
+    w.app.watch_game_version(&mut watch);
+    let second = fs::read(&plan).unwrap();
+    assert_ne!(second, first);
+
+    // Another pak can come last. While something still writes it, nothing is analysed.
+    let other = pak.with_file_name("shared_late.pak");
+    let writing = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&other)
+        .unwrap();
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    assert_eq!(fs::read(&plan).unwrap(), second, "a pak is being written");
+    drop(writing);
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    let last = fs::read(&plan).unwrap();
+    assert_ne!(last, second);
+    let second = last;
+
+    // Our own changes are not an update.
+    w.app.begin_session(true).unwrap();
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    assert_eq!(fs::read(&plan).unwrap(), second);
+    w.app.restore("").unwrap();
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    assert_eq!(fs::read(&plan).unwrap(), second);
 }

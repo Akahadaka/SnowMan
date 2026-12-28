@@ -39,7 +39,7 @@
         class="btn btn-primary"
         aria-describedby="launch-message"
         [disabled]="!readiness.canStartModded || isLaunching()"
-        (click)="startModded()"
+        (click)="store.launch(true)"
       >
         <app-icon name="play" />
         Start modded
@@ -64,7 +64,7 @@
           <a class="link font-semibold" routerLink="/settings">Open Settings</a>
         }
       </p>
-      @if (hasUpdate() || store.state()?.gameUpdate === 'running') {
+      @if (hasUpdate()) {
         <button type="button" class="btn btn-warning btn-sm" (click)="store.openSteamDownloads()">
           Open Steam downloads
         </button>

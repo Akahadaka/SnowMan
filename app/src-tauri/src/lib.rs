@@ -384,7 +384,7 @@ pub fn run() {
             tauri.manage(Arc::clone(&app));
             app.open_profile_file(std::env::args_os().skip(1).map(PathBuf::from));
             let updates = Arc::clone(&app);
-            std::thread::spawn(move || updates.watch_game_updates());
+            std::thread::spawn(move || updates.watch_game());
             let catalog = Arc::clone(&app);
             std::thread::spawn(move || catalog.refresh_old_catalog());
             std::thread::spawn(move || {

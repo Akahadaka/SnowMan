@@ -6,7 +6,7 @@ use crate::catalog::Catalog;
 use crate::deploy::{self, DeployMod, Places, Prepared};
 use crate::error::{Context, Result};
 use crate::game::{self, GameFolders};
-use crate::game_index::GameIndex;
+use crate::game_index::{self, GameIndex};
 use crate::library::{read_profile_code, version_folder, Library, Reach, SharedMod, SharedOutcome};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
@@ -32,6 +32,14 @@ const MAX_PROFILE_FILE: u64 = 1 << 20;
 /// How often to look whether the game or an update of it runs.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 2000 });
 const GAME_IS_UPDATED: &str = "Steam is updating SnowRunner, which replaces the modded files, so the mods were taken out first. Let Steam finish, then press Start modded again. If Steam starts the game by itself, close it: it runs without your mods.";
+
+/// What [`App::watch_game_version`] has seen of the game.
+#[derive(Default)]
+pub struct GameWatch {
+    seen: Option<String>,
+    /// The version that the plans were last renewed for.
+    renewed: Option<String>,
+}
 
 pub enum Event {
     State(Box<AppState>),
@@ -312,8 +320,10 @@ impl App {
         Ok((settings, folders))
     }
 
-    /// Tells the UI when Steam announces, starts or finishes an update of the game. Never returns.
-    pub fn watch_game_updates(&self) {
+    /// Tells the UI when Steam announces, starts or finishes an update of the game, and analyses the
+    /// mods again when the game has changed. Never returns.
+    pub fn watch_game(&self) {
+        let mut watch = GameWatch::default();
         let mut known = game::update_state(&self.settings());
         loop {
             std::thread::sleep(POLL * 2);
@@ -323,7 +333,31 @@ impl App {
                 self.log(&format!("Steam update of the game: {now:?}"));
                 self.changed();
             }
+            self.watch_game_version(&mut watch);
         }
+    }
+
+    /// Renews the plans once the game's files have changed and then stayed the same for one round.
+    fn watch_game_version(&self, watch: &mut GameWatch) {
+        // During a session the files differ because of the mods, and during an update they may not
+        // belong together yet.
+        let is_settled = self.require_idle().is_ok()
+            && game::update_state(&self.settings()) != GameUpdate::Running;
+        let version = self
+            .game()
+            .and_then(|(_, folders)| game_version(&folders))
+            .ok()
+            .filter(|_| is_settled);
+        let is_new = version.is_some() && version == watch.seen && version != watch.renewed;
+        let are_free = || {
+            let game = self.game();
+            game.is_ok_and(|(_, folders)| game_index::are_paks_free(&folders.paks))
+        };
+        if is_new && are_free() {
+            self.renew_old_plans();
+            watch.renewed.clone_from(&version);
+        }
+        watch.seen = version;
     }
 
     // ----- account
@@ -1385,6 +1419,10 @@ impl App {
         if read_plan(&folder).is_some_and(|p| p.game == version) {
             return Ok(false);
         }
+        // With half of the files replaced, a good mod can look like one that does not fit.
+        if game::update_state(&self.settings()) == GameUpdate::Running {
+            return Err("Steam is updating SnowRunner. Let it finish first.".into());
+        }
         let plan = write_plan(&folder, &folder.join("files"), &item.name, folders)
             .context(|| format!("{} is damaged. Reinstall it", item.name))?;
         let is_off = plan.strategy == Strategy::Unsupported || (plan.opt_in && !item.plan.opt_in);
@@ -1423,6 +1461,8 @@ impl App {
             .map(|m| (m.key.clone(), m.file_id))
             .collect();
         for (key, file_id) in versions {
+            // No session may start meanwhile: it would put mods into the files that are read here.
+            let _files = lock(&self.files);
             let (Ok(()), Ok((_, folders)), Ok(_busy)) =
                 (self.require_idle(), self.game(), self.start(&key, ""))
             else {
@@ -1555,11 +1595,16 @@ impl App {
             return Err("SnowRunner is already running. Close it first.".into());
         }
         let (settings, folders) = self.game()?;
-        if modded && game::update_state(&settings) == GameUpdate::Running {
-            return Err(
-                "Steam has started to update SnowRunner. Let it finish in Steam's downloads, then start again."
-                    .into(),
-            );
+        if modded {
+            match game::update_state(&settings) {
+                GameUpdate::None => {}
+                GameUpdate::Waiting => {
+                    return Err("Steam has an update for SnowRunner waiting, which would replace the modded files. Install it in Steam's downloads first, then start again.".into());
+                }
+                GameUpdate::Running => {
+                    return Err("Steam has started to update SnowRunner. Let it finish in Steam's downloads, then start again.".into());
+                }
+            }
         }
         let places = Places {
             data: &self.data,
@@ -1898,19 +1943,12 @@ fn local_key(name: &str) -> String {
 }
 
 fn game_version(folders: &GameFolders) -> Result<String> {
-    let meta =
-        fs::metadata(folders.paks.join("initial.pak")).context(|| "initial.pak is missing")?;
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis());
     /// Raise this when plans hold something new, so that installed mods get it too.
     const PLAN_FORMAT: u32 = 2;
     // A new version of SnowMan may know better, too.
     Ok(format!(
-        "{}-{modified}-{}-{PLAN_FORMAT}",
-        meta.len(),
+        "{}-{}-{PLAN_FORMAT}",
+        game_index::version_of(&folders.paks)?,
         env!("CARGO_PKG_VERSION")
     ))
 }
@@ -1920,9 +1958,11 @@ fn read_plan(folder: &Path) -> Option<SavedPlan> {
 }
 
 fn write_plan(folder: &Path, files: &Path, title: &str, game: &GameFolders) -> Result<InstallPlan> {
+    // First: if the game changes meanwhile, the plan has to count as an old one.
+    let version = game_version(game)?;
     let index = GameIndex::cached(&game.paks)?;
     let saved = SavedPlan {
-        game: game_version(game)?,
+        game: version,
         plan: archive::plan(files, title, &index)?,
     };
     let bytes = serde_json::to_vec(&saved).context(|| "Cannot save the mod's plan")?;

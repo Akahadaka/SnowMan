@@ -591,6 +591,7 @@ fn giving_up_still_undoes_what_it_can() {
             },
         ],
         is_complete: true,
+        notes: Vec::new(),
     };
     write_journal(&data, &journal).unwrap();
     assert!(restore(&data).is_err());
@@ -606,4 +607,80 @@ fn giving_up_still_undoes_what_it_can() {
         .filter(|p| p.is_file())
         .collect();
     assert_eq!(kept.len(), 1);
+}
+
+#[test]
+fn a_library_that_an_update_replaced_is_kept() {
+    let world = World::new();
+    let (old, new) = (
+        world.game.bin.join("old.dll"),
+        world.game.bin.join("new.dll"),
+    );
+    let to = |path: &str| Target::Game { path: path.into() };
+    let files: [(&str, &[u8], Target); 2] = [
+        ("old.dll", b"mod", to("old.dll")),
+        ("new.dll", b"mod", to("new.dll")),
+    ];
+    let mods = [world.mod_with("loader", &files)];
+    fs::write(&old, "before").unwrap();
+
+    // One replaces a file of the game, the other is new, and then the update brings both.
+    world.apply(&mods).unwrap();
+    fs::write(&old, "updated").unwrap();
+    fs::write(&new, "updated").unwrap();
+    let notes = restore(&world.path("data")).unwrap();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(fs::read_to_string(&old).unwrap(), "updated");
+    assert_eq!(fs::read_to_string(&new).unwrap(), "updated");
+    fs::remove_file(&new).unwrap();
+
+    // Without an update, and with a deploy that was cut off, everything is put back.
+    for is_torn in [false, true] {
+        fs::write(&old, "before").unwrap();
+        world.apply(&mods).unwrap();
+        if is_torn {
+            fs::write(&old, "mo").unwrap();
+            let journal = world.path("data").join(JOURNAL);
+            let text = fs::read_to_string(&journal).unwrap();
+            let torn = text.replace("\"isComplete\": true", "\"isComplete\": false");
+            assert_ne!(text, torn);
+            fs::write(&journal, torn).unwrap();
+        }
+        assert!(restore(&world.path("data")).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&old).unwrap(), "before");
+        assert!(!new.exists());
+    }
+}
+
+#[test]
+fn a_note_survives_a_second_attempt_at_restoring() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let world = World::new();
+    let to = |path: &str| Target::Game { path: path.into() };
+    let files: [(&str, &[u8], Target); 2] = [
+        ("a.dll", b"mod", to("a.dll")),
+        ("b.dll", b"mod", to("b.dll")),
+    ];
+    let (a, b) = (world.game.bin.join("a.dll"), world.game.bin.join("b.dll"));
+    fs::write(&a, "before").unwrap();
+    fs::write(&b, "before").unwrap();
+    world.apply(&[world.mod_with("loader", &files)]).unwrap();
+    fs::write(&b, "updated").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&a)
+        .unwrap();
+    assert!(restore(&world.path("data")).is_err());
+    let is_temp = |e: fs::DirEntry| e.file_name().to_string_lossy().contains("tmp");
+    let mut entries = fs::read_dir(&world.game.bin).unwrap();
+    assert!(
+        !entries.any(|e| is_temp(e.unwrap())),
+        "nothing extra is left"
+    );
+    drop(held);
+    let notes = restore(&world.path("data")).unwrap();
+    assert!(notes[0].contains("b.dll"), "{notes:?}");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "before");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "updated");
 }

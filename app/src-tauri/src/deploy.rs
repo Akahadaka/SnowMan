@@ -456,6 +456,9 @@ struct Journal {
     /// Every change was made, so the game may have written to the deployed files.
     #[serde(default)]
     is_complete: bool,
+    /// What an earlier attempt at restoring has to tell the user.
+    #[serde(default)]
+    notes: Vec<String>,
 }
 
 pub struct Places<'a> {
@@ -508,6 +511,18 @@ fn copy_safely(source: &Path, dest: &Path) -> std::io::Result<()> {
     fs::copy(source, dest)?;
     clear_read_only(dest);
     sync_file(dest)
+}
+
+/// Puts a copy in the place of a file in one step, so that no half-written file can be left there.
+fn replace_safely(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".snowman-tmp");
+    let temp = dest.with_file_name(name);
+    let result = copy_safely(source, &temp).and_then(|()| fs::rename(&temp, dest));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Finds out before anything is changed that a file cannot be.
@@ -656,6 +671,7 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
     let mut journal = Journal {
         ops,
         is_complete: false,
+        notes: Vec::new(),
     };
     write_journal(places.data, &journal)?;
 
@@ -669,6 +685,10 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
         create_parent(dest)?;
         fs::copy(source, dest).context(|| format!("Cannot write {}", dest.display()))?;
         clear_read_only(dest);
+        // Once the deploy counts as complete, a library that differs is taken for somebody else's.
+        if is_library(dest) {
+            sync_file(dest).context(|| format!("Cannot write {}", dest.display()))?;
+        }
     }
     if let Some((path, bytes)) = new_profile {
         write_atomic(&path, &bytes)?;
@@ -725,7 +745,7 @@ pub fn restore(data: &Path) -> Result<Vec<String>> {
         ));
     }
     let is_complete = journal.is_complete;
-    let mut notes = Vec::new();
+    let mut notes = std::mem::take(&mut journal.notes);
     let mut failures = Vec::new();
     let mut remaining = Vec::new();
     while let Some(op) = journal.ops.pop() {
@@ -748,6 +768,7 @@ pub fn restore(data: &Path) -> Result<Vec<String>> {
         &Journal {
             ops: remaining,
             is_complete,
+            notes,
         },
     )?;
     Err(failures.join(" "))
@@ -767,6 +788,33 @@ fn keep_settings(path: &Path, backup: Option<&Path>, source: &Path) {
     if !same(source) && !backup.is_some_and(same) {
         let _ = create_parent(source).and_then(|()| write_atomic(source, &now));
     }
+}
+
+fn is_library(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        ["dll", "asi", "exe"]
+            .iter()
+            .any(|known| e.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Whether a program library is no longer the one that was put there, for example because Steam updated
+/// or repaired it. Other files say nothing: the game and ReShade write to them.
+fn is_replaced(path: &Path, backup: Option<&Path>, source: &Path) -> Result<bool> {
+    if !is_library(path) {
+        return Ok(false);
+    }
+    let now = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
+    };
+    // Without the mod's file there is nothing to compare with.
+    let Ok(ours) = fs::read(source) else {
+        return Ok(false);
+    };
+    // The same as the backup: an earlier attempt has already put it back.
+    Ok(now != ours && !backup.is_some_and(|b| fs::read(b).is_ok_and(|bytes| bytes == now)))
 }
 
 fn undo(op: &Op, is_complete: bool, notes: &mut Vec<String>) -> Result<()> {
@@ -790,10 +838,20 @@ fn undo(op: &Op, is_complete: bool, notes: &mut Vec<String>) -> Result<()> {
             if let Some(source) = source.as_ref().filter(|_| is_ini && is_complete) {
                 keep_settings(path, backup.as_deref(), source);
             }
+            // A deploy that was cut off can have left half a file, which is ours all the same.
+            if let Some(source) = source.as_ref().filter(|_| is_complete) {
+                if is_replaced(path, backup.as_deref(), source)? {
+                    notes.push(format!(
+                        "{} was replaced during the session, probably by a game update, so it was left as it is.",
+                        file_label(path)
+                    ));
+                    return Ok(());
+                }
+            }
             if let Some(backup) = backup {
                 // The folder is gone only if the game was removed.
                 if path.parent().is_some_and(Path::is_dir) {
-                    copy_safely(backup, path)
+                    replace_safely(backup, path)
                         .context(|| format!("Cannot restore {}", path.display()))?;
                 }
             } else {

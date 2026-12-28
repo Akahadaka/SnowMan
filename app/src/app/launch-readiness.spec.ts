@@ -41,16 +41,13 @@ describe('describeLaunchReadiness', () => {
     });
   });
 
-  it('warns about a game update, and waits while it is running', () => {
-    const waiting = createTestState([createTestMod('a')], { gameUpdate: 'waiting' });
-    expect(describeLaunchReadiness(waiting).canStartModded).toBe(true);
-    expect(describeLaunchReadiness(waiting).message).toContain('Steam has an update');
-
-    const running = createTestState([createTestMod('a')], { gameUpdate: 'running' });
-    expect(describeLaunchReadiness(running)).toMatchObject({
-      canStartModded: false,
-      canStartVanilla: true,
-    });
+  it('refuses to start modded while the game has an update', () => {
+    for (const gameUpdate of ['waiting', 'running'] as const) {
+      const state = createTestState([createTestMod('a')], { gameUpdate });
+      const readiness = describeLaunchReadiness(state);
+      expect(readiness).toMatchObject({ canStartModded: false, canStartVanilla: true });
+      expect(readiness.message).toContain('update');
+    }
   });
 
   it('blocks both launches during a session, whatever else is wrong', () => {
