@@ -88,7 +88,7 @@
   }
 </header>
 
-<div class="relative min-h-0 flex-1 overflow-y-auto px-6 py-4" cdkScrollable>
+<div class="relative min-h-0 flex-1 overflow-y-auto px-6 py-4" cdkScrollable #scroller>
   @if (visibleMods().length) {
     <p class="mb-3 text-sm text-base-content/70">
       Mods load from top to bottom. If two change the same thing, the lower one wins.
@@ -105,11 +105,13 @@
         track item.key;
         let i = $index, isFirst = $first, isLast = $last
       ) {
-        <li class="rounded-lg bg-base-100" cdkDrag cdkDragLockAxis="y">
+        <li #row class="rounded-lg bg-base-100" cdkDrag cdkDragLockAxis="y">
           <app-installed-mod-row
             [item]="item"
             [canMoveUp]="!isFirst"
             [canMoveDown]="!isLast"
+            [isExpanded]="item.key === expandedKey()"
+            (isExpandedChange)="setExpanded($event ? item.key : null, row, scroller)"
             (moved)="move(i, i + $event)"
           />
         </li>

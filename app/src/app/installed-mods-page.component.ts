@@ -1,7 +1,15 @@
 import { CdkDrag, CdkDragDrop, CdkDropList } from '@angular/cdk/drag-drop';
 import { CdkMenu, CdkMenuItem, CdkMenuTrigger } from '@angular/cdk/menu';
 import { CdkScrollable } from '@angular/cdk/scrolling';
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { AppStateStore } from './app-state.store';
 import { DecodeEntitiesPipe } from './decode-entities.pipe';
@@ -40,9 +48,12 @@ export class InstalledModsPageComponent {
   private readonly dialogs = inject(DIALOGS);
   private readonly notifications = inject(NotificationStore);
   private readonly prompts = inject(PromptDialogService);
+  private readonly injector = inject(Injector);
 
   protected readonly filterText = signal('');
   protected readonly filterStatus = signal<InstalledFilter>('all');
+  /** An open mod fills most of the window, so opening one closes the other. */
+  protected readonly expandedKey = signal<string | null>(null);
   protected readonly isPreviewOpen = signal(false);
   protected readonly announcement = signal('');
 
@@ -66,6 +77,16 @@ export class InstalledModsPageComponent {
   protected clearFilter(): void {
     this.filterText.set('');
     this.filterStatus.set('all');
+  }
+
+  protected setExpanded(key: string | null, row: HTMLElement, scroller: HTMLElement): void {
+    const top = row.getBoundingClientRect().top;
+    this.expandedKey.set(key);
+    // Closing a mod higher up moves this row; scroll along so that it stays under the pointer.
+    afterNextRender(
+      () => scroller.scrollBy({ top: row.getBoundingClientRect().top - top, behavior: 'instant' }),
+      { injector: this.injector },
+    );
   }
 
   protected drop(event: CdkDragDrop<unknown>): void {
