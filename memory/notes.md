@@ -18,6 +18,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 11 branch: feature/11-modio-catalog-browse-search
 - Iteration 12 branch: feature/12-modio-auth-install
 - Iteration 13 branch: feature/13-snowrunner-mod-manager
+- Iteration 15 branch: feature/15-mod-versions (on top of 13)
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
