@@ -218,6 +218,8 @@ export interface DeployPreview {
   files: number;
   paks: string[];
   conflicts: FileConflict[];
+  /** Problems between mods that SnowMan has solved. */
+  notes: string[];
   warnings: string[];
 }
 

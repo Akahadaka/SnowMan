@@ -69,7 +69,7 @@ impl World {
     }
 
     fn apply(&self, mods: &[DeployMod]) -> Result<DeployPreview> {
-        let prepared = prepare(mods, &self.game.paks, true)?;
+        let prepared = prepare(mods, &self.game, true)?;
         let preview = prepared.preview.clone();
         let docs = self.path("game/docs");
         let config = self.path("game/user_profile.cfg");
@@ -234,7 +234,7 @@ fn a_failed_deploy_puts_everything_back() {
     let world = World::new();
     let before = world.state();
     let mods = one_of_each(&world);
-    let prepared = prepare(&mods, &world.game.paks, true).unwrap();
+    let prepared = prepare(&mods, &world.game, true).unwrap();
     // This file disappears between preparing and applying, after the paks have been patched.
     fs::remove_file(mods[1].root.join("s.fx")).unwrap();
     let docs = world.path("game/docs");
@@ -483,7 +483,7 @@ fn a_read_only_pak_stops_the_deploy_before_anything_changes() {
 fn a_failed_deploy_leaves_the_mods_own_settings_alone() {
     let world = World::new();
     let mods = one_of_each(&world);
-    let prepared = prepare(&mods, &world.game.paks, true).unwrap();
+    let prepared = prepare(&mods, &world.game, true).unwrap();
     // Fails before the game folder's files are written.
     fs::remove_file(mods[0].root.join("new.xml")).unwrap();
     let docs = world.path("game/docs");
@@ -549,7 +549,7 @@ fn says_when_the_games_own_copy_is_used() {
     };
     let mut item = world.mod_with("own", &[("own.pak", b"newer", target)]);
     item.modio_id = 5;
-    let prepared = prepare(&[item], &world.game.paks, true).unwrap();
+    let prepared = prepare(&[item], &world.game, true).unwrap();
     let docs = world.path("game/docs");
     let notes = describe_game_copies(&prepared, docs.to_str().unwrap(), false);
     assert!(notes[0].starts_with("OWN"));

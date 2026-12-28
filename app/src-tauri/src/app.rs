@@ -1634,7 +1634,7 @@ impl App {
         let (settings, folders) = self.game()?;
         let switched_off = self.renew_plans(&folders)?;
         let mods = self.deploy_mods()?;
-        let prepared = deploy::prepare(&mods, &folders.paks, settings.smart_merge)?;
+        let prepared = deploy::prepare(&mods, &folders, settings.smart_merge)?;
         let notes = deploy::describe_game_copies(&prepared, &settings.mods_path, false);
         let pinned = deploy::describe_game_copies(&prepared, &settings.mods_path, true);
         let mut preview = prepared.preview;
@@ -1696,12 +1696,15 @@ impl App {
                 ));
             }
             let mods = self.deploy_mods()?;
-            let prepared = deploy::prepare(&mods, &folders.paks, settings.smart_merge)?;
+            let prepared = deploy::prepare(&mods, &folders, settings.smart_merge)?;
             self.log(&format!(
                 "Deploying {} mod(s), {} file(s)",
                 mods.len(),
                 prepared.preview.files
             ));
+            for note in &prepared.preview.notes {
+                self.log(note);
+            }
             // The game would play its own version, which it keeps up to date.
             let pinned = deploy::describe_game_copies(&prepared, &settings.mods_path, true);
             if !pinned.is_empty() {

@@ -281,6 +281,8 @@ pub struct DeployPreview {
     pub files: usize,
     pub paks: Vec<String>,
     pub conflicts: Vec<FileConflict>,
+    /// Problems between mods that SnowMan has solved.
+    pub notes: Vec<String>,
     pub warnings: Vec<String>,
 }
 

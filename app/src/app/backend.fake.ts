@@ -373,6 +373,9 @@ class FakeBackend implements BackendBridge {
             merged: false,
           },
         ],
+        notes: [
+          'The loader of Walk Mode is installed as version.dll, because SnowMap needs the name dinput8.dll.',
+        ],
         warnings: ['“Season 4 Full Pak” was made for an older version of the game.'],
       };
     },

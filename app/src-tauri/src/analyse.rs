@@ -255,21 +255,22 @@ fn is_game_data(ext: &str) -> bool {
 }
 
 /// DLL names Windows loads from the game's folder ahead of the system's.
-fn is_loader_dll(name: &str) -> bool {
-    matches!(
-        name.to_lowercase().as_str(),
-        "dxgi.dll"
-            | "d3d11.dll"
-            | "d3d9.dll"
-            | "d3d12.dll"
-            | "dinput8.dll"
-            | "version.dll"
-            | "winmm.dll"
-            | "winhttp.dll"
-            | "powrprof.dll"
-            | "opengl32.dll"
-            | "xinput1_3.dll"
-    )
+pub const LOADER_NAMES: [&str; 11] = [
+    "dxgi.dll",
+    "d3d11.dll",
+    "d3d9.dll",
+    "d3d12.dll",
+    "dinput8.dll",
+    "version.dll",
+    "winmm.dll",
+    "winhttp.dll",
+    "powrprof.dll",
+    "opengl32.dll",
+    "xinput1_3.dll",
+];
+
+pub fn is_loader_dll(name: &str) -> bool {
+    LOADER_NAMES.iter().any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// Files that show which folder belongs beside `SnowRunner.exe`.

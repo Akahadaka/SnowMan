@@ -3,13 +3,14 @@
 //! Every change is written to a journal before it is made. Whatever interrupts a session (a crash, a
 //! power cut), the next start can still put the game back exactly as it was.
 
-use crate::analyse::{PlanFile, Target};
+use crate::analyse::{is_loader_dll, PlanFile, Target};
 use crate::error::{Context, Result};
 use crate::game::GameFolders;
 use crate::merge::{merge_strings, merge_versions, same_content};
 use crate::model::{DeployPreview, FileConflict};
 use crate::pak::{normalise, patch, Content, Pak, PakEntry, PakSnapshot, Replacement};
 use crate::profile_config::{self, SavedKeys};
+use crate::proxy_loaders::{self, Loader};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -103,9 +104,11 @@ fn stays_inside(path: &str) -> bool {
 }
 
 /// Reads all mods, settles conflicts and lists what has to change. Changes nothing.
-pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Result<Prepared> {
+pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Result<Prepared> {
+    let paks_folder = &game.paks;
     let mut edits: BTreeMap<String, BTreeMap<String, Edit>> = BTreeMap::new();
     let mut game_files: BTreeMap<String, (usize, String, PathBuf)> = BTreeMap::new();
+    let mut loaders: Vec<Loader> = Vec::new();
     let mut modio = Vec::new();
     let mut preview = DeployPreview::default();
 
@@ -179,6 +182,16 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
                     }
                     // Windows does not tell upper and lower case apart.
                     let place = path.replace('\\', "/");
+                    if is_loader_dll(&place) {
+                        // An option replaces the loader of its own mod.
+                        loaders.retain(|l| l.writer != at || !l.name.eq_ignore_ascii_case(&place));
+                        loaders.push(Loader {
+                            writer: at,
+                            name: place,
+                            source,
+                        });
+                        continue;
+                    }
                     let old = game_files.insert(place.to_lowercase(), (at, place, source));
                     if let Some((other, ..)) = old.filter(|(other, ..)| *other != at) {
                         preview.conflicts.push(FileConflict {
@@ -204,6 +217,32 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
             });
         }
     }
+
+    let libraries: Vec<PathBuf> = game_files
+        .values()
+        .map(|(_, _, source)| source.clone())
+        .filter(|source| is_library(source))
+        .collect();
+    let settled = proxy_loaders::settle(
+        loaders,
+        mods,
+        &game.bin,
+        &game_files.keys().cloned().collect(),
+        &libraries,
+    );
+    for loader in settled.loaders {
+        let place = (loader.writer, loader.name.clone(), loader.source);
+        game_files.insert(loader.name.to_lowercase(), place);
+    }
+    for (target, writers) in settled.conflicts {
+        preview.conflicts.push(FileConflict {
+            target,
+            mods: writers.iter().map(|&m| mods[m].name.clone()).collect(),
+            merged: false,
+        });
+    }
+    preview.notes = settled.notes;
+    preview.warnings.extend(settled.warnings);
 
     let mut paks = BTreeMap::new();
     for (pak_name, edits) in edits {

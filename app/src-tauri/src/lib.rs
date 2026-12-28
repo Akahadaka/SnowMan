@@ -15,7 +15,9 @@ mod model;
 mod modio;
 mod option_notes;
 mod pak;
+mod pe;
 mod profile_config;
+mod proxy_loaders;
 mod secrets;
 
 use app::{App, Event};

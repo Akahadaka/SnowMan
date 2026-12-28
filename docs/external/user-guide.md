@@ -76,6 +76,10 @@ SnowMan cannot see waiting updates from the Epic Games Store.
   SnowMan installs it too, also if it is in a folder of its own. If the loader is then listed as an
   option, leave it on, unless another loader already does its work. If SnowMan cannot tell where a file
   with program code belongs, it leaves it out and says so in the mod's details.
+  If two mods bring different loaders with the same file name, SnowMan installs one of them under another
+  name that it also works with. **Check conflicts** shows this under **Solved by SnowMan**. If
+  none of them can get another name, this is listed as a conflict, and the lower mod wins. If two mods
+  bring the same loader, the newer one is used for both where SnowMan can tell.
 - **Mods that replace a complete game file.** They are often made for an old version of the game.
 
 Mods that cannot be installed (tools, save games, 3D sources) stay in the list with the reason.
