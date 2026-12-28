@@ -304,6 +304,7 @@ fn an_asi_plugin_gets_the_loader_from_the_folder_beside_it() {
     for (paths, plugin) in [
         (["Map.asi", "ASI Loader/dinput8.dll"], "game:Map.asi"),
         (["Map/Map.asi", "ASI Loader/dinput8.dll"], "game:Map.asi"),
+        (["Map.asi", "ASI Loader/winhttp.dll"], "game:Map.asi"),
         (
             ["scripts/Map.asi", "ASI Loader/dinput8.dll"],
             "game:scripts/Map.asi",
@@ -311,7 +312,8 @@ fn an_asi_plugin_gets_the_loader_from_the_folder_beside_it() {
     ] {
         let p = plan(&paths);
         assert_eq!(entries(&p.components[0]), [plugin], "{paths:?}");
-        assert_eq!(entries(&p.components[1]), ["game:dinput8.dll"]);
+        let loader = paths[1].replace("ASI Loader/", "game:");
+        assert_eq!(entries(&p.components[1]), [loader]);
         assert!(p.components[1].default_on);
     }
 }
@@ -324,6 +326,18 @@ fn one_of_several_loaders_is_used() {
     assert_eq!(loaders.len(), 2);
     assert!(loaders.iter().all(|c| c.kind == ComponentKind::Variant));
     assert_eq!(loaders.iter().filter(|c| c.default_on).count(), 1);
+    // One of them is always used, so there is nothing to switch off.
+    assert!(loaders.iter().all(|c| !c.notes.contains("switch")));
+}
+
+#[test]
+fn an_old_version_beside_the_mod_only_lends_its_loader() {
+    for mod_file in ["Map.asi", "mods/Map.dll"] {
+        let old = format!("Old version/{}", mod_file.to_lowercase());
+        let p = plan(&[mod_file, "Old version/dinput8.dll", &old]);
+        assert_eq!(entries(&p.components[0]), [format!("game:{mod_file}")]);
+        assert_eq!(entries(&p.components[1]), ["game:dinput8.dll"]);
+    }
 }
 
 #[test]

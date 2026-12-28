@@ -265,6 +265,8 @@ fn is_loader_dll(name: &str) -> bool {
             | "dinput8.dll"
             | "version.dll"
             | "winmm.dll"
+            | "winhttp.dll"
+            | "powrprof.dll"
             | "opengl32.dll"
             | "xinput1_3.dll"
     )
@@ -726,21 +728,33 @@ fn with_loader_options(
 ) -> Vec<Component> {
     let mut options = variants(&found.loaders, "loader", Strategy::GameDir, &make);
     let is_only_one = options.len() == 1;
+    let in_loader_folder = |f: &PlanFile| {
+        let holds = |c: &Component| c.files.iter().any(|other| other.source == f.source);
+        options.iter().any(holds)
+    };
+    let mut own = make(&found.home);
+    own.retain(|f| !in_loader_folder(f));
+    let place = |f: &PlanFile| match &f.target {
+        Target::Game { path } => path.to_lowercase(),
+        _ => String::new(),
+    };
+    let own_places: HashSet<String> = own.iter().map(place).collect();
     for option in &mut options {
+        // An older copy of the mod beside the loader must not replace the mod itself.
+        option.files.retain(|f| !own_places.contains(&place(f)));
+        option.file_count = option.files.len();
         if is_only_one {
             option.kind = ComponentKind::Addon;
             option.group.clear();
         }
         option.label = format!("Mod loader ({})", option.label);
-        option.notes = "Starts the mod together with the game. Only switch it off if another loader does this already.".into();
+        option.notes = if is_only_one {
+            "Starts the mod together with the game. Only switch it off if another loader does this already."
+        } else {
+            "Starts the mod together with the game. Try another one if the mod does not start."
+        }
+        .into();
     }
-    let in_options: HashSet<&str> = options
-        .iter()
-        .flat_map(|c| &c.files)
-        .map(|f| f.source.as_str())
-        .collect();
-    let mut own = make(&found.home);
-    own.retain(|f| !in_options.contains(f.source.as_str()));
     let mut components = vec![base(Strategy::GameDir, own)];
     components.extend(options);
     components
