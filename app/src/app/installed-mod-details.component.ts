@@ -88,8 +88,8 @@ export class InstalledModDetailsComponent {
     this.save(withVariant(this.plan(), this.item().selected, id));
   }
 
-  /** Saves the defaults as a choice, which quietens the reminder on the row. */
-  protected keep(): void {
+  /** Saves them as a choice of the user, which ends the reminder on the row. */
+  protected saveDefaults(): void {
     this.save(resolveSelection(this.plan(), null));
   }
 

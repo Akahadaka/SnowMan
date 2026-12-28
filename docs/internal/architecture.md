@@ -9,9 +9,10 @@ change both together.
 | `lib.rs` | Tauri commands, one instance only, no exit during a modded session |
 | `app.rs` | Ties the rest together; testable without a window |
 | `library.rs` | Settings, profiles, mods, profile codes (`state.json`) |
-| `game.rs`, `game_index.rs` | Finds the game and lists what its paks contain |
+| `game.rs`, `game_index.rs` | Finds the game, sees Steam's updates of it, and lists what its paks contain |
 | `archive.rs` | Unpacks untrusted zip, RAR and 7z files |
 | `analyse.rs` | Chooses the install strategy from the files alone |
+| `option_notes.rs` | Gives each option the readme of its own folder |
 | `merge.rs` | Three-way merge against the game's own file |
 | `deploy.rs`, `pak.rs` | Prepares, applies and restores a session |
 | `profile_config.rs` | Switches mod.io paks on in the game's own `user_profile.cfg` |
@@ -34,11 +35,30 @@ folders below another root are optional extras. The strategies are listed in
    the meantime, the file is left alone.
 5. The journal is deleted last. If it exists at start-up, the session is restored first.
 
+## Updates of the game
+
+`game::update_state` reads `StateFlags` in Steam's `appmanifest_1465360.acf`: 2 is a waiting update,
+1024 a running one. A thread polls it for the UI. While a modded session waits for the game to start,
+two polls in a row that find a running update end the session and restore. That is safe while Steam
+downloads, because Steam replaces the files last and restoring leaves replaced paks alone.
+
+## Shared profiles
+
+A code is `SNOWMAN1:` and the compressed `SharedProfile`; a `.snowman` file holds the same text. Each
+mod carries its mod.io file id, and the options are written out. A file id of 0 comes from an older
+code and means the newest file. Downloads by file id are public, so neither key nor catalogue is
+needed. `inspect_profile` compares a code with the library without downloading anything.
+
+## Icon
+
+`src/assets/snowman-logo.svg` is the only source. After changing it, run
+`npx tauri icon src/assets/snowman-logo.svg` in `app` and delete the `android` and `ios` folders.
+
 ## Working on it
 
 ```sh
 cd app
-npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared
 npx tauri dev              # the real app
 npm test && npm run lint && npm run format:check
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings

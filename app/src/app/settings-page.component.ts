@@ -29,7 +29,6 @@ export class SettingsPageComponent {
       : '';
   });
 
-  protected readonly isChangingStore = signal(false);
   /** What looking for the game in the chosen store came to. */
   protected readonly storeNote = signal('');
 
@@ -43,14 +42,24 @@ export class SettingsPageComponent {
   /** Looks for the copy of the game from that store, and takes over its folders. */
   protected async setStore(select: HTMLSelectElement): Promise<void> {
     const store = select.value as StoreId;
-    this.isChangingStore.set(true);
     this.storeNote.set('');
     const patch = store === 'other' ? { store } : await this.findGame(store);
+    if (select.value !== store) {
+      // The arrow keys pass every store on the way. Only the last one counts.
+      return;
+    }
     if (!(await this.save(patch))) {
       select.value = this.settings()?.store ?? select.value;
       this.storeNote.set('');
+      return;
     }
-    this.isChangingStore.set(false);
+    if (store !== 'other') {
+      this.storeNote.set(
+        'installPath' in patch
+          ? `Found SnowRunner in ${patch.installPath}.`
+          : `SnowRunner was not found on ${STORE_NAMES[store]}. Choose its folder below.`,
+      );
+    }
   }
 
   private async findGame(store: StoreId): Promise<Partial<Settings>> {
@@ -59,11 +68,6 @@ export class SettingsPageComponent {
     const state = this.store.state();
     const game =
       state && settingsForStore(store, games ?? [], state.settings, !!state.modsPathProblem);
-    this.storeNote.set(
-      game
-        ? `Found SnowRunner in ${game.installPath}.`
-        : `SnowRunner was not found on ${STORE_NAMES[store]}. Choose its folder below.`,
-    );
     return game ?? { store };
   }
 

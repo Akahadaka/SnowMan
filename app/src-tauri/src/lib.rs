@@ -137,10 +137,7 @@ async fn set_mod_selection(
     key: String,
     selected: Option<Vec<String>>,
 ) -> Result<AppState> {
-    background(&app, move |a| {
-        a.edit(|l| l.set_selection(&key, selected.as_deref()))
-    })
-    .await
+    background(&app, move |a| a.set_selection(&key, selected.as_deref())).await
 }
 
 #[tauri::command]
@@ -370,6 +367,7 @@ pub fn run() {
                 if app.recover() {
                     app.follow_game(true, true);
                 }
+                app.renew_old_plans();
             });
             Ok(())
         })

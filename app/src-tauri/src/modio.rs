@@ -13,6 +13,13 @@ use std::time::Duration;
 pub const GAME_ID: i64 = 306;
 const API: &str = "https://g-306.modapi.io/v1";
 const NOT_FOUND: &str = "This mod is no longer on mod.io.";
+const FILE_NOT_FOUND: &str =
+    "This file has been replaced on mod.io. Refresh the catalogue and try again.";
+
+/// Whether an error means that trying again will not help.
+pub fn is_gone(error: &str) -> bool {
+    error == NOT_FOUND || error == FILE_NOT_FOUND
+}
 pub const PAGE_SIZE: u32 = 100;
 /// Set at build time for official releases, so that players need no key of their own.
 const BUILT_IN_KEY: Option<&str> = option_env!("MODIO_API_KEY");
@@ -244,7 +251,7 @@ pub fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, u64)) -> R
     let mut response =
         send(CLIENT.get(url).header("X-Modio-Platform", "Windows")).map_err(|e| {
             if e == NOT_FOUND {
-                "This file has been replaced on mod.io. Refresh the catalogue and try again.".into()
+                FILE_NOT_FOUND.into()
             } else {
                 e
             }

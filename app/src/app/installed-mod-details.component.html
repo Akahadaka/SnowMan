@@ -104,7 +104,7 @@
             type="button"
             class="btn btn-primary btn-xs justify-self-start"
             [disabled]="store.isLocked()"
-            (click)="keep()"
+            (click)="saveDefaults()"
           >
             Keep these choices
           </button>
@@ -113,7 +113,7 @@
             type="button"
             class="btn btn-outline btn-xs justify-self-start"
             [disabled]="isDefault() || store.isLocked()"
-            (click)="save(null)"
+            (click)="saveDefaults()"
           >
             Reset to defaults
           </button>

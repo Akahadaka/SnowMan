@@ -2,6 +2,7 @@ use super::*;
 use crate::pak::tests::write_pak;
 use crate::pak::Pak;
 use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt;
 
 const TRUCK: &str = "[media]/classes/trucks/a.xml";
 
@@ -461,14 +462,65 @@ fn takes_the_mods_out_when_steam_updates_the_game() {
     w.app.begin_session(true).unwrap();
     assert_ne!(fs::read(&pak).unwrap(), vanilla);
     set_steam_state(1030);
-    w.app.follow_game(true, false);
+    // Steam can hold a file at first. The session then goes on until the mods are out.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&pak)
+        .unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            assert_ne!(w.app.session().phase, SessionPhase::Idle);
+            drop(held);
+        });
+        w.app.follow_game(true, false);
+    });
     assert_eq!(fs::read(&pak).unwrap(), vanilla);
     assert_eq!(w.app.session().phase, SessionPhase::Idle);
     assert_eq!(w.app.session().message, GAME_IS_UPDATED);
 
-    assert!(w.app.begin_session(true).unwrap_err().contains("updating"));
+    assert!(w.app.begin_session(true).unwrap_err().contains("update"));
     assert!(!w.app.state().needs_restore);
     set_steam_state(4);
     w.app.begin_session(true).unwrap();
     w.app.restore("").unwrap();
+}
+
+#[test]
+fn old_plans_are_renewed_without_a_session() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    let key = w.app.state().library[0].key.clone();
+    let file = w.app.mod_folder(&key).join("plan.json");
+    let make_old = || {
+        let mut plan: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        plan["game"] = "an older one".into();
+        fs::write(&file, plan.to_string()).unwrap();
+    };
+    let is_old = || fs::read_to_string(&file).unwrap().contains("an older one");
+
+    make_old();
+    w.app.renew_old_plans();
+    assert!(!is_old());
+
+    // A choice between options that are about to change is not saved.
+    make_old();
+    assert!(w.app.set_selection(&key, Some(&[])).is_err());
+    assert!(!is_old());
+    w.app.set_selection(&key, Some(&[])).unwrap();
+}
+
+#[test]
+fn a_shared_file_is_found_without_a_key_or_catalogue() {
+    let w = world();
+    let wanted: SharedMod = serde_json::from_str(
+        r#"{"id":77,"name":"Winch","file":1234,"version":"2.0","enabled":true}"#,
+    )
+    .unwrap();
+    let (entry, record) = w.app.look_up_file(&wanted).unwrap();
+    assert_eq!((entry.file_id, entry.version.as_str()), (1234, "2.0"));
+    assert!(entry.download_url.ends_with("/mods/77/files/1234/download"));
+    assert!(record.is_none());
 }

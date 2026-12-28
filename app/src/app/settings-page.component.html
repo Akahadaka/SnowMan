@@ -37,7 +37,7 @@
               id="game-store"
               class="select select-bordered select-sm w-60"
               aria-describedby="game-store-hint"
-              [disabled]="store.isLocked() || isChangingStore()"
+              [disabled]="store.isLocked()"
               (change)="setStore(gameStore)"
             >
               <option value="steam" [selected]="current.store === 'steam'">Steam</option>

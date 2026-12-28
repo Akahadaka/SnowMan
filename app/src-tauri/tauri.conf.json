@@ -28,7 +28,8 @@
     "targets": "all",
     "windows": {
       "nsis": {
-        "installMode": "perMachine"
+        "installMode": "perMachine",
+        "installerIcon": "icons/icon.ico"
       }
     },
     "fileAssociations": [

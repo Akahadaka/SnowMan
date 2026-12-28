@@ -164,12 +164,34 @@ fn turns_on_a_part_that_the_mod_needs() {
     // Real Life Mod does this. Its readme mentions options, so nothing is merged into the base.
     paths.push("0. MUST-HAVE/[media]/classes/trucks/truck_1.xml");
     paths.push("A. MUD/[media]/classes/trucks/truck_2.xml");
-    let on: Vec<bool> = plan(&paths)
-        .components
-        .iter()
-        .map(|c| c.default_on)
-        .collect();
-    assert_eq!(on, [true, true, false]);
+    let defaults = |paths: &[&str]| -> Vec<bool> {
+        plan(paths)
+            .components
+            .iter()
+            .map(|c| c.default_on)
+            .collect()
+    };
+    assert_eq!(defaults(&paths), [true, true, false]);
+
+    // Also when an option has the same files. They are not versions of one thing.
+    paths.push("B. SNOW/[media]/classes/trucks/truck_1.xml");
+    assert_eq!(defaults(&paths), [true, true, false, false]);
+}
+
+#[test]
+fn does_not_mistake_optional_parts_for_needed_ones() {
+    for name in ["0. MUST-HAVE", "Mandatory fix", "Обязательно"] {
+        assert!(is_needed(name), "{name}");
+    }
+    for name in [
+        "Необязательно",
+        "Не обязательно",
+        "Non-mandatory",
+        "Not a must have",
+        "Mud",
+    ] {
+        assert!(!is_needed(name), "{name}");
+    }
 }
 
 #[test]

@@ -7,7 +7,7 @@ use crate::deploy::{self, DeployMod, Places, Prepared};
 use crate::error::{Context, Result};
 use crate::game::{self, GameFolders};
 use crate::game_index::GameIndex;
-use crate::library::{read_profile_code, Library, SharedMod};
+use crate::library::{read_profile_code, Library, SharedMod, SharedOutcome};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
     ImportResult, LibraryMod, ModDetails, Session, SessionPhase, Settings, SharedModPreview,
@@ -52,6 +52,8 @@ pub struct App {
     pub catalog: Catalog,
     /// Keys being installed right now.
     busy: Mutex<HashSet<String>>,
+    /// Mods that a new plan switched off, which the user has not been told about yet.
+    switched_off: Mutex<Vec<String>>,
     /// Held while mod files or the game's files are changed.
     files: Mutex<()>,
     /// Number of the last state snapshot. Held while one is taken.
@@ -135,6 +137,7 @@ impl App {
             credentials: Mutex::new(secrets::load(&secret_service)),
             session: Mutex::default(),
             busy: Mutex::default(),
+            switched_off: Mutex::default(),
             files: Mutex::default(),
             revision: Mutex::default(),
             opened_profile: Mutex::default(),
@@ -1027,12 +1030,18 @@ impl App {
             };
             let key = modio_key(wanted.id);
             if wanted.id > 0 && lock(&self.library).find(&key).is_some() {
-                let mut is_left_off = false;
+                let mut added = SharedOutcome::default();
                 self.edit(|l| {
-                    is_left_off = l.add_shared(&profile, &key, &wanted)?;
+                    added = l.add_shared(&profile, &key, &wanted)?;
                     Ok(())
                 })?;
-                if is_left_off {
+                if added.options_differ {
+                    result.notes.push(format!(
+                        "{}: some of the shared options do not exist here. Check its options.",
+                        wanted.name
+                    ));
+                }
+                if added.is_left_off {
                     result.left_off.push(wanted.name.clone());
                 } else if error.is_none() {
                     result.installed.push(wanted.name.clone());
@@ -1080,18 +1089,30 @@ impl App {
                 )
             }));
         };
+        let is_gone = modio::is_gone(&error);
         if own.is_none() {
+            if !is_gone {
+                // Trying again can still give the right version.
+                return Err(error);
+            }
             // Authors delete old files. The newest one is better than nothing.
             self.install_one_modio(wanted.id, Some(profile), None)
-                .map_err(|_| error.clone())?;
+                .map_err(|e| {
+                    format!("The shared version is no longer on mod.io. The newest: {e}")
+                })?;
         }
         let version = lock(&self.library)
             .find(&key)
             .map_or(String::new(), |m| m.version.clone());
         Ok(Some(format!(
-            "{}: the shared version {} is not available ({error}) You have {}, so playing together may not work.",
+            "{}: the shared version {} {}. You have {}, so playing together may not work.",
             wanted.name,
             name_version(&wanted.version),
+            if is_gone {
+                "is no longer on mod.io"
+            } else {
+                "could not be downloaded"
+            },
             name_version(&version)
         )))
     }
@@ -1143,7 +1164,7 @@ impl App {
     fn renew_plans(&self, folders: &GameFolders) -> Result<Vec<String>> {
         let library = lock(&self.library).clone();
         let version = game_version(folders)?;
-        let mut switched_off = Vec::new();
+        let mut switched_off = std::mem::take(&mut *lock(&self.switched_off));
         for entry in &library.active().mods {
             let Some(item) = library.find(&entry.key) else {
                 continue;
@@ -1156,6 +1177,50 @@ impl App {
             }
         }
         Ok(switched_off)
+    }
+
+    /// Renews every plan that an older SnowMan made, or that was made for an older game. Without
+    /// this, a mod's options would only be up to date after the first modded session.
+    pub fn renew_old_plans(&self) {
+        let keys: Vec<String> = lock(&self.library)
+            .mods
+            .iter()
+            .map(|m| m.key.clone())
+            .collect();
+        for key in keys {
+            let (Ok(()), Ok((_, folders)), Ok(_busy)) =
+                (self.require_idle(), self.game(), self.start(&key, ""))
+            else {
+                continue;
+            };
+            let library = lock(&self.library).clone();
+            let Some(item) = library.find(&key) else {
+                continue;
+            };
+            let result = game_version(&folders).and_then(|v| self.renew_plan(item, &folders, &v));
+            match result {
+                Ok(is_off) => {
+                    let mut active = library.active().mods.iter();
+                    if is_off && active.any(|m| m.key == key && m.enabled) {
+                        lock(&self.switched_off).push(item.name.clone());
+                    }
+                }
+                Err(error) => self.log(&error),
+            }
+        }
+    }
+
+    pub fn set_selection(&self, key: &str, selected: Option<&[String]>) -> Result<AppState> {
+        let item = lock(&self.library).find(key).cloned();
+        if let (Some(item), Ok(()), Ok((_, folders))) = (item, self.require_idle(), self.game()) {
+            let version = game_version(&folders)?;
+            let is_old = read_plan(&self.mod_folder(key)).is_some_and(|p| p.game != version);
+            if is_old {
+                self.renew_plan(&item, &folders, &version)?;
+                return Err("The options of this mod were just renewed. Please check them.".into());
+            }
+        }
+        self.edit(|l| l.set_selection(key, selected))
     }
 
     pub fn set_enabled(&self, key: &str, enabled: bool) -> Result<AppState> {
@@ -1241,7 +1306,7 @@ impl App {
         let (settings, folders) = self.game()?;
         if modded && game::update_state(&settings) == GameUpdate::Running {
             return Err(
-                "Steam is updating SnowRunner right now. Wait until it is done, then start again."
+                "Steam has started to update SnowRunner. Let it finish in Steam's downloads, then start again."
                     .into(),
             );
         }
@@ -1318,6 +1383,7 @@ impl App {
         let mut running = already_running;
         let mut is_late = false;
         let mut updating = 0;
+        let mut must_retry = false;
         while !running {
             // "Restore now" was used.
             if self.session().phase != SessionPhase::Starting {
@@ -1341,9 +1407,19 @@ impl App {
                 // Twice in a row: Steam also checks the files briefly before a normal start.
                 let is_updating = game::update_state(&self.settings()) == GameUpdate::Running;
                 updating = if is_updating { updating + 1 } else { 0 };
-                if modded && updating >= 2 {
-                    self.restore_patiently(GAME_IS_UPDATED);
-                    return;
+                if modded && (updating >= 2 || must_retry) {
+                    let Err(error) = self.try_restore(GAME_IS_UPDATED) else {
+                        return;
+                    };
+                    // Steam holds a file. The session stays open, so that a game that starts now is
+                    // still followed and restored.
+                    self.log(&error);
+                    must_retry = true;
+                    self.set_session(
+                        SessionPhase::Starting,
+                        true,
+                        "Steam is updating SnowRunner. SnowMan takes the mods out as soon as it can.",
+                    );
                 }
                 std::thread::sleep(POLL);
             }

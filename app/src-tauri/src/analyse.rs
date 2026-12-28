@@ -143,6 +143,10 @@ static OPTIONAL: LazyLock<Regex> = LazyLock::new(|| {
 static NEEDED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)must[\s_-]*have|mandatory|обязательн").expect("valid pattern")
 });
+static NOT_NEEDED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(not|non|no)[\s_-]*(a[\s_-]*)?(must|mandatory)|не[\s_-]*обязательн")
+        .expect("valid pattern")
+});
 static README_OFFERS_CHOICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\boption(s|al)?\b|choose|pick one|install if you|опци|выберите")
         .expect("valid pattern")
@@ -1314,6 +1318,10 @@ pub fn common_folder(paths: &[String]) -> String {
     common.join("/")
 }
 
+fn is_needed(folder: &str) -> bool {
+    NEEDED.is_match(folder) && !NOT_NEEDED.is_match(folder)
+}
+
 fn overlap(a: &HashSet<String>, b: &HashSet<String>) -> usize {
     a.intersection(b).count()
 }
@@ -1366,11 +1374,16 @@ fn group_roots(
                 .then_some(largest)
         });
 
+    let needed: Vec<bool> = names
+        .iter()
+        .map(|n| is_needed(&n[common.len()..]))
+        .collect();
+
     // Roots with nearly the same file set are versions of one thing.
     let mut group = (0..names.len()).collect::<Vec<_>>();
     for i in 0..names.len() {
         for j in i + 1..names.len() {
-            if Some(i) == base_at || Some(j) == base_at {
+            if Some(i) == base_at || Some(j) == base_at || needed[i] || needed[j] {
                 continue;
             }
             let larger = targets[i].len().max(targets[j].len());
@@ -1429,7 +1442,7 @@ fn group_roots(
                 ComponentKind::Addon,
                 "",
                 strategy,
-                NEEDED.is_match(&names[i][common.len()..]),
+                needed[i],
                 own_files,
             ));
         } else {
@@ -1439,7 +1452,7 @@ fn group_roots(
                 ComponentKind::Addon,
                 "",
                 strategy,
-                !optional,
+                needed[i] || !optional,
                 own_files,
             ));
         }

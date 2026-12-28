@@ -206,7 +206,7 @@ impl Library {
     /// Puts a mod from a shared profile at the end of a profile, with the other player's choices.
     /// Returns whether it was left off although it was on for the other player: a mod that can do harm
     /// is only ever turned on by the user, and one that cannot be installed never is.
-    pub fn add_shared(&mut self, id: &str, key: &str, shared: &SharedMod) -> Result<bool> {
+    pub fn add_shared(&mut self, id: &str, key: &str, shared: &SharedMod) -> Result<SharedOutcome> {
         self.add_to_profile(id, key)?;
         let item = self.find(key).ok_or("That mod is no longer installed.")?;
         let enabled = shared.enabled && Self::starts_enabled(&item.plan);
@@ -214,6 +214,8 @@ impl Library {
             .selected
             .as_ref()
             .and_then(|ids| valid_selection(&item.plan, ids));
+        let is_known = |id: &String| item.plan.components.iter().any(|c| c.id == *id);
+        let options_differ = shared.selected.iter().flatten().any(|id| !is_known(id));
         let mods = &mut self.profile_mut(id)?.mods;
         mods.retain(|m| m.key != key);
         mods.push(ProfileMod {
@@ -221,7 +223,10 @@ impl Library {
             enabled,
             selected,
         });
-        Ok(shared.enabled && !enabled)
+        Ok(SharedOutcome {
+            is_left_off: shared.enabled && !enabled,
+            options_differ,
+        })
     }
 
     /// Adds or replaces a mod. Choices made for the old version are kept where they still exist.
@@ -406,6 +411,14 @@ fn renew_selection(
     valid_selection(new, &kept)
 }
 
+/// Where a mod ended up different from how it was shared.
+#[derive(Default)]
+pub struct SharedOutcome {
+    /// It can do harm, so it stays off until the player turns it on.
+    pub is_left_off: bool,
+    pub options_differ: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SharedProfile {
     #[serde(default)]
@@ -413,7 +426,7 @@ pub struct SharedProfile {
     pub mods: Vec<SharedMod>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SharedMod {
     /// 0 for a mod that is not from mod.io.
     pub id: i64,
@@ -545,8 +558,17 @@ mod tests {
             enabled: true,
             selected: Some(vec!["y".into()]),
         };
-        assert!(!l.add_shared(&new, "a", &shared).unwrap());
-        assert!(l.add_shared(&new, "b", &shared).unwrap());
+        let added = l.add_shared(&new, "a", &shared).unwrap();
+        assert!(!added.is_left_off && !added.options_differ);
+        let added = l.add_shared(&new, "b", &shared).unwrap();
+        assert!(added.is_left_off);
+        let renamed = SharedMod {
+            selected: Some(vec!["y".into(), "gone".into()]),
+            ..shared.clone()
+        };
+        let added = l.add_shared(&new, "a", &renamed).unwrap();
+        assert!(added.options_differ);
+        l.move_before(&new, "a", "b").unwrap();
         assert_eq!(l.active().mods[0].selected, None, "not the active profile");
         let mods = &l.profile(&new).unwrap().mods;
         assert!(mods[0].enabled && !mods[1].enabled);

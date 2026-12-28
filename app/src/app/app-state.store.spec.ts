@@ -1,3 +1,4 @@
+import { computed } from '@angular/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TestBridge, createStore, deferred } from './backend.test-bridge';
 import { createTestMod, createTestState } from './backend.test-data';
@@ -172,6 +173,14 @@ describe('AppStateStore', () => {
     await vi.waitFor(() => expect(store.importRequest()).toBe('SNOWMAN1:abc'));
     store.closeImport();
     expect(store.importRequest()).toBeNull();
+
+    const requests = vi.fn(() => store.importRequest());
+    const latest = computed(requests);
+    store.openImport('SNOWMAN1:abc');
+    latest();
+    store.openImport('SNOWMAN1:abc');
+    latest();
+    expect(requests, 'the same file again is a new request').toHaveBeenCalledTimes(2);
   });
 
   it('announces how a session ended', async () => {

@@ -64,6 +64,7 @@ export class ProfileImportDialogComponent {
     effect(() => {
       const code = this.store.importRequest();
       if (code) {
+        this.isNameTyped = false;
         untracked(() => void this.inspect(code));
       }
     });
@@ -114,7 +115,10 @@ export class ProfileImportDialogComponent {
     if (!name || !this.preview() || this.isImporting()) {
       return;
     }
-    if ((await this.store.importProfile(this.code().trim(), name)) && !this.isDestroyed) {
+    const code = this.code();
+    const isDone = await this.store.importProfile(code.trim(), name);
+    // Another profile can have been opened in the meantime. It has to stay on screen.
+    if (isDone && !this.isDestroyed && code === this.code()) {
       this.store.closeImport();
     }
   }

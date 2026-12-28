@@ -45,7 +45,9 @@ export function describeLaunchReadiness(state: AppState): LaunchReadiness {
   }
 
   if (state.gameUpdate === 'running') {
-    return onlyVanilla('Steam is updating SnowRunner. You can start modded when it is done.');
+    return onlyVanilla(
+      'Steam has started to update SnowRunner. You can start modded when it is done.',
+    );
   }
 
   const active = listInstalledMods(state).filter(isDeployable);

@@ -48,7 +48,8 @@ export class AppStateStore {
   private readonly pendingKeys = signal<ReadonlySet<string>>(new Set());
   private readonly loadFailure = signal('');
   private readonly openReports = signal<readonly ImportReport[]>([]);
-  private readonly importCode = signal<string | null>(null);
+  /** Opening the same file again is a new request, so equal codes count as a change. */
+  private readonly importCode = signal<string | null>(null, { equal: () => false });
   private settingsQueue: Promise<unknown> = Promise.resolve();
   private isListening = false;
 

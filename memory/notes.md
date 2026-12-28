@@ -36,10 +36,13 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 13: the analyser decides from files, not from readmes. Reason: of about 440 labelled mods, the file paths decide nearly all of them and the readmes disagree with their own archives.
 - Iteration 13: new pak entries carry a current date (the game's own say 1980), so that the game can tell its cached copy is stale.
 
+- Iteration 13: shared profiles pin the exact mod.io file, and importing one replaces another installed version. Reason: co-op needs equal versions, and SnowMan keeps one version per mod.
+- Iteration 13: "SnowMan" stands for Snow[Runner] Mod Man[ager]. The icon is a gear with a snowflake, not a snowman.
+
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.
 
 ## Risks / Follow-ups
 - Environment: some terminals may not have Node/NPM on PATH even when repository scripts assume it.
-- The real game has not been started with a SnowMan session yet; see "Not verified yet" in spec 13.
+- The first session with the real game worked (2026-12-27). A Steam update came in between; see the follow-up in spec 13.
 - mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.

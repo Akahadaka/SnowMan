@@ -66,7 +66,7 @@ files, every patched pak among them. `appmanifest_1465360.acf` announces a waiti
 start (`StateFlags` 6 instead of 4) and a running one (`1024`), so SnowMan can see both.
 
 - **AC-11 Options are visible** A mod with options says so in its row, and more clearly until the
-  player has looked at them. The readme stands beside the options when the window is wide enough, and
+  player has chosen or confirmed them. The readme stands beside the options when the window is wide enough, and
   below them otherwise. The readme of an option's own folder is shown with that option. A part whose
   folder is named "must have" or "mandatory" is on by default.
 - **AC-12 Identity** The program is `SnowMan.exe`. The window, taskbar, installer, favicon and sidebar
@@ -95,12 +95,16 @@ start (`StateFlags` 6 instead of 4) and a running one (`1024`), so SnowMan can s
   build, on a sandbox copy of the game with a stand-in `SnowRunner.exe`. Every game file was
   byte-identical afterwards, also when the app was killed in mid-session or a file was locked at
   the end. Online install, import, profile sharing and closing the window were driven through the UI.
-- **Automated:** 97 Rust tests and 72 UI tests.
+- **Sharing:** a profile of 21 real mods was opened as a `.snowman` file by a second player without key
+  or catalogue. Files, versions, order, options and switches were equal, and a modded session with it
+  was restored byte for byte. Replacing another version and a deleted version were run as well.
+- **Automated:** 108 Rust tests and 82 UI tests.
 
 ## Not verified yet
 
 - With the real game: that it loads and keeps mod.io paks that the account is not subscribed to.
 - Taking the mods out while Steam is really updating. Tested with a pretend manifest only.
-- Opening a `.snowman` file from Explorer with an installed build.
+- Double-clicking a `.snowman` file with an installed build. Passing one to the program works.
+- The button that opens Steam's downloads.
 - The native file dialogs (importing itself is tested, with zip, rar and 7z).
 - Catalogue download and email sign-in against the live mod.io API (both need an API key).

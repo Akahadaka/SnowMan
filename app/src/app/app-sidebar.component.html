@@ -64,7 +64,7 @@
           <a class="link font-semibold" routerLink="/settings">Open Settings</a>
         }
       </p>
-      @if (hasUpdate()) {
+      @if (hasUpdate() || store.state()?.gameUpdate === 'running') {
         <button type="button" class="btn btn-warning btn-sm" (click)="store.openSteamDownloads()">
           Open Steam downloads
         </button>

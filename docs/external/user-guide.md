@@ -17,17 +17,38 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 | Install a mod | **Online** > find it > **Install**. Dependencies come with it |
 | Install a file you downloaded | **Installed mods** > **Import** > **Import file…** (zip, rar, 7z or pak) |
 | Keep mods you got inside the game | **Installed mods** > **Import** > **Import mods from the game** |
-| Choose between variants | Open the mod's options. One variant is on, extras are off |
+| Choose a mod's options | Click **options to choose** in its row. What the author says about them is shown beside them |
 | Change which mod wins | Move it down the list. Later mods win |
 | See what mods do to each other | **Installed mods** > **Check conflicts** |
 | Play with mods | **Start modded** |
 | Play without mods | **Start vanilla**. Mods you switched on in the game itself are off for that session too |
 | Use the game's own mod browser | Do it in a vanilla session. Changes made there in a modded session are not kept |
 | Keep mods up to date | **Installed mods** > **Update all**. SnowMan refreshes its list of online mods once a day |
-| Share your setup | **Manage profiles**, export the profile and send the code |
+| Play together with the same mods | **Manage profiles** > **Share**. Send the code or the file to the others |
+| Use a profile that you were sent | Open the `.snowman` file, or **Manage profiles** > **Import** and paste the code |
 
 Keep SnowMan open while you play. It restores the game when the game closes. If SnowMan or the PC
 stops in the middle, open SnowMan again and it finishes the job.
+
+## Playing together
+
+An imported profile has the same mods, versions, load order and options as the one that was shared.
+Nobody needs a mod.io account for it. SnowMan tells you about the exceptions:
+
+- Mods that were imported from a file. Send that file along, and let the others import it.
+- Versions that the author has deleted. SnowMan then takes the newest one.
+- Mods with program code and complete game files stay off until each player turns them on.
+
+SnowMan keeps one version of each mod, so a shared profile can change the version in your other
+profiles too. The preview says so before you import. **Update all** moves on to the newest versions, so
+agree on it with the others, or share the profile again.
+
+## When the game is updated
+
+An update replaces the files that mods are in. If Steam has one waiting, SnowMan says so: let Steam
+finish it first, then press **Start modded**. If Steam starts updating anyway, SnowMan takes the mods
+out. Steam may then start the game by itself, without mods: close it and press **Start modded** again.
+SnowMan cannot see updates from the Epic Games Store.
 
 ## Mods that start switched off
 
@@ -42,6 +63,7 @@ Mods that cannot be installed (tools, save games, 3D sources) stay in the list w
 | Problem | What to do |
 |---|---|
 | A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version |
+| Truck or map mods (.pak) do not show up | See whether **Settings** says that the game does not use the chosen mods folder |
 | The game does not start | Start vanilla. If that works, switch off half of the mods at a time to find the cause |
 | **Restore game files** is offered | Something kept a game file open. Close the game and click it |
 | Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let Steam verify the game |

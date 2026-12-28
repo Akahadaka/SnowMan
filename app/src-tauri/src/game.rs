@@ -97,8 +97,10 @@ fn game_mods_path(documents: &Path) -> PathBuf {
 /// The game never looks in any other folder, so mods packed as `.pak` would silently do nothing.
 pub fn mods_path_problem(mods_path: &str, documents: &Path) -> String {
     let own = game_mods_path(documents);
-    let is_used = |folder: &Path| folder.join(".modio").is_dir();
-    if mods_path.is_empty() || is_used(Path::new(mods_path)) || !is_used(&own) {
+    // Whether the chosen folder has a `.modio` says nothing: SnowMan makes one during a session.
+    let resolve = |folder: &Path| fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
+    let is_own = resolve(Path::new(mods_path)) == resolve(&own);
+    if mods_path.is_empty() || is_own || !own.join(".modio").is_dir() {
         return String::new();
     }
     format!(
@@ -346,7 +348,11 @@ pub mod tests {
         let own = game_mods_path(dir.path());
         fs::create_dir_all(own.join(".modio")).unwrap();
         assert!(problem(&other).contains("base\\Mods"));
+        fs::create_dir_all(other.join(".modio").join("mods")).unwrap();
+        assert!(!problem(&other).is_empty(), "SnowMan itself makes this");
         assert_eq!(problem(&own), "");
+        let spelled_differently = PathBuf::from(own.to_string_lossy().to_uppercase());
+        assert_eq!(problem(&spelled_differently), "");
     }
 
     #[test]

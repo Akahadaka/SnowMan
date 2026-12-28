@@ -2,8 +2,6 @@
 
 use crate::analyse::{common_folder, Component, ComponentKind, InstallPlan};
 
-const MAX_NOTES: usize = 4000;
-
 fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
@@ -55,7 +53,7 @@ pub fn add_notes(
         }
         let found = find_texts(at, &plan.components, texts);
         let notes: Vec<String> = found.iter().map(|path| read(path)).collect();
-        plan.components[at].notes = notes.join("\n\n").trim().chars().take(MAX_NOTES).collect();
+        plan.components[at].notes = notes.join("\n\n").trim().to_string();
         used.extend(found.into_iter().cloned());
     }
     used
