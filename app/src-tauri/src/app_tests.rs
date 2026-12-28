@@ -558,6 +558,26 @@ fn mods_are_analysed_again_when_the_game_changes() {
     let second = fs::read(&plan).unwrap();
     assert_ne!(second, first);
 
+    // Another pak can come last. While something still writes it, nothing is analysed.
+    let other = pak.with_file_name("shared_late.pak");
+    let writing = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&other)
+        .unwrap();
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    assert_eq!(fs::read(&plan).unwrap(), second, "a pak is being written");
+    drop(writing);
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    let last = fs::read(&plan).unwrap();
+    assert_ne!(last, second);
+    let second = last;
+
     // Our own changes are not an update.
     w.app.begin_session(true).unwrap();
     for _ in 0..3 {

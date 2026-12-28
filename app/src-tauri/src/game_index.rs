@@ -3,10 +3,11 @@
 
 use crate::error::{Context, Result};
 use crate::pak::{normalise, Pak};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 /// Tool data that the game never loads while playing.
 const IGNORED_PAKS: [&str; 3] = ["editor.pak", "mod.pak", "shader.pak"];
@@ -28,6 +29,41 @@ pub struct GameIndex {
     folders: HashMap<String, String>,
     paks: Vec<String>,
     entry_counts: HashMap<String, usize>,
+}
+
+fn list_paks(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut paks: Vec<PathBuf> = std::fs::read_dir(folder)
+        .context(|| format!("Cannot read {}", folder.display()))?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pak")))
+        .collect();
+    paks.sort();
+    Ok(paks)
+}
+
+/// Changes with every pak of the game. An update need not replace them all, nor `initial.pak` last.
+pub fn version_of(paks_folder: &Path) -> Result<String> {
+    let mut stamps = String::new();
+    for path in list_paks(paks_folder)? {
+        let meta = path
+            .metadata()
+            .context(|| format!("Cannot read {}", path.display()))?;
+        // Milliseconds: more is not kept when a session is undone.
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis());
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        stamps += &format!("{name}|{}|{modified}\n", meta.len());
+    }
+    let hash = Sha256::digest(stamps.as_bytes());
+    Ok(hash[..8].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether nothing holds a pak, as an updater does while it writes one.
+pub fn are_paks_free(paks_folder: &Path) -> bool {
+    list_paks(paks_folder).is_ok_and(|paks| paks.iter().all(|p| std::fs::File::open(p).is_ok()))
 }
 
 impl GameIndex {
@@ -62,11 +98,9 @@ impl GameIndex {
 
     /// Loads the index once per version of the game.
     pub fn cached(paks_folder: &Path) -> Result<Arc<Self>> {
-        type Key = (std::path::PathBuf, u64, Option<SystemTime>);
+        type Key = (PathBuf, String);
         static CACHE: Mutex<Option<(Key, Arc<GameIndex>)>> = Mutex::new(None);
-        let meta = std::fs::metadata(paks_folder.join("initial.pak"))
-            .context(|| "The game's initial.pak is missing")?;
-        let key = (paks_folder.to_path_buf(), meta.len(), meta.modified().ok());
+        let key = (paks_folder.to_path_buf(), version_of(paks_folder)?);
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cached_key, index)) = cache.as_ref() {
             if *cached_key == key {

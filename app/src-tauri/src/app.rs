@@ -6,7 +6,7 @@ use crate::catalog::Catalog;
 use crate::deploy::{self, DeployMod, Places, Prepared};
 use crate::error::{Context, Result};
 use crate::game::{self, GameFolders};
-use crate::game_index::GameIndex;
+use crate::game_index::{self, GameIndex};
 use crate::library::{read_profile_code, Library, SharedMod, SharedOutcome};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
@@ -339,7 +339,12 @@ impl App {
             .and_then(|(_, folders)| game_version(&folders))
             .ok()
             .filter(|_| is_settled);
-        if version.is_some() && version == watch.seen && version != watch.renewed {
+        let is_new = version.is_some() && version == watch.seen && version != watch.renewed;
+        let are_free = || {
+            let game = self.game();
+            game.is_ok_and(|(_, folders)| game_index::are_paks_free(&folders.paks))
+        };
+        if is_new && are_free() {
             self.renew_old_plans();
             watch.renewed.clone_from(&version);
         }
@@ -1177,6 +1182,10 @@ impl App {
         if read_plan(&folder).is_some_and(|p| p.game == version) {
             return Ok(false);
         }
+        // With half of the files replaced, a good mod can look like one that does not fit.
+        if game::update_state(&self.settings()) == GameUpdate::Running {
+            return Err("Steam is updating SnowRunner. Let it finish first.".into());
+        }
         let plan = write_plan(&folder, &folder.join("files"), &item.name, folders)
             .context(|| format!("{} is damaged. Reinstall it", item.name))?;
         let is_off = plan.strategy == Strategy::Unsupported || (plan.opt_in && !item.plan.opt_in);
@@ -1679,19 +1688,12 @@ fn local_key(name: &str) -> String {
 }
 
 fn game_version(folders: &GameFolders) -> Result<String> {
-    let meta =
-        fs::metadata(folders.paks.join("initial.pak")).context(|| "initial.pak is missing")?;
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis());
     /// Raise this when plans hold something new, so that installed mods get it too.
     const PLAN_FORMAT: u32 = 2;
     // A new version of SnowMan may know better, too.
     Ok(format!(
-        "{}-{modified}-{}-{PLAN_FORMAT}",
-        meta.len(),
+        "{}-{}-{PLAN_FORMAT}",
+        game_index::version_of(&folders.paks)?,
         env!("CARGO_PKG_VERSION")
     ))
 }
@@ -1701,9 +1703,11 @@ fn read_plan(folder: &Path) -> Option<SavedPlan> {
 }
 
 fn write_plan(folder: &Path, files: &Path, title: &str, game: &GameFolders) -> Result<InstallPlan> {
+    // First: if the game changes meanwhile, the plan has to count as an old one.
+    let version = game_version(game)?;
     let index = GameIndex::cached(&game.paks)?;
     let saved = SavedPlan {
-        game: game_version(game)?,
+        game: version,
         plan: archive::plan(files, title, &index)?,
     };
     let bytes = serde_json::to_vec(&saved).context(|| "Cannot save the mod's plan")?;

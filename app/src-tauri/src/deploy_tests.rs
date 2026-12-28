@@ -589,6 +589,7 @@ fn giving_up_still_undoes_what_it_can() {
             },
         ],
         is_complete: true,
+        notes: Vec::new(),
     };
     write_journal(&data, &journal).unwrap();
     assert!(restore(&data).is_err());
@@ -647,4 +648,37 @@ fn a_library_that_an_update_replaced_is_kept() {
         assert_eq!(fs::read_to_string(&old).unwrap(), "before");
         assert!(!new.exists());
     }
+}
+
+#[test]
+fn a_note_survives_a_second_attempt_at_restoring() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let world = World::new();
+    let to = |path: &str| Target::Game { path: path.into() };
+    let files: [(&str, &[u8], Target); 2] = [
+        ("a.dll", b"mod", to("a.dll")),
+        ("b.dll", b"mod", to("b.dll")),
+    ];
+    let (a, b) = (world.game.bin.join("a.dll"), world.game.bin.join("b.dll"));
+    fs::write(&a, "before").unwrap();
+    fs::write(&b, "before").unwrap();
+    world.apply(&[world.mod_with("loader", &files)]).unwrap();
+    fs::write(&b, "updated").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&a)
+        .unwrap();
+    assert!(restore(&world.path("data")).is_err());
+    let is_temp = |e: fs::DirEntry| e.file_name().to_string_lossy().contains("tmp");
+    let mut entries = fs::read_dir(&world.game.bin).unwrap();
+    assert!(
+        !entries.any(|e| is_temp(e.unwrap())),
+        "nothing extra is left"
+    );
+    drop(held);
+    let notes = restore(&world.path("data")).unwrap();
+    assert!(notes[0].contains("b.dll"), "{notes:?}");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "before");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "updated");
 }

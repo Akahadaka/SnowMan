@@ -99,7 +99,7 @@ start (`StateFlags` 6 instead of 4) and a running one (`1024`), so SnowMan can s
 - **Sharing:** a profile of 21 real mods was opened as a `.snowman` file by a second player without key
   or catalogue. Files, versions, order, options and switches were equal, and a modded session with it
   was restored byte for byte. Replacing another version and a deleted version were run as well.
-- **Automated:** 110 Rust tests and 82 UI tests.
+- **Automated:** 111 Rust tests and 82 UI tests.
 
 ## Not verified yet
 

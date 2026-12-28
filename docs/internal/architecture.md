@@ -40,7 +40,8 @@ folders below another root are optional extras. The strategies are listed in
 
 `game::update_state` reads `StateFlags` in Steam's `appmanifest_1465360.acf`: 2 is a waiting update,
 1024 a running one. Either blocks Start modded. A thread polls it for the UI, and renews the plans of
-all mods once `initial.pak` has changed and stayed the same for two polls outside a session.
+all mods once any pak has changed, all stayed the same for two polls and none is being written. It
+waits while a session is open.
 
 While a modded session waits for the game to start, two polls in a row that find a running update end
 the session and restore. That is safe while Steam downloads, because Steam replaces the files last and
