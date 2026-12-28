@@ -17,22 +17,33 @@ in use (as in the lockfile). Unlike npm, an update of an unpinned mod reaches ev
 | **Install** or **Update** (newest version) | Gets it. If pinned here: refused | Unpinned entries on an older version move along. Pinned ones stay |
 | **Update all** | Every unpinned mod with an update | As above |
 | Choosing an **older** version | Gets it and is pinned, or the next update would undo it | Nothing changes |
-| Choosing the **newest** version | Unpinned: the same as Update. Pinned: moves, stays pinned | As Update. If it was pinned here, nothing changes |
+| Choosing the **newest** version | The same as Update. If it was pinned here, that ends | As Update |
+| Choosing the version **in use** again | Reinstalled. A pin stays | Nothing changes, except that the files are fresh |
 | **Pin** / **unpin** | Stays at its version. After unpinning, updates are offered again | Nothing changes |
 | **Import** a shared profile | A new profile with exactly the shared versions | Nothing changes |
 | **Duplicate** a profile | Same versions, same pins | Nothing changes |
 | **Add** a mod that only other profiles have | The newest installed version, not pinned | Nothing changes |
 
+- **The newest version** is mod.io's current file as SnowMan last saw it in the catalogue, or else the
+  highest file id on this PC. An update is offered when that is higher than the version in use. A
+  release that the author withdrew, so that the current file has a lower id, is not offered; the picker
+  shows it.
 - **Sharing** always carries the version. The importer's entry is pinned only if the sharer's was. Codes
   without this information import as unpinned. Older versions of SnowMan ignore it.
 - **A shared version that is gone from mod.io:** the newest one is used, as before, with a note. If that
-  cannot be had either, the newest version on this PC.
+  cannot be had either, the newest version on this PC. It is not pinned, because it is not the version
+  that the sharer pinned.
 - **Uninstalling:** if other profiles have the mod too, SnowMan asks: remove it from this profile, or
   uninstall it everywhere. A pinned version may no longer exist on mod.io, so it must not disappear as a
-  side effect of tidying up another profile.
+  side effect of tidying up another profile. SnowMan warns before the last use of a pinned version goes:
+  in the picker, when uninstalling, and when deleting a profile.
 - **Dependencies:** mod.io lists them per mod, not per version. A missing one is added in its newest
-  version, not pinned. One that the profile already has stays as it is, pinned or not. A pin does not
-  spread to the mods that it needs; pin those too if that matters.
+  version, not pinned. One that the profile already has stays as it is, pinned or not. When an update
+  moves other profiles too, they also get what it needs. An import adds to its own profile only. A pin
+  does not spread to the mods that it needs; pin those too if that matters.
+- **The game's own subscriptions.** The game loads its own copy of a mod that the player subscribed to in
+  the game, and SnowMan leaves that alone. If the mod is pinned here and the game's copy is another
+  version, **Start modded** stops and says so: unsubscribe in the game, or unpin.
 - **Local mods** (imported from a file) have no versions, so they cannot be pinned.
 - **Options** are carried over whenever an entry changes version, forwards or backwards, by the rules that
   updates already have.
@@ -55,7 +66,7 @@ state.json
   profiles[].mods[]  key, fileId, pinned, enabled, selected
   discarded[]        folders that are no longer needed but not deleted yet
 mods/
-  modio-123@456/     version 456 of mod 123
+  modio-123@456/     version 456 of mod 123 (with -2, -3 … if that folder exists already)
   modio-123/         installed by an earlier SnowMan; stays where it is
   local-…/           as before
 ```
@@ -66,6 +77,8 @@ mods/
   SnowMan have none, which means the folder named after the key. A profile entry that points to no
   installed version, as all earlier ones do, is pointed to the installed one on loading. Nothing can be
   interrupted halfway, and loading twice gives the same result.
+- **Folders are never replaced.** Every download gets a folder of its own, so a failed one costs nothing.
+  A version that is on the PC but damaged (files or plan missing) is downloaded again.
 - **Unused versions.** A version that no profile uses is deleted. If no profile uses any version of a
   mod, the newest one stays, as mods without a profile do today; so a local mod is never lost this way.
 - **Deleting is safe to interrupt.** `state.json` first drops the version and lists its folder in
@@ -97,7 +110,8 @@ mods/
   that the previous one did not have is switched off.
 - **AC-10 Without a key** the picker explains what is missing and offers what is on the PC.
 - **AC-11 UI.** A pinned row says so and offers no update. Pin and picker are reachable by keyboard.
-- **AC-12 End to end** on a copy of the sandbox library made by the current build.
+- **AC-12 The game's own copy** of a pinned mod in another version stops the start, with the reason.
+- **AC-13 End to end** on a copy of the sandbox library made by the current build.
 
 ## Out of scope
 
