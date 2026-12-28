@@ -72,6 +72,7 @@ describe('parseLog', () => {
     expect(levelOf('loaded: 0')).toBe('warning');
     expect(levelOf('mods loaded: 0')).toBe('warning');
     expect(levelOf('mods loaded: 1')).toBe('info');
+    expect(levelOf('mods loaded: 0.4 s')).toBe('info');
     expect(levelOf('he gets in: it is off')).toBe('info');
     expect(levelOf('packed root is off: by 1.774 m')).toBe('info');
     expect(levelOf('walks 3, faults 0, errors 0')).toBe('info');
@@ -82,18 +83,18 @@ describe('parseLog', () => {
     expect(levelOf('signature search: 107 of 127 addresses not found')).toBe('warning');
   });
 
-  it('takes a miss that a log reports all the time for routine', () => {
+  it('marks a miss that a log reports all the time only once', () => {
     const misses = (count: number) =>
       Array.from(
         { length: count },
         (_, i) => `[ ${i}.500]     board left: not found - floor edge ${i}.25 from center`,
       );
-    const levels = (lines: string[]) =>
-      new Set(parseLog(lines.join('\n')).map((line) => line.level));
+    const all = (lines: string[]) => parseLog(lines.join('\n')).map((line) => line.level);
+    const levels = (lines: string[]) => new Set(all(lines));
 
     expect(levels(misses(3))).toEqual(new Set(['warning']));
-    expect(levels(misses(50))).toEqual(new Set(['info']));
-    // Different files, or something that went wrong, are never routine.
+    expect(all(misses(50))).toEqual(['warning', ...Array(49).fill('info')]);
+    // Different names, or something that went wrong, are never routine.
     const files = Array.from('abcdefghijklmnopqrstuvwxyz', (name) => `${name}.pct not found`);
     expect(levels(files)).toEqual(new Set(['warning']));
     expect(levels(misses(50).map((line) => `${line}, failed`))).toEqual(new Set(['error']));
@@ -105,6 +106,10 @@ describe('parseLog', () => {
     expect(levelOf('errors: 0')).toBe('info');
     expect(levelOf('Loaded 12 plugins, 0 failed')).toBe('info');
     expect(levelOf('Finished with 10 errors')).toBe('error');
+    expect(levelOf('12 passed 1 failed 0 skipped')).toBe('error');
+    expect(levelOf('Hook failed 0.3 s after the start')).toBe('error');
+    expect(levelOf('Update failed 0/3 retries left')).toBe('error');
+    expect(levelOf('Done: 3 errors 0 warnings')).toBe('error');
     expect(levelOf('Loaded 12 plugins, 10 failed')).toBe('error');
     expect(levelOf('Mod 1.0 failed to load')).toBe('error');
   });

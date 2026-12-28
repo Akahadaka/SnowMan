@@ -35,15 +35,15 @@ const LEVEL_REACH = 40;
 
 // "0 failed" only in a summary: "Mod 1.0 failed" is a problem.
 const NO_PROBLEMS =
-  /(?:^|[,;:(]\s*|\band )(?:0|none) failed\b|\b(?:no|0|without) (?:errors?|warnings?|failures?|exceptions?)\b|\b(?:errors?|warnings?|failures?|failed)\s*[:=]?\s*0\b|\bnot found yet\b/gi;
+  /(?:^|[,;:(]\s*|\band )(?:0|none) failed\b|\b(?:no|0|without) (?:errors?|warnings?|failures?|exceptions?)\b|\b(?:errors?|warnings?|failures?|failed)\s*[:=]\s*0\b|(?<!\d )\b(?:errors|warnings|failures|faults) 0\b(?![./])|\bnot found yet\b/gi;
 /** `FAULT` is what Walk Mode writes. In small letters it is a count, or an ordinary word. */
 const FAULT = /\bFAULT\b/;
 const ERROR_WORDS = /\b(?:errors?|fatal|failed|fails|failure|exception|crash(?:ed)?)\b/i;
 const WARNING_WORDS =
-  /\b(?:warnings?|cannot|can['’]t|could not|couldn['’]t|unable|not supported|unsupported|mismatch|incompatible|(?:does|changes) nothing|is off(?= (?:after|till|until)\b|:(?! by\b))|loaded: 0)\b/i;
+  /\b(?:warnings?|cannot|can['’]t|could not|couldn['’]t|unable|not supported|unsupported|mismatch|incompatible|(?:does|changes) nothing|is off(?= (?:after|till|until)\b|:(?! by\b))|loaded: 0(?!\.\d))\b/i;
 /** Often a problem, but some mods also report every search that had no result this way. */
 const MISS_WORDS = /\b(?:not found|missing)\b/i;
-/** From here on, a miss that is reported again and again is part of how the mod works. */
+/** From here on, a miss that is reported again and again is marked only the first time. */
 const ROUTINE_COUNT = 10;
 
 /** Splits a text at every kind of line break. */
@@ -69,9 +69,8 @@ export function parseLog(log: string, firstLine = 0): LogLine[] {
     return result;
   });
   for (const alike of misses.values()) {
-    if (alike.length < ROUTINE_COUNT) {
-      alike.forEach((line) => (line.level = 'warning'));
-    }
+    const marked = alike.length < ROUTINE_COUNT ? alike : alike.slice(0, 1);
+    marked.forEach((line) => (line.level = 'warning'));
   }
   return parsed;
 }
