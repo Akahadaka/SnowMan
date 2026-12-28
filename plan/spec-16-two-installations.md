@@ -160,7 +160,8 @@ where they are and are not deleted any more.
   be switched during a session.
 - `playing.json` records the installation. Copies from another save folder get "unknown" mods, not those of the
   session. A game started elsewhere is recognised by its path.
-- Going back must be possible in the new phase Waiting, for the game that is closed or at its menu.
+- Going back only works while the game that owns the save folder is closed (Andrew's test: the game reads all
+  saves once, after it starts). In the new phase Waiting it can go ahead for the game that has closed.
 - "Is the game running" and "30 seconds after it closed" ask about the game that owns the save folder.
 - All three ways of starting along pass the game's path (`--background --game-exe "<path>"`), never the store:
   Steam's launch line has it in `%command%`, the starter DLL lies beside it, and Start with Windows finds it
