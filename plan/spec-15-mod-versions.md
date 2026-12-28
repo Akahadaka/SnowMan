@@ -98,7 +98,7 @@ mods/
   moves the other unpinned one and not the pinned one. The pinned one still deploys its old files.
 - **AC-03 Pinned here.** Update all skips the mod, it does not count as an update, and installing the
   newest version is refused with a sentence that says why.
-- **AC-04 Pin while updating.** Pinning during a download keeps the pinned version.
+- **AC-04 Pin while updating.** Pinning during a download of the newest version keeps the pinned one.
 - **AC-05 Choosing a version** changes this profile only and pins an older one. A version that is already
   on the PC is not downloaded again.
 - **AC-06 Sharing** round-trips version and pin. Old codes import unpinned. Importing leaves other

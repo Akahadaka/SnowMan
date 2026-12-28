@@ -19,7 +19,12 @@ import { STRATEGY_LABELS, describeTask, describeVersion } from './display-format
 import { decodeHtmlEntities } from './html-entities';
 import { IconComponent } from './icon.component';
 import { InstalledModDetailsComponent } from './installed-mod-details.component';
-import { isInOtherProfiles, isLastUse, type InstalledMod } from './installed-mods';
+import {
+  isInOtherProfiles,
+  isLastUse,
+  listPinnedVersions,
+  type InstalledMod,
+} from './installed-mods';
 import { ModThumbnailComponent } from './mod-thumbnail.component';
 import { PromptDialogService } from './prompt-dialog.service';
 
@@ -134,12 +139,22 @@ export class InstalledModRowComponent {
       return;
     }
 
+    const pins = listPinnedVersions(state, item.key).map(
+      ({ mod, profileNames }) =>
+        `${describeVersion(mod.version)} (${profileNames.map((name) => `“${name}”`).join(', ')})`,
+    );
     const isLost = item.pinned && isLastUse(state, state.activeProfileId, item);
+    const paragraphs = [
+      'Your other profiles have this mod too. Remove it from this profile only, or uninstall it everywhere, in every version?',
+      isLost ? 'Either way, the version pinned here is deleted: no other profile uses it.' : '',
+      pins.length
+        ? `Uninstalling it everywhere also deletes what is pinned: ${pins.join(', ')}. What the author has removed from mod.io cannot be downloaded again.`
+        : '',
+      item.mod.modioId > 0 ? '' : recovery,
+    ];
     const answer = await this.prompts.choose({
       title: `Remove ${this.name()}?`,
-      message:
-        'Your other profiles have this mod too. Remove it from this profile only, or uninstall it everywhere, in every version?' +
-        (isLost ? ` No other profile uses the version pinned here. ${recovery}` : ''),
+      message: paragraphs.filter(Boolean).join('\n\n'),
       confirmLabel: 'Remove from this profile',
       alternativeLabel: 'Uninstall everywhere',
     });

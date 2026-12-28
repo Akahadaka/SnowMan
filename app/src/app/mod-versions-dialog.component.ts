@@ -66,7 +66,11 @@ export class ModVersionsDialogComponent implements OnInit {
       return 'Reinstall';
     }
     if (version.isNewest) {
-      return pinned ? 'Use and unpin' : 'Update';
+      if (pinned) {
+        return 'Use and unpin';
+      }
+      // Lower if the author has withdrawn the version in use.
+      return version.fileId > fileId ? 'Update' : 'Use';
     }
     return pinned ? 'Use' : 'Use and pin';
   }
@@ -74,28 +78,46 @@ export class ModVersionsDialogComponent implements OnInit {
   protected async choose(version: ModVersion): Promise<void> {
     const item = this.item();
     const isChange = version.fileId !== item.fileId;
-    if (isChange && !(await this.confirmLoss(item))) {
+    if (isChange && !(await this.confirmLoss(item, version.isNewest))) {
       return;
     }
+    const profileId = this.store.state()?.activeProfileId;
     if (await this.store.installVersion(item.mod.modioId, version)) {
-      const outcome = isChange
-        ? `now uses ${describeVersion(version.version)}${version.isNewest ? '' : ', pinned'}`
-        : 'was reinstalled';
-      this.notifications.success(`${this.name()} ${outcome}.`);
+      this.notifications.success(
+        `${this.name()} ${this.describeOutcome(item, version, profileId)}`,
+      );
       this.closed.emit();
     }
   }
 
+  /** Reads the result from the profile: a pin set in the meantime wins, and some versions start off. */
+  private describeOutcome(before: InstalledMod, version: ModVersion, profileId?: string): string {
+    const now = this.store
+      .state()
+      ?.profiles.find((profile) => profile.id === profileId)
+      ?.mods.find((mod) => mod.key === before.key);
+    if (now && now.fileId !== version.fileId) {
+      return 'stays at its version, because you pinned it.';
+    }
+    const outcome =
+      version.fileId === before.fileId
+        ? 'was reinstalled.'
+        : `now uses ${describeVersion(version.version)}${now?.pinned ? ', pinned' : ''}.`;
+    return before.enabled && now && !now.enabled
+      ? `${outcome} It is switched off: see its row for the reason.`
+      : outcome;
+  }
+
   /** A pinned version may be gone from mod.io, so the last copy is not deleted without a word. */
-  private async confirmLoss(item: InstalledMod): Promise<boolean> {
+  private async confirmLoss(item: InstalledMod, isUpdate: boolean): Promise<boolean> {
     const state = this.store.state();
-    if (!state || !item.pinned || !isLastUse(state, state.activeProfileId, item)) {
+    if (!state || !item.pinned || !isLastUse(state, state.activeProfileId, item, isUpdate)) {
       return true;
     }
     return this.prompts.confirm({
       title: `Give up ${describeVersion(item.mod.version)}?`,
       message:
-        'You pinned it, and no other profile uses it, so SnowMan deletes it from this PC. If the author has removed it from mod.io, you cannot get it back.',
+        'You pinned it, and no other profile keeps it, so SnowMan deletes it from this PC. If the author has removed it from mod.io, you cannot get it back.',
       confirmLabel: 'Change version',
     });
   }

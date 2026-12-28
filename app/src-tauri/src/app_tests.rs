@@ -619,8 +619,12 @@ fn each_profile_plays_its_own_version() {
 
     // The second profile is active and pinned.
     assert!(w.app.install_modio(7).unwrap_err().contains("pinned"));
-    assert!(w.app.update_all().unwrap().installed.is_empty());
+    // Version 3 is not here, so trying to get it would show up as a failure.
+    w.publish(3);
+    let result = w.app.update_all().unwrap();
+    assert!(result.installed.is_empty() && result.failed.is_empty());
     assert_eq!(w.version_in(&second), (1, true));
+    w.publish(2);
     // Unpinned, it follows. Version 2 is here already, so nothing is downloaded.
     w.app.set_pinned("modio-7", false).unwrap();
     assert_eq!(w.app.update_all().unwrap().installed, ["T"]);
@@ -652,6 +656,37 @@ fn choosing_a_version_pins_an_older_one() {
     fs::remove_file(w.app.data.join("mods/modio-7@1/plan.json")).unwrap();
     let item = w.app.state().library.into_iter().find(|m| m.file_id == 1);
     assert!(!w.app.is_intact(&item.unwrap()));
+}
+
+#[test]
+fn pinning_during_a_download_keeps_the_version() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Update(Some(&first)));
+    w.publish(2);
+    let reach = w.app.reach_of_choice(&first, 7, 2);
+    w.app.set_pinned("modio-7", true).unwrap();
+    w.install_version(2, reach);
+    assert_eq!(w.version_in(&first), (1, true));
+    assert_eq!(w.folders(), ["modio-7@1"]);
+}
+
+#[test]
+fn a_version_on_this_pc_needs_nothing_from_modio() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Only(&first, None));
+    let second = w.add_profile("Other");
+    w.install_version(2, Reach::Only(&second, None));
+    w.select(&first);
+    // The author has withdrawn the file for this platform.
+    w.publish(3);
+    let mut entry = w.app.catalog.get(7).unwrap();
+    entry.download_url.clear();
+    w.app.catalog.save(&[entry]).unwrap();
+    let result = w.app.update_all().unwrap();
+    assert!(result.failed.is_empty(), "{:?}", result.failed[0].error);
+    assert_eq!(w.version_in(&first), (2, false));
 }
 
 #[test]

@@ -635,10 +635,28 @@ impl App {
         if lock(&self.library).is_pinned(&profile, &modio_key(id)) {
             return Err("This mod is pinned in this profile, so it stays at its version. Unpin it to update it.".into());
         }
+        let before = lock(&self.library).users(&modio_key(id));
         if self.install_one_modio(id, Reach::Update(Some(&profile)), None)? {
-            self.add_dependencies_everywhere(id, &profile, &mut HashSet::new())?;
+            self.add_dependencies_to_moved(id, &profile, &before);
+            self.add_dependencies(id, &profile, &mut HashSet::from([id]))?;
         }
         Ok(self.state())
+    }
+
+    /// Who changes when a profile chooses a version. Unlike a choice, an update leaves the mod alone
+    /// if it gets pinned while the download is running.
+    fn reach_of_choice<'a>(&self, profile: &'a str, id: i64, file_id: i64) -> Reach<'a> {
+        let key = modio_key(id);
+        let library = lock(&self.library);
+        let is_newest = self.newest_known(&library, id) == Some(file_id);
+        if library.used_by(profile, &key).map(|m| m.file_id) == Some(file_id) {
+            // This repairs it, which says nothing about the pin.
+            Reach::Only(profile, None)
+        } else if is_newest && !library.is_pinned(profile, &key) {
+            Reach::Update(Some(profile))
+        } else {
+            Reach::Only(profile, Some(!is_newest))
+        }
     }
 
     /// Changes the active profile to one particular version of a mod. An older one is pinned, or the
@@ -648,14 +666,8 @@ impl App {
         self.require_idle()?;
         let key = modio_key(id);
         let profile = self.active_profile();
-        let (is_newest, is_in_use) = {
-            let library = lock(&self.library);
-            let in_use = library.used_by(&profile, &key).map(|m| m.file_id);
-            (
-                self.newest_known(&library, id) == Some(file_id),
-                in_use == Some(file_id),
-            )
-        };
+        let reach = self.reach_of_choice(&profile, id, file_id);
+        let before = lock(&self.library).users(&key);
         let wanted = SharedMod {
             id,
             // Only a label, for as long as mod.io has not told the name.
@@ -668,16 +680,17 @@ impl App {
             enabled: true,
             selected: None,
         };
-        // Installing the version in use again repairs it, which says nothing about the pin.
-        let pin = (!is_in_use).then_some(!is_newest);
-        let has_dependencies =
-            self.install_one_modio(id, Reach::Only(&profile, pin), Some(&wanted))?;
-        if is_newest && !is_in_use {
+        let has_dependencies = self.install_one_modio(id, reach, Some(&wanted))?;
+        if matches!(reach, Reach::Only(_, Some(false))) {
+            // The pin has ended, and from here on it is an update.
             self.edit(|l| l.place(&key, file_id, Reach::Update(None)))?;
             self.clean_up();
         }
-        if has_dependencies {
-            self.add_dependencies_everywhere(id, &profile, &mut HashSet::new())?;
+        self.add_dependencies_to_moved(id, &profile, &before);
+        match self.add_dependencies(id, &profile, &mut HashSet::from([id])) {
+            // A version that was here already also works without a connection.
+            Err(error) if !has_dependencies => self.log(&error),
+            result => result?,
         }
         Ok(self.state())
     }
@@ -715,7 +728,7 @@ impl App {
                 file_size: m.size_bytes,
                 ..ModVersion::default()
             });
-        for version in known.into_iter().chain(installed) {
+        for version in installed.chain(known) {
             if versions.iter().all(|v| v.file_id != version.file_id) {
                 versions.push(version);
             }
@@ -729,33 +742,15 @@ impl App {
         ModVersions { versions, problem }
     }
 
-    /// Adds what a mod needs to every profile that uses the same version of it as `profile` does.
-    /// Only failures in `profile` are reported.
-    fn add_dependencies_everywhere(
-        &self,
-        id: i64,
-        profile: &str,
-        seen: &mut HashSet<i64>,
-    ) -> Result<()> {
-        let key = modio_key(id);
-        let others: Vec<String> = {
-            let library = lock(&self.library);
-            let file = |p: &str| library.used_by(p, &key).map(|m| m.file_id);
-            library
-                .profiles
-                .iter()
-                .filter(|p| p.id != profile && file(&p.id) == file(profile))
-                .filter(|p| library.is_enabled(&p.id, &key))
-                .map(|p| p.id.clone())
-                .collect()
-        };
-        for other in others {
-            if let Err(error) = self.add_dependencies(id, &other, &mut HashSet::from([id])) {
+    /// Adds what a mod needs to the other profiles that an update of it has moved. `before` says which
+    /// version they had. Failures are only logged: the user is looking at `active`.
+    fn add_dependencies_to_moved(&self, id: i64, active: &str, before: &[(String, i64)]) {
+        let moved = lock(&self.library).moved(&modio_key(id), before);
+        for profile in moved.iter().filter(|p| *p != active) {
+            if let Err(error) = self.add_dependencies(id, profile, &mut HashSet::from([id])) {
                 self.log(&error);
             }
         }
-        seen.insert(id);
-        self.add_dependencies(id, profile, seen)
     }
 
     fn add_dependencies(&self, id: i64, profile: &str, seen: &mut HashSet<i64>) -> Result<()> {
@@ -914,6 +909,13 @@ impl App {
         wanted: Option<&SharedMod>,
         label: &mut String,
     ) -> Result<bool> {
+        let has_file = |found: (CatalogMod, Option<Value>)| {
+            if found.0.installable {
+                Ok(found)
+            } else {
+                Err("The author has not published a PC file for this mod.".to_string())
+            }
+        };
         let key = modio_key(id);
         if let Some(wanted) = wanted {
             if self.use_installed(&key, wanted.file, reach)? {
@@ -921,14 +923,13 @@ impl App {
             }
         }
         let (entry, record) = match wanted {
-            Some(wanted) => self.look_up_file(wanted)?,
-            None => match self.look_up(id) {
+            Some(wanted) => self.look_up_file(wanted).and_then(has_file)?,
+            None => match self.look_up(id).and_then(has_file) {
                 Ok(found) => found,
                 Err(error) => {
-                    // Without a catalogue, the newest version is the newest one here.
+                    // The newest version may be here already, for another profile.
                     let newest = self.newest_known(&lock(&self.library), id);
-                    let is_unknown = self.catalog.get(id).is_none();
-                    return match newest.filter(|_| is_unknown) {
+                    return match newest {
                         Some(file) if self.use_installed(&key, file, reach)? => Ok(false),
                         _ => Err(error),
                     };
@@ -936,9 +937,6 @@ impl App {
             },
         };
         label.clone_from(&entry.name);
-        if !entry.installable {
-            return Err("The author has not published a PC file for this mod.".into());
-        }
         let has_dependencies = record
             .as_ref()
             .is_some_and(|r| r["dependencies"] == json!(true));
@@ -958,6 +956,10 @@ impl App {
                     last = Instant::now();
                     self.progress(&key, &origin.name, TaskPhase::Downloading, received, total);
                 }
+            })
+            .map_err(|error| match wanted {
+                Some(_) => modio::for_one_version(error),
+                None => error,
             })?;
             self.progress(&key, &origin.name, TaskPhase::Extracting, 0, 0);
             archive::unpack(&download, files)?;
@@ -1038,14 +1040,20 @@ impl App {
                 continue;
             }
             let was_on = lock(&self.library).is_enabled(&profile, &item.key);
+            let users = lock(&self.library).users(&item.key);
             let outcome = self
                 .install_one_modio(item.modio_id, Reach::Update(None), None)
                 .and_then(|has_dependencies| {
-                    // A mod that is off needs nothing.
-                    if has_dependencies && lock(&self.library).is_enabled(&profile, &item.key) {
-                        self.add_dependencies_everywhere(item.modio_id, &profile, &mut seen)?;
+                    if !has_dependencies {
+                        return Ok(());
                     }
-                    Ok(())
+                    self.add_dependencies_to_moved(item.modio_id, &profile, &users);
+                    // A mod that is off needs nothing.
+                    if !lock(&self.library).is_enabled(&profile, &item.key) {
+                        return Ok(());
+                    }
+                    seen.insert(item.modio_id);
+                    self.add_dependencies(item.modio_id, &profile, &mut seen)
                 });
             let now = lock(&self.library)
                 .used_by(&profile, &item.key)

@@ -219,7 +219,14 @@ class FakeBackend implements BackendBridge {
       if (!version.isInstalled) {
         await this.simulateInstall(key, mod.name, version.fileSize);
       }
-      this.addVersion({ ...mod, fileId, version: version.version, updateAvailable: false });
+      const entry = this.findProfile(this.state.activeProfileId).mods.find((m) => m.key === key);
+      const updateAvailable = this.listVersions(modioId).some(
+        (v) => v.isNewest && v.fileId > fileId,
+      );
+      this.addVersion({ ...mod, fileId, version: version.version, updateAvailable });
+      if (entry?.fileId === fileId) {
+        return this.state;
+      }
       this.patchMod(key, { fileId, pinned: !version.isNewest });
       return version.isNewest ? this.moveUnpinned(key, fileId) : this.prune();
     },

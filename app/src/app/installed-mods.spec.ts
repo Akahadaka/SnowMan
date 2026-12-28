@@ -6,6 +6,7 @@ import {
   isLastUse,
   listInstalledMods,
   listModsOutsideProfile,
+  listPinnedVersions,
 } from './installed-mods';
 
 const state = createTestState([
@@ -87,6 +88,28 @@ describe('isLastUse', () => {
     expect(isLastUse(state, 'p1', state.profiles[0].mods[0])).toBe(true);
     other.mods = [createTestEntry(old)];
     expect(isLastUse(state, 'p1', state.profiles[0].mods[0])).toBe(false);
+  });
+
+  it('counts only pinned uses when an update takes the others along', () => {
+    const old = createTestMod('x', { fileId: 1 });
+    const state = createTestState([old]);
+    const other = { ...state.profiles[0], id: 'p2', mods: [createTestEntry(old)] };
+    state.profiles.push(other);
+    expect(isLastUse(state, 'p1', createTestEntry(old), true)).toBe(true);
+    other.mods[0].pinned = true;
+    expect(isLastUse(state, 'p1', createTestEntry(old), true)).toBe(false);
+  });
+});
+
+describe('listPinnedVersions', () => {
+  it('names the profiles that pinned each version', () => {
+    const old = createTestMod('x', { fileId: 1 });
+    const state = createTestState([old, createTestMod('x', { fileId: 2 }), createTestMod('y')]);
+    state.profiles[0].mods = [createTestEntry(state.library[1])];
+    expect(listPinnedVersions(state, 'x')).toEqual([]);
+    const pinned = { ...createTestEntry(old), pinned: true };
+    state.profiles.push({ ...state.profiles[0], id: 'p2', name: 'Crew', mods: [pinned] });
+    expect(listPinnedVersions(state, 'x')).toEqual([{ mod: old, profileNames: ['Crew'] }]);
   });
 });
 

@@ -60,7 +60,7 @@ export class ProfilesPageComponent {
     const lost = state ? listVersionsLostWith(state, profile) : [];
     const warning = lost.length
       ? `\n\nThese versions are pinned here and used by no other profile, so they are deleted from your PC. If their authors have removed them from mod.io, you cannot get them back: ${lost
-          .map((mod) => `${decodeHtmlEntities(mod.name)} ${mod.version}`.trim())
+          .map((mod) => decodeHtmlEntities(`${mod.name} ${mod.version}`).trim())
           .join(', ')}.`
       : '';
     const isConfirmed = await this.prompts.confirm({

@@ -3,7 +3,7 @@
     <p>
       An older version is pinned when you choose it, so that updates leave it alone. It may not suit
       your version of the game: SnowMan cannot check that. Your other profiles keep the version they
-      have, unless you choose the newest one.
+      have. If you choose the newest one, they get it too, except where the mod is pinned.
     </p>
 
     @if (taskText(); as text) {
@@ -16,7 +16,9 @@
           <app-icon class="mt-0.5 text-warning" name="alert" />
           <p class="min-w-0 break-words">
             {{ list.problem }}
-            Until then you only see the versions that SnowMan knows already.
+            @if (list.versions.length) {
+              These are only the versions that SnowMan knows already.
+            }
           </p>
         </div>
       }
@@ -26,7 +28,7 @@
             <div class="flex items-start gap-3">
               <div class="min-w-0 flex-1">
                 <h3 class="break-words font-semibold">
-                  {{ describeVersion(version.version) | decodeEntities }}
+                  {{ describeVersion(version.version) }}
                   @if (version.fileId === item().fileId) {
                     <span class="badge badge-primary badge-sm align-middle">In use</span>
                   }

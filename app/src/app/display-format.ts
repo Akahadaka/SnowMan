@@ -1,4 +1,5 @@
 import type { Strategy, TaskProgress } from './backend.types';
+import { decodeHtmlEntities } from './html-entities';
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
 const MINUTE = 60;
@@ -72,7 +73,7 @@ export function formatTimeSince(seconds: number, now: number): string {
 
 /** Authors can leave the version empty. */
 export function describeVersion(version: string): string {
-  return version ? `version ${version}` : 'the version without a number';
+  return version ? `version ${decodeHtmlEntities(version)}` : 'the version without a number';
 }
 
 export function pluralise(count: number, singular: string, plural = `${singular}s`): string {

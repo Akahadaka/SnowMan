@@ -46,10 +46,12 @@ downloads, because Steam replaces the files last and restoring leaves replaced p
 
 The library holds one `LibraryMod` per installed version, identified by `key` and `file_id`; `version` is
 only text for people. A profile's entry names the version it uses and whether that is pinned. The rules are
-in [spec 15](../../plan/spec-15-mod-versions.md); `Library::put_mod` applies them through `Reach`:
+in [spec 15](../../plan/spec-15-mod-versions.md). `Library::put_mod` adds an installed version, and
+`Library::place` gives it to profiles by these rules, through `Reach`:
 
 - `Reach::Update`: the newest version, for all unpinned entries on an older one.
-- `Reach::Only`: one profile, and whether to pin, unpin or leave it. Used by the picker and by imports.
+- `Reach::Only`: one profile, and whether to pin, unpin or leave it. Used by the picker, imports,
+  dependencies, and adding a mod to a profile.
 
 `LibraryMod.folder` is the folder in `mods/`. A new version always gets a new one, and older libraries
 keep `mods/<key>`. A version that no profile uses is taken out of `state.json` and its folder listed in

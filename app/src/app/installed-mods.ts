@@ -51,11 +51,39 @@ export function isInOtherProfiles(state: AppState, profileId: string, key: strin
   );
 }
 
-/** Whether no other profile uses this version, so that it is deleted when this one moves on. */
-export function isLastUse(state: AppState, profileId: string, entry: VersionId): boolean {
+/**
+ * Whether no other profile uses this version, so that it is deleted when this one moves on. An update
+ * takes the unpinned ones along (`isUpdate`), so then only pins count.
+ */
+export function isLastUse(
+  state: AppState,
+  profileId: string,
+  entry: VersionId,
+  isUpdate = false,
+): boolean {
   return !findOtherProfiles(state, profileId).some((profile) =>
-    profile.mods.some((mod) => isSameVersion(mod, entry)),
+    profile.mods.some((mod) => isSameVersion(mod, entry) && (mod.pinned || !isUpdate)),
   );
+}
+
+export interface PinnedVersion {
+  mod: LibraryMod;
+  profileNames: string[];
+}
+
+/** The versions of a mod that are pinned in any profile. */
+export function listPinnedVersions(state: AppState, key: string): PinnedVersion[] {
+  return state.library
+    .filter((mod) => mod.key === key)
+    .map((mod) => ({
+      mod,
+      profileNames: state.profiles
+        .filter((profile) =>
+          profile.mods.some((entry) => entry.pinned && isSameVersion(entry, mod)),
+        )
+        .map((profile) => profile.name),
+    }))
+    .filter((version) => version.profileNames.length > 0);
 }
 
 /** Pinned versions that are deleted together with a profile. The last version of a mod is kept. */

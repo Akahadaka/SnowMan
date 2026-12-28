@@ -116,12 +116,12 @@ impl Library {
     /// after their keys, and its profiles do not say which version they use: the only one there is.
     fn settle_versions(&mut self, data: &Path) {
         for item in self.mods.iter_mut().filter(|m| m.folder.is_empty()) {
+            // Such a folder is there if an older SnowMan saved the library of a newer one.
             let folder = version_folder(&item.key, item.file_id);
-            // The second case: an older SnowMan saved the library of a newer one.
-            let has_old_folder = data.join("mods").join(&item.key).exists();
-            item.folder = match data.join("mods").join(&folder).exists() {
-                true if !has_old_folder => folder,
-                _ => item.key.clone(),
+            item.folder = if data.join("mods").join(&folder).exists() {
+                folder
+            } else {
+                item.key.clone()
             };
         }
         let mut profiles = std::mem::take(&mut self.profiles);
@@ -161,6 +161,26 @@ impl Library {
     /// The version that a profile uses.
     pub fn used_by(&self, id: &str, key: &str) -> Option<&LibraryMod> {
         self.find(key, self.entry(id, key)?.file_id)
+    }
+
+    /// The profiles that have a mod, with the version that each uses.
+    pub fn users(&self, key: &str) -> Vec<(String, i64)> {
+        self.profiles
+            .iter()
+            .filter_map(|p| Some((p.id.clone(), self.entry(&p.id, key)?.file_id)))
+            .collect()
+    }
+
+    /// The profiles that have a mod switched on and have changed its version since `before`.
+    pub fn moved(&self, key: &str, before: &[(String, i64)]) -> Vec<String> {
+        before
+            .iter()
+            .filter(|(id, file_id)| {
+                self.entry(id, key)
+                    .is_some_and(|now| now.enabled && now.file_id != *file_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     fn used_by_active(&self, key: &str) -> Result<&LibraryMod> {
@@ -963,6 +983,25 @@ mod tests {
     }
 
     #[test]
+    fn only_profiles_that_moved_need_something_new() {
+        let (mut l, ids) = three_profiles();
+        l.select_profile(&ids[1]).unwrap();
+        l.set_enabled("a", false).unwrap();
+        l.select_profile(&ids[2]).unwrap();
+        l.set_pinned("a", true).unwrap();
+        let before = l.users("a");
+        assert_eq!(before.len(), 3);
+        // The same version again, as after a repair.
+        let same = before[0].1;
+        l.place("a", same, Reach::Only(&ids[0], None)).unwrap();
+        assert!(l.moved("a", &before).is_empty());
+        // The second has it switched off, and the third pinned it.
+        l.put_mod(version("a", 5));
+        l.place("a", 5, Reach::Update(None)).unwrap();
+        assert_eq!(l.moved("a", &before), [ids[0].clone()]);
+    }
+
+    #[test]
     fn choosing_a_version_is_for_one_profile() {
         let (mut l, ids) = three_profiles();
         l.put_mod(version("a", 5));
@@ -1083,6 +1122,23 @@ mod tests {
         let l = Library::load(dir.path()).unwrap();
         assert_eq!(l.active().mods, old.active().mods);
         assert_eq!(l.used_by(&active, "a").unwrap().folder, "a");
+
+        // An older SnowMan saved a library with two versions: each keeps its own folder.
+        let mut newer = json.clone();
+        let items = newer["mods"].as_array_mut().unwrap();
+        let mut second = items.iter().find(|m| m["key"] == "a").unwrap().clone();
+        second["fileId"] = 5.into();
+        items.push(second);
+        let mods = dir.path().join("mods");
+        fs::create_dir_all(mods.join("a")).unwrap();
+        fs::create_dir_all(mods.join(version_folder("a", 5))).unwrap();
+        fs::write(dir.path().join(FILE), newer.to_string()).unwrap();
+        let both = Library::load(dir.path()).unwrap();
+        let folders = both.mods.iter().filter(|m| m.key == "a");
+        let folders: Vec<_> = folders.map(|m| m.folder.clone()).collect();
+        assert_eq!(folders, ["a".to_string(), version_folder("a", 5)]);
+        fs::write(dir.path().join(FILE), json.to_string()).unwrap();
+
         l.save(dir.path()).unwrap();
         let again = Library::load(dir.path()).unwrap();
         assert_eq!(again.active().mods, old.active().mods);

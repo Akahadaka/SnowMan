@@ -16,11 +16,23 @@ const API: &str = "https://g-306.modapi.io/v1";
 const NOT_FOUND: &str = "This mod is no longer on mod.io.";
 const FILE_NOT_FOUND: &str =
     "This file has been replaced on mod.io. Refresh the catalogue and try again.";
+const VERSION_NOT_FOUND: &str = "This version is no longer on mod.io. Choose another one.";
 
 /// Whether an error means that trying again will not help.
 pub fn is_gone(error: &str) -> bool {
-    error == NOT_FOUND || error == FILE_NOT_FOUND
+    [NOT_FOUND, FILE_NOT_FOUND, VERSION_NOT_FOUND].contains(&error)
 }
+
+/// What an error means when one particular version was asked for: the mod itself may still be there,
+/// and refreshing the catalogue does not bring that version back.
+pub fn for_one_version(error: String) -> String {
+    if is_gone(&error) {
+        VERSION_NOT_FOUND.into()
+    } else {
+        error
+    }
+}
+
 pub const PAGE_SIZE: u32 = 100;
 /// Set at build time for official releases, so that players need no key of their own.
 const BUILT_IN_KEY: Option<&str> = option_env!("MODIO_API_KEY");
@@ -142,7 +154,7 @@ pub fn fetch_mod(id: i64, credentials: &Credentials) -> Result<Value> {
 /// One file of a mod, which need not be its newest.
 pub fn fetch_file(id: i64, file: i64, credentials: &Credentials) -> Result<Value> {
     let path = format!("/games/{GAME_ID}/mods/{id}/files/{file}");
-    get(&path, &[], credentials)
+    get(&path, &[], credentials).map_err(for_one_version)
 }
 
 /// Where any file of a mod can be downloaded, also without a key.
@@ -338,6 +350,15 @@ pub fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, u64)) -> R
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_missing_version_is_not_a_missing_mod() {
+        for error in [NOT_FOUND, FILE_NOT_FOUND] {
+            let error = for_one_version(error.into());
+            assert!(is_gone(&error) && error.contains("This version"));
+        }
+        assert_eq!(for_one_version("Offline.".into()), "Offline.");
+    }
 
     #[test]
     fn reads_a_mod_record() {
