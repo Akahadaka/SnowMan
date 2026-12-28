@@ -53,7 +53,11 @@ pub fn add_notes(
         }
         let found = find_texts(at, &plan.components, texts);
         let notes: Vec<String> = found.iter().map(|path| read(path)).collect();
-        plan.components[at].notes = notes.join("\n\n").trim().to_string();
+        let notes = notes.join("\n\n").trim().to_string();
+        // Without a readme, an explanation of SnowMan's own stays.
+        if !notes.is_empty() {
+            plan.components[at].notes = notes;
+        }
         used.extend(found.into_iter().cloned());
     }
     used

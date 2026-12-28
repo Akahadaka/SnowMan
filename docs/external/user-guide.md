@@ -72,6 +72,9 @@ SnowMan cannot see waiting updates from the Epic Games Store.
 
 - **Mods with program code** (`.dll`, `.asi`). They run as part of the game with full access to your
   PC, and antivirus software may block them. Only switch one on if you trust its author.
+  Such a mod needs a loader, a DLL that starts it together with the game. If the download has one,
+  SnowMan installs it too, whatever folder it is in. You never have to copy files yourself. If the
+  loader is listed as an option of its own, leave it on, unless another loader already does its work.
 - **Mods that replace a complete game file.** They are often made for an old version of the game.
 
 Mods that cannot be installed (tools, save games, 3D sources) stay in the list with the reason.

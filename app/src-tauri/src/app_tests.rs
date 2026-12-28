@@ -586,6 +586,56 @@ fn old_plans_are_renewed_without_a_session() {
 }
 
 #[test]
+fn a_mod_installed_without_its_main_part_is_repaired_and_stays_on() {
+    let w = world();
+    let zip = w.archive(
+        "Walk.zip",
+        &[
+            ("mods/Walk.dll", "walk"),
+            ("mods/Walk/Walk.ini", "[walk]"),
+            ("Without_Spotter/dinput8.dll", "loader"),
+        ],
+    );
+    w.app.import_local(&zip, true).unwrap();
+    let key = w.app.state().library[0].key.clone();
+    w.app.set_enabled(&key, true).unwrap();
+
+    // SnowMan 0.x with plan format 2 only knew about the loader.
+    let file = w.folder(&key).join("plan.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let version = saved["game"].as_str().unwrap();
+    let (rest, _) = version.rsplit_once('-').unwrap();
+    saved["game"] = format!("{rest}-2").into();
+    let plan = &mut saved["plan"];
+    plan["components"][0]["files"] = json!([
+        {"source": "Without_Spotter/dinput8.dll", "target": {"type": "game", "path": "dinput8.dll"}}
+    ]);
+    plan["components"].as_array_mut().unwrap().truncate(1);
+    let old: InstallPlan = serde_json::from_value(plan.clone()).unwrap();
+    fs::write(&file, saved.to_string()).unwrap();
+    let file_id = w.app.state().library[0].file_id;
+    w.app
+        .edit(|l| {
+            l.renew_plan(&key, file_id, old.summary());
+            Ok(())
+        })
+        .unwrap();
+
+    w.app.renew_old_plans();
+    w.app.begin_session(true).unwrap();
+    let bin = w.dir.path().join("game/Sources/Bin");
+    for (path, content) in [
+        ("mods/Walk.dll", "walk"),
+        ("mods/Walk/Walk.ini", "[walk]"),
+        ("dinput8.dll", "loader"),
+    ] {
+        assert_eq!(fs::read_to_string(bin.join(path)).unwrap(), content);
+    }
+    w.app.restore("").unwrap();
+    assert!(!bin.join("mods").exists() && !bin.join("dinput8.dll").exists());
+}
+
+#[test]
 fn a_shared_file_is_found_without_a_key_or_catalogue() {
     let w = world();
     let wanted: SharedMod = serde_json::from_str(

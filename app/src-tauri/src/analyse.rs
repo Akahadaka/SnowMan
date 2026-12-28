@@ -255,9 +255,9 @@ fn is_game_data(ext: &str) -> bool {
 }
 
 /// DLL names Windows loads from the game's folder ahead of the system's.
-fn is_loader(name: &str) -> bool {
+fn is_loader_dll(name: &str) -> bool {
     matches!(
-        name,
+        name.to_lowercase().as_str(),
         "dxgi.dll"
             | "d3d11.dll"
             | "d3d9.dll"
@@ -267,7 +267,19 @@ fn is_loader(name: &str) -> bool {
             | "winmm.dll"
             | "opengl32.dll"
             | "xinput1_3.dll"
-    ) || name.ends_with(".asi")
+    )
+}
+
+/// Files that show which folder belongs beside `SnowRunner.exe`.
+fn is_loader(name: &str) -> bool {
+    is_loader_dll(name) || extension(name) == "asi"
+}
+
+/// Folders beside `SnowRunner.exe` from which mod loaders start other DLLs.
+fn is_plugin_folder(name: &str) -> bool {
+    ["mods", "plugins", "scripts"]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
 }
 
 fn is_save(name: &str) -> bool {
@@ -648,15 +660,97 @@ fn plan_game_paks(archive: &Archive, paks: &[&Payload], index: &GameIndex) -> In
 // ---------------------------------------------------------------------------------------------
 // ReShade and other files that live beside the executable
 
-fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan> {
-    let folder = |p: &str| {
-        p.rsplit_once('/')
-            .map_or(String::new(), |(f, _)| f.to_string())
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// The path within a folder, or `None` if it is somewhere else. The top folder has no name.
+fn path_below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    if folder.is_empty() {
+        Some(path)
+    } else {
+        path.strip_prefix(folder)?.strip_prefix('/')
+    }
+}
+
+/// A mod that comes with its loader in a folder of its own, for players who have none yet.
+struct SeparateLoader {
+    /// The folder whose contents belong beside `SnowRunner.exe`.
+    home: String,
+    /// The folders that hold a loader. Their contents belong there too.
+    loaders: Vec<String>,
+}
+
+fn find_separate_loader(files: &[&Payload]) -> Option<SeparateLoader> {
+    let loaders: BTreeSet<&str> = files
+        .iter()
+        .filter(|f| is_loader_dll(file_name(&f.path)))
+        .map(|f| folder_of(&f.path))
+        .collect();
+    let is_below_loader = |path: &str| loaders.iter().any(|l| path_below(path, l).is_some());
+    let code = || {
+        files
+            .iter()
+            .map(|f| f.path.as_str())
+            .filter(|p| is_program_code(&extension(p)))
     };
+    let homes: BTreeSet<String> = code()
+        .filter(|p| !is_below_loader(p))
+        .filter_map(|path| {
+            let folders: Vec<&str> = folder_of(path).split('/').collect();
+            match folders.iter().position(|s| is_plugin_folder(s)) {
+                Some(at) => Some(folders[..at].join("/")),
+                None if extension(path) == "asi" => Some(folder_of(path).to_string()),
+                None => None,
+            }
+        })
+        .collect();
+    let home = homes.first().filter(|_| homes.len() == 1)?;
+    // Beside the mod's own folder, one that holds more than a loader is another version of the mod.
+    let belongs = |loader: &&str| {
+        path_below(loader, home).is_some()
+            || code()
+                .filter(|p| path_below(p, loader).is_some())
+                .all(|p| is_loader_dll(file_name(p)))
+    };
+    (!loaders.is_empty() && loaders.iter().all(belongs)).then(|| SeparateLoader {
+        home: home.clone(),
+        loaders: loaders.iter().map(ToString::to_string).collect(),
+    })
+}
+
+/// The mod itself, and its loader as an option: another mod can already bring one.
+fn with_loader_options(
+    found: &SeparateLoader,
+    make: impl Fn(&str) -> Vec<PlanFile>,
+) -> Vec<Component> {
+    let mut options = variants(&found.loaders, "loader", Strategy::GameDir, &make);
+    let is_only_one = options.len() == 1;
+    for option in &mut options {
+        if is_only_one {
+            option.kind = ComponentKind::Addon;
+            option.group.clear();
+        }
+        option.label = format!("Mod loader ({})", option.label);
+        option.notes = "Starts the mod together with the game. Only switch it off if another loader does this already.".into();
+    }
+    let in_options: HashSet<&str> = options
+        .iter()
+        .flat_map(|c| &c.files)
+        .map(|f| f.source.as_str())
+        .collect();
+    let mut own = make(&found.home);
+    own.retain(|f| !in_options.contains(f.source.as_str()));
+    let mut components = vec![base(Strategy::GameDir, own)];
+    components.extend(options);
+    components
+}
+
+fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan> {
     let loaders: BTreeSet<String> = files
         .iter()
-        .filter(|f| is_loader(&file_name(&f.path).to_lowercase()))
-        .map(|f| folder(&f.path))
+        .filter(|f| is_loader(file_name(&f.path)))
+        .map(|f| folder_of(&f.path).to_string())
         .collect();
     let shaders = files
         .iter()
@@ -687,15 +781,10 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
             .iter()
             .filter(|f| wanted(f))
             .filter_map(|f| {
-                let rest = if root.is_empty() {
-                    Some(f.path.as_str())
-                } else {
-                    f.path.strip_prefix(root)?.strip_prefix('/')
-                }?;
                 Some(PlanFile {
                     source: f.source.to_string(),
                     target: Target::Game {
-                        path: rest.to_string(),
+                        path: path_below(&f.path, root)?.to_string(),
                     },
                 })
             })
@@ -703,7 +792,9 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
     };
 
     let has_loader = !loaders.is_empty();
-    let components = if has_loader {
+    let components = if let Some(found) = find_separate_loader(files) {
+        with_loader_options(&found, make)
+    } else if has_loader {
         let roots: Vec<String> = loaders.into_iter().collect();
         variants_or_base(&roots, Strategy::GameDir, make)
     } else {
@@ -741,7 +832,7 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
                         .position(|p| p.eq_ignore_ascii_case("reshade-shaders"))
                         .map(|at| parts[..at].join("/"))
                 })
-                .or_else(|| presets.first().map(|p| folder(&p.path)))
+                .or_else(|| presets.first().map(|p| folder_of(&p.path).to_string()))
                 .unwrap_or_default();
             vec![base(Strategy::GameDir, make(&root))]
         }
@@ -757,6 +848,23 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
             "This mod adds program code that the game loads (a DLL). Only use it if you trust the author. It is off until you turn it on."
                 .to_string(),
         );
+    }
+    let installed: HashSet<&str> = components
+        .iter()
+        .flat_map(|c| &c.files)
+        .map(|f| f.source.as_str())
+        .collect();
+    let left_out: Vec<&str> = files
+        .iter()
+        .filter(|f| is_program_code(&extension(&f.path)) && !installed.contains(f.source))
+        .map(|f| f.path.as_str())
+        .collect();
+    if !left_out.is_empty() {
+        warnings.push(format!(
+            "SnowMan could not tell where some files with program code belong, so they were left out: {}{}",
+            left_out[..left_out.len().min(3)].join(", "),
+            if left_out.len() > 3 { " and more." } else { "." }
+        ));
     }
     if !has_loader {
         warnings.push(
@@ -782,6 +890,16 @@ fn variants_or_base(
     if let [only] = roots {
         return vec![base(strategy, make(only))];
     }
+    variants(roots, "version", strategy, make)
+}
+
+/// One option for each folder, of which one is used.
+fn variants(
+    roots: &[String],
+    group: &str,
+    strategy: Strategy,
+    make: impl Fn(&str) -> Vec<PlanFile>,
+) -> Vec<Component> {
     let preferred = preferred_variant(roots);
     roots
         .iter()
@@ -791,7 +909,7 @@ fn variants_or_base(
                 root,
                 roots,
                 ComponentKind::Variant,
-                "version",
+                group,
                 strategy,
                 i == preferred,
                 make(root),

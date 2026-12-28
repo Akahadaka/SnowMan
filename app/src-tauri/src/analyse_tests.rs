@@ -258,6 +258,111 @@ fn puts_reshade_beside_the_game() {
     assert!(!plan(&["My ReShade preset.ini"]).opt_in);
 }
 
+/// The real contents of Walk Mode (mod.io 6620898). The mod only starts if both parts are there.
+const WALK_MODE: [&str; 8] = [
+    "Credits.txt",
+    "Readme_EN.txt",
+    "Readme_RU.txt",
+    "mods/WalkMode.banner.png",
+    "mods/WalkMode.dll",
+    "mods/WalkMode.modinfo.json",
+    "mods/WalkMode/WalkMode.ini",
+    "Without_Spotter/dinput8.dll",
+];
+
+#[test]
+fn a_loader_in_a_folder_of_its_own_comes_with_the_mod() {
+    let wrapped = WALK_MODE.map(|p| format!("Walk Mode 1.1/{p}"));
+    for paths in [WALK_MODE, wrapped.each_ref().map(String::as_str)] {
+        let p = plan(&paths);
+        assert_eq!(p.strategy, Strategy::GameDir);
+        assert!(p.opt_in);
+        let [base, loader] = p.components.as_slice() else {
+            panic!("{:?}", p.components);
+        };
+        assert_eq!(base.kind, ComponentKind::Base);
+        assert_eq!(
+            entries(base),
+            [
+                "game:mods/WalkMode.banner.png",
+                "game:mods/WalkMode.dll",
+                "game:mods/WalkMode.modinfo.json",
+                "game:mods/WalkMode/WalkMode.ini",
+            ]
+        );
+        // Another loader can do its work, so it can be switched off.
+        assert_eq!(loader.kind, ComponentKind::Addon);
+        assert!(loader.default_on);
+        assert_eq!(loader.label, "Mod loader (Without Spotter)");
+        assert!(!loader.notes.is_empty());
+        assert_eq!(entries(loader), ["game:dinput8.dll"]);
+    }
+}
+
+#[test]
+fn an_asi_plugin_gets_the_loader_from_the_folder_beside_it() {
+    for (paths, plugin) in [
+        (["Map.asi", "ASI Loader/dinput8.dll"], "game:Map.asi"),
+        (["Map/Map.asi", "ASI Loader/dinput8.dll"], "game:Map.asi"),
+        (
+            ["scripts/Map.asi", "ASI Loader/dinput8.dll"],
+            "game:scripts/Map.asi",
+        ),
+    ] {
+        let p = plan(&paths);
+        assert_eq!(entries(&p.components[0]), [plugin], "{paths:?}");
+        assert_eq!(entries(&p.components[1]), ["game:dinput8.dll"]);
+        assert!(p.components[1].default_on);
+    }
+}
+
+#[test]
+fn one_of_several_loaders_is_used() {
+    let p = plan(&["mods/A.dll", "Epic/version.dll", "Steam/dinput8.dll"]);
+    assert_eq!(entries(&p.components[0]), ["game:mods/A.dll"]);
+    let loaders = &p.components[1..];
+    assert_eq!(loaders.len(), 2);
+    assert!(loaders.iter().all(|c| c.kind == ComponentKind::Variant));
+    assert_eq!(loaders.iter().filter(|c| c.default_on).count(), 1);
+}
+
+#[test]
+fn complete_versions_side_by_side_stay_alternatives() {
+    let p = plan(&[
+        "Steam/dinput8.dll",
+        "Steam/mods/A.dll",
+        "Epic/version.dll",
+        "Epic/mods/A.dll",
+    ]);
+    assert_eq!(p.components.len(), 2);
+    for c in &p.components {
+        assert_eq!(c.kind, ComponentKind::Variant);
+        assert_eq!(c.file_count, 2);
+    }
+}
+
+#[test]
+fn says_which_program_code_is_left_out() {
+    let p = plan(&[
+        "With loader/dinput8.dll",
+        "With loader/mods/A.dll",
+        "With Spotter/mods/A.dll",
+    ]);
+    assert_eq!(p.components.len(), 1);
+    assert_eq!(p.components[0].file_count, 2);
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains("With Spotter/mods/A.dll")),
+        "{:?}",
+        p.warnings
+    );
+    assert!(!plan(&WALK_MODE)
+        .warnings
+        .iter()
+        .any(|w| w.contains("left out")));
+}
+
 #[test]
 fn any_dll_beside_the_game_counts_as_program_code() {
     for dll in ["steam_api64.dll", "xinput1_4.dll", "fx.addon64"] {

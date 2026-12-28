@@ -25,6 +25,15 @@ groups files by the folder they were rooted at. Folders that write the same targ
 folders below another root are optional extras. The strategies are listed in
 [spec 13](../../plan/spec-13-snowrunner-mod-manager.md).
 
+Mods with program code are rooted at the folder that holds a loader (`dinput8.dll` and the like). Some
+authors put the loader in a folder of its own beside the mod, such as `Without_Spotter/dinput8.dll` next
+to `mods/WalkMode.dll`. `find_separate_loader` recognises this by code outside the loader's folder, in
+`mods`, `plugins` or `scripts`, or as an `.asi`. The loader is then an option that is on. Code that ends
+up in no option is named in the plan's warnings, never dropped silently.
+
+Raise `PLAN_FORMAT` in `app.rs` when plans change. Installed mods are then analysed again at start-up,
+so nobody has to reinstall anything.
+
 ## How a session stays reversible
 
 1. `prepare` merges all mods in memory. Nothing is changed yet.
