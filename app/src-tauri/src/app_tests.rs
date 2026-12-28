@@ -1,7 +1,9 @@
 use super::*;
 use crate::pak::tests::write_pak;
 use crate::pak::Pak;
+use crate::pe::tests::write_library;
 use std::fs::File;
+use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 
 const TRUCK: &str = "[media]/classes/trucks/a.xml";
@@ -633,6 +635,59 @@ fn a_mod_installed_without_its_main_part_is_repaired_and_stays_on() {
     }
     w.app.restore("").unwrap();
     assert!(!bin.join("mods").exists() && !bin.join("dinput8.dll").exists());
+}
+
+#[test]
+fn two_mods_with_a_loader_of_the_same_name_both_start() {
+    let w = world();
+    let bin = w.dir.path().join("game/Sources/Bin");
+    let functions = ["DirectInput8Create", "VerQueryValueW"];
+    let game = write_library(
+        &[],
+        &[
+            ("DINPUT8.dll", &functions[..1]),
+            ("VERSION.dll", &functions[1..]),
+        ],
+        b"",
+    );
+    fs::write(bin.join("SnowRunner.exe"), game).unwrap();
+    let make = |name: &str, mark: &str| {
+        let loader = write_library(&[functions[0], functions[1], mark], &[], b"");
+        let path = w.dir.path().join(name);
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (entry, bytes) in [
+            ("dinput8.dll", loader.as_slice()),
+            ("mods/part.dll", mark.as_bytes()),
+            ("Readme.txt", b"Or rename it to version.dll"),
+        ] {
+            let entry = entry.replace("part", mark);
+            zip.start_file(entry, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        w.app.import_local(&path.to_string_lossy(), true).unwrap();
+        loader
+    };
+    let loaders = [make("One.zip", "First"), make("Two.zip", "Second")];
+    for item in w.app.state().library {
+        w.app.set_enabled(&item.key, true).unwrap();
+    }
+
+    let preview = w.app.preview_deploy().unwrap();
+    assert!(preview.conflicts.is_empty(), "{:?}", preview.conflicts);
+    assert_eq!(preview.notes.len(), 1);
+    w.app.begin_session(true).unwrap();
+    let mut found = ["dinput8.dll", "version.dll"].map(|n| fs::read(bin.join(n)).unwrap());
+    found.sort();
+    let mut expected = loaders;
+    expected.sort();
+    assert_eq!(found, expected);
+    assert!(bin.join("mods/First.dll").is_file() && bin.join("mods/Second.dll").is_file());
+
+    w.app.restore("").unwrap();
+    let left: Vec<_> = fs::read_dir(&bin).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1, "only the game is left");
 }
 
 #[test]

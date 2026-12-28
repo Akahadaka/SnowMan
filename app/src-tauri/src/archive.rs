@@ -342,7 +342,7 @@ fn unpack_patch_paks(folder: &Path, index: &GameIndex) -> Result<()> {
     Ok(())
 }
 
-fn decode_text(bytes: &[u8]) -> String {
+pub fn decode_text(bytes: &[u8]) -> String {
     let wide = |chunk: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = bytes[2..]
             .as_chunks::<2>()

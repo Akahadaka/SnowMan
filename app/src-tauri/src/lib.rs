@@ -9,11 +9,13 @@ mod error;
 mod game;
 mod game_index;
 mod library;
+mod loaders;
 mod merge;
 mod model;
 mod modio;
 mod option_notes;
 mod pak;
+mod pe;
 mod profile_config;
 mod secrets;
 

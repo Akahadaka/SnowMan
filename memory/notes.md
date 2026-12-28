@@ -37,6 +37,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 13: paks are patched by appending, never rewritten. Reason: they are up to 25 GB, and restoring is then a truncate.
 - Iteration 13: the analyser decides from files, not from readmes. Reason: of about 440 labelled mods, the file paths decide nearly all of them and the readmes disagree with their own archives.
 - Walk Mode fix: a loader in a folder of its own is an option, not part of the mod's base. Reason: Spotter and other loaders can do its work, and switching it off must not need any file work by the player.
+- Iteration 22: a loader is renamed only if the game, its functions and the author's own texts all agree. Reason: functions alone would turn the Ultimate ASI Loader into `version.dll`, with which the game from Steam crashes.
 - Iteration 13: new pak entries carry a current date (the game's own say 1980), so that the game can tell its cached copy is stale.
 
 - Iteration 13: shared profiles name the exact mod.io file. Reason: co-op needs equal versions. (Importing no longer replaces other versions, see iteration 15.)

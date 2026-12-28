@@ -15,6 +15,7 @@ change both together.
 | `option_notes.rs` | Gives each option the readme of its own folder |
 | `merge.rs` | Three-way merge against the game's own file |
 | `deploy.rs`, `pak.rs` | Prepares, applies and restores a session |
+| `loaders.rs`, `pe.rs` | Gives loaders of the same name different ones, from what the DLLs offer and the game needs |
 | `profile_config.rs` | Switches mod.io paks on in the game's own `user_profile.cfg` |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 
@@ -30,6 +31,9 @@ authors put the loader in a folder of its own beside the mod, such as `Without_S
 to `mods/WalkMode.dll`. `find_separate_loader` recognises this by code outside the loader's folder, in
 `mods`, `plugins` or `scripts`, or as an `.asi`. The loader is then an option that is on. Code that ends
 up in no option is named in the plan's warnings, never dropped silently.
+
+`loaders.rs` settles loaders of the same name while a session is prepared, by the rules in
+[spec 22](../../plan/spec-22-loader-names.md). The plans keep the names that the authors chose.
 
 Raise `PLAN_FORMAT` in `app.rs` when plans change. Installed mods are then analysed again at start-up,
 so nobody has to reinstall anything.
