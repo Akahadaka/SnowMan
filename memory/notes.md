@@ -38,6 +38,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 
 - Iteration 13: shared profiles pin the exact mod.io file, and importing one replaces another installed version. Reason: co-op needs equal versions, and SnowMan keeps one version per mod.
 - Iteration 13: "SnowMan" stands for Snow[Runner] Mod Man[ager]. The icon is a gear with a snowflake, not a snowman.
+- Iteration 19 (design): no Nexus Mods integration, only a link to the page of an imported mod. Reason: 45 mods, and only Premium members can download through the API. Study in the planning repo, `research/nexus-mods`.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.
