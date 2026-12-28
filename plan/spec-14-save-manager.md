@@ -211,6 +211,18 @@ chooses the last option. All are off by default; the Saves page and Settings off
   `saves-changed`. Commands: `list_saves`, `keep_last_save`, `go_back_to_save`, `name_save_copy`,
   `delete_save_copy`.
 
+## If spec 16 (Steam and Epic side by side) is approved
+
+Spec 16 is a proposal on `feature/16-two-installations`. Nothing here depends on it yet. It would change:
+
+- Section 1: watch the save folders of all listed installations. The page gets its own choice of game.
+- Section 2: `playing.json` records the installation. Copies from another save folder than the session's get
+  "unknown" mods.
+- Section 3, step 1: also possible in the new phase "Waiting", when this game is closed and restored but the
+  other store's game still runs. "Running" and "30 seconds after closing" are about the game that owns the
+  save folder.
+- Section 6: the zips move to one folder per save folder, ten in each.
+- Section 8: whatever starts SnowMan passes the path of the game, not the store.
 ## Acceptance criteria and tests
 
 Rust tests with a pretend save folder unless noted, written first.
