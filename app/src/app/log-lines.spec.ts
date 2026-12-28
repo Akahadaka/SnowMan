@@ -25,6 +25,12 @@ describe('parseLog', () => {
     expect(lines[1].text).toBe('Hook installed');
   });
 
+  it('takes the seconds since the start for a time as well', () => {
+    const lines = parseLog('[      0.016] game version: 1.9\n[    100.781] belts enabled\n[2] two');
+    expect(lines.map((line) => line.time)).toEqual(['[      0.016] ', '[    100.781] ', '']);
+    expect(lines[1].text).toBe('belts enabled');
+  });
+
   it('keeps every character of a line', () => {
     const line = '[12:52:51]   indented  text ';
     const [parsed] = parseLog(line);
@@ -53,6 +59,45 @@ describe('parseLog', () => {
     expect(levelOf('initial.pak cannot be changed')).toBe('warning');
     expect(levelOf('This game version is not supported, the mod does nothing')).toBe('warning');
     expect(levelOf('Hook installed')).toBe('info');
+  });
+
+  // As CargoStrap, Walk Mode and their loaders write it.
+  it('recognises a mod that is not at work', () => {
+    expect(levelOf("the mod is off: the exe's version 1.9 is not 1.8")).toBe('warning');
+    expect(levelOf('Walk Mode is off after errors. Restart the game.')).toBe('error');
+    expect(levelOf('on foot: FAULT 0xC0000005 in Look: it is off till the game restarts')).toBe(
+      'error',
+    );
+    expect(levelOf('signatures: no match; the mod changes nothing')).toBe('warning');
+    expect(levelOf('loaded: 0')).toBe('warning');
+    expect(levelOf('mods loaded: 0')).toBe('warning');
+    expect(levelOf('mods loaded: 1')).toBe('info');
+    expect(levelOf('he gets in: it is off')).toBe('info');
+    expect(levelOf('packed root is off: by 1.774 m')).toBe('info');
+    expect(levelOf('walks 3, faults 0, errors 0')).toBe('info');
+  });
+
+  it('is not alarmed by a search that is still going on', () => {
+    expect(levelOf('signature search: 107 of 127 addresses not found yet')).toBe('info');
+    expect(levelOf('signature search: 107 of 127 addresses not found')).toBe('warning');
+  });
+
+  it('takes a miss that a log reports all the time for routine', () => {
+    const misses = (count: number) =>
+      Array.from(
+        { length: count },
+        (_, i) => `[ ${i}.500]     board left: not found - floor edge ${i}.25 from center`,
+      );
+    const levels = (lines: string[]) =>
+      new Set(parseLog(lines.join('\n')).map((line) => line.level));
+
+    expect(levels(misses(3))).toEqual(new Set(['warning']));
+    expect(levels(misses(50))).toEqual(new Set(['info']));
+    // Different files, or something that went wrong, are never routine.
+    const files = Array.from('abcdefghijklmnopqrstuvwxyz', (name) => `${name}.pct not found`);
+    expect(levels(files)).toEqual(new Set(['warning']));
+    expect(levels(misses(50).map((line) => `${line}, failed`))).toEqual(new Set(['error']));
+    expect(levels(misses(50).map((line) => `${line}, cannot go on`))).toEqual(new Set(['warning']));
   });
 
   it('is not alarmed by the absence of problems', () => {

@@ -16,9 +16,11 @@ export interface TextPart {
 
 const DATE = String.raw`(?:\d{4}[-./]\d{2}[-./]\d{2}|\d{2}[-./]\d{2}[-./]\d{4})`;
 const CLOCK = String.raw`\d{1,2}:\d{2}:\d{2}(?:[.,:]\d+)?(?:Z|[+-]\d{2}:?\d{2})?`;
+/** The seconds since the start, as in `[    100.781]`. */
+const ELAPSED = String.raw`\[ *\d+\.\d+\]`;
 /** A date, a time or both, with or without brackets, at the start of a line. */
 const TIME = new RegExp(
-  String.raw`^(?:\[(?:${DATE}[T ]+)?${CLOCK}\]|(?:${DATE}[T ]+)?${CLOCK})\s*`,
+  String.raw`^(?:\[(?:${DATE}[T ]+)?${CLOCK}\]|(?:${DATE}[T ]+)?${CLOCK}|${ELAPSED})\s*`,
 );
 
 const LEVEL_NAMES = 'fatal|critical|error|warning|warn|info|debug|trace|verbose';
@@ -33,10 +35,16 @@ const LEVEL_REACH = 40;
 
 // "0 failed" only in a summary: "Mod 1.0 failed" is a problem.
 const NO_PROBLEMS =
-  /(?:^|[,;:(]\s*|\band )(?:0|none) failed\b|\b(?:no|0|without) (?:errors?|warnings?|failures?|exceptions?)\b|\b(?:errors?|warnings?|failures?|failed)\s*[:=]\s*0\b/gi;
+  /(?:^|[,;:(]\s*|\band )(?:0|none) failed\b|\b(?:no|0|without) (?:errors?|warnings?|failures?|exceptions?)\b|\b(?:errors?|warnings?|failures?|failed)\s*[:=]?\s*0\b|\bnot found yet\b/gi;
+/** `FAULT` is what Walk Mode writes. In small letters it is a count, or an ordinary word. */
+const FAULT = /\bFAULT\b/;
 const ERROR_WORDS = /\b(?:errors?|fatal|failed|fails|failure|exception|crash(?:ed)?)\b/i;
 const WARNING_WORDS =
-  /\b(?:warnings?|cannot|can['’]t|could not|couldn['’]t|unable|not found|not supported|unsupported|missing|mismatch|incompatible|does nothing)\b/i;
+  /\b(?:warnings?|cannot|can['’]t|could not|couldn['’]t|unable|not supported|unsupported|mismatch|incompatible|(?:does|changes) nothing|is off(?= (?:after|till|until)\b|:(?! by\b))|loaded: 0)\b/i;
+/** Often a problem, but some mods also report every search that had no result this way. */
+const MISS_WORDS = /\b(?:not found|missing)\b/i;
+/** From here on, a miss that is reported again and again is part of how the mod works. */
+const ROUTINE_COUNT = 10;
 
 /** Splits a text at every kind of line break. */
 export const splitLines = (text: string): string[] => text.split(/\r\n|\n|\r/);
@@ -47,14 +55,28 @@ export function parseLog(log: string, firstLine = 0): LogLine[] {
   if (lines.at(-1) === '') {
     lines.pop();
   }
-  return lines.map((line, position) => {
+  const misses = new Map<string, LogLine[]>();
+  const parsed = lines.map((line, position): LogLine => {
     const time = TIME.exec(line)?.[0] ?? '';
     const text = line.slice(time.length);
-    return { index: firstLine + position, time, text, level: findLevel(text) };
+    const result = { index: firstLine + position, time, text, level: findLevel(text) };
+    if (result.level === 'info' && isMiss(text)) {
+      const kind = text.replace(/0x[\da-f]+|[-\d.]+/gi, '#');
+      const alike = misses.get(kind) ?? [];
+      alike.push(result);
+      misses.set(kind, alike);
+    }
+    return result;
   });
+  for (const alike of misses.values()) {
+    if (alike.length < ROUTINE_COUNT) {
+      alike.forEach((line) => (line.level = 'warning'));
+    }
+  }
+  return parsed;
 }
 
-function findLevel(text: string): LogLevel {
+const statedLevel = (text: string): LogLevel | null => {
   const start = text.slice(0, LEVEL_REACH);
   for (const pattern of STATED_LEVELS) {
     const stated = pattern.exec(start)?.[1].toLowerCase();
@@ -62,9 +84,20 @@ function findLevel(text: string): LogLevel {
       return toLevel(stated);
     }
   }
+  return null;
+};
+
+const isMiss = (text: string): boolean =>
+  !statedLevel(text) && MISS_WORDS.test(text.replace(NO_PROBLEMS, ''));
+
+function findLevel(text: string): LogLevel {
+  const stated = statedLevel(text);
+  if (stated) {
+    return stated;
+  }
 
   const claims = text.replace(NO_PROBLEMS, '');
-  if (ERROR_WORDS.test(claims)) {
+  if (FAULT.test(claims) || ERROR_WORDS.test(claims)) {
     return 'error';
   }
   return WARNING_WORDS.test(claims) ? 'warning' : 'info';
