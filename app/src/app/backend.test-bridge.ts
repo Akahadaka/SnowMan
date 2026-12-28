@@ -9,7 +9,7 @@ type Handler = (args: never) => unknown;
 /** A scriptable backend for store specs: set a handler per command, emit events by hand. */
 export class TestBridge implements BackendBridge {
   readonly calls: { name: CommandName; args: unknown }[] = [];
-  readonly handlers = new Map<CommandName, Handler>();
+  readonly handlers = new Map<CommandName, Handler>([['take_opened_profile', () => null]]);
   private readonly listeners = new Map<string, ((payload: never) => void)[]>();
 
   on(name: CommandName, handler: Handler): this {

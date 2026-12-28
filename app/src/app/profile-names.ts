@@ -9,3 +9,13 @@ export function suggestCopyName(name: string, existingNames: readonly string[]):
   }
   return `${stem} (${number})`;
 }
+
+/** A file name for a shared profile, without the characters that Windows refuses. */
+export function profileFileName(name: string): string {
+  const stem = name
+    .replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[. ]+$/, '')
+    .trim();
+  return `${stem || 'profile'}.snowman`;
+}

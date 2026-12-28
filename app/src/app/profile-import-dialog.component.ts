@@ -3,85 +3,124 @@ import {
   Component,
   DestroyRef,
   computed,
+  effect,
   inject,
-  output,
+  signal,
+  untracked,
 } from '@angular/core';
 import { AppStateStore } from './app-state.store';
+import type { SharedModStatus, SharedProfilePreview } from './backend.types';
+import { DecodeEntitiesPipe } from './decode-entities.pipe';
+import { DIALOGS } from './dialog.bridge';
+import { pluralise } from './display-format';
+import { IconComponent } from './icon.component';
 import { ModalDialogComponent } from './modal-dialog.component';
+import { suggestCopyName } from './profile-names';
 
+const STATUS_LABELS: Readonly<Record<SharedModStatus, string>> = {
+  installed: 'Already installed',
+  otherVersion: 'Changing version',
+  download: 'To download',
+  unavailable: 'Not shared',
+};
+const STATUS_ORDER: SharedModStatus[] = ['download', 'otherVersion', 'installed', 'unavailable'];
+
+/** Shows what a shared profile holds, then downloads it. `AppStateStore.openImport` opens it. */
 @Component({
   selector: 'app-profile-import-dialog',
-  imports: [ModalDialogComponent],
-  template: `
-    <app-modal-dialog title="Import profile" (closed)="closed.emit()">
-      <form
-        id="profile-import-form"
-        class="grid gap-3"
-        (submit)="submit($event, name.value, code.value)"
-      >
-        <label class="form-control">
-          <span class="label label-text">Name of the new profile</span>
-          <input
-            #name
-            type="text"
-            class="input input-bordered w-full"
-            maxlength="60"
-            autofocus
-            required
-          />
-        </label>
-        <label class="form-control">
-          <span class="label label-text">Code from the other player</span>
-          <textarea
-            #code
-            class="textarea textarea-bordered h-32 font-mono text-xs"
-            spellcheck="false"
-            required
-          ></textarea>
-        </label>
-        @if (isImporting()) {
-          <p class="flex items-center gap-2 text-sm" role="status">
-            <span class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
-            Downloading the profile’s mods. This can take a while.
-          </p>
-        }
-      </form>
-      <ng-container dialogActions>
-        <button type="button" class="btn btn-ghost btn-sm" (click)="closed.emit()">
-          {{ isImporting() ? 'Continue in the background' : 'Cancel' }}
-        </button>
-        <button
-          type="submit"
-          form="profile-import-form"
-          class="btn btn-primary btn-sm"
-          [disabled]="isImporting()"
-        >
-          Import
-        </button>
-      </ng-container>
-    </app-modal-dialog>
-  `,
+  imports: [DecodeEntitiesPipe, IconComponent, ModalDialogComponent],
+  templateUrl: './profile-import-dialog.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ProfileImportDialogComponent {
-  readonly closed = output<void>();
-
-  private readonly store = inject(AppStateStore);
+  protected readonly store = inject(AppStateStore);
+  private readonly dialogs = inject(DIALOGS);
   /** After “Continue in the background” there is nobody left to tell. */
   private isDestroyed = false;
+  /** A name that the user typed is not replaced by one from a code. */
+  private isNameTyped = false;
+
+  protected readonly statusLabels = STATUS_LABELS;
+  protected readonly code = signal('');
+  protected readonly name = signal('');
+  protected readonly preview = signal<SharedProfilePreview | null>(null);
+  protected readonly problem = signal('');
   protected readonly isImporting = computed(() => this.store.isPending('import_profile'));
+  protected readonly summary = computed(() => {
+    const mods = this.preview()?.mods ?? [];
+    const details = STATUS_ORDER.map((status) => ({
+      count: mods.filter((mod) => mod.status === status).length,
+      label: STATUS_LABELS[status].toLowerCase(),
+    }))
+      .filter(({ count }) => count > 0)
+      .map(({ count, label }) => `${count} ${label}`)
+      .join(', ');
+    return [pluralise(mods.length, 'mod'), details].filter(Boolean).join(': ');
+  });
 
   constructor() {
     inject(DestroyRef).onDestroy(() => (this.isDestroyed = true));
+    // Another file can be opened from Explorer while this is on screen.
+    effect(() => {
+      const code = this.store.importRequest();
+      if (code) {
+        untracked(() => void this.inspect(code));
+      }
+    });
   }
 
-  protected async submit(event: Event, name: string, code: string): Promise<void> {
-    event.preventDefault();
-    if (!name.trim() || !code.trim()) {
+  protected has(status: SharedModStatus): boolean {
+    return !!this.preview()?.mods.some((mod) => mod.status === status);
+  }
+
+  protected typeName(name: string): void {
+    this.isNameTyped = !!name.trim();
+    this.name.set(name);
+  }
+
+  protected async inspect(code: string): Promise<void> {
+    this.code.set(code);
+    this.preview.set(null);
+    this.problem.set('');
+    if (!code.trim()) {
       return;
     }
-    if ((await this.store.importProfile(code.trim(), name.trim())) && !this.isDestroyed) {
-      this.closed.emit();
+
+    const answer = await this.store.inspectProfile(code.trim());
+    if (code !== this.code()) {
+      return;
     }
+    if (typeof answer === 'string') {
+      this.problem.set(answer);
+      return;
+    }
+    this.preview.set(answer);
+    if (!this.isNameTyped) {
+      this.name.set(this.findUnusedName(answer.name));
+    }
+  }
+
+  protected async openFile(): Promise<void> {
+    const path = await this.dialogs.pickSharedProfile();
+    const code = path && (await this.store.readProfileFile(path));
+    if (code) {
+      await this.inspect(code);
+    }
+  }
+
+  protected async submit(event: Event): Promise<void> {
+    event.preventDefault();
+    const name = this.name().trim();
+    if (!name || !this.preview() || this.isImporting()) {
+      return;
+    }
+    if ((await this.store.importProfile(this.code().trim(), name)) && !this.isDestroyed) {
+      this.store.closeImport();
+    }
+  }
+
+  private findUnusedName(name: string): string {
+    const names = this.store.state()?.profiles.map((profile) => profile.name) ?? [];
+    return names.includes(name) ? suggestCopyName(name, names) : name;
   }
 }

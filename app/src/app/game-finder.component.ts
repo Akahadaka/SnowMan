@@ -1,13 +1,8 @@
 import { ChangeDetectionStrategy, Component, inject, output, signal } from '@angular/core';
 import { AppStateStore } from './app-state.store';
-import type { DetectedGame, StoreId } from './backend.types';
+import type { DetectedGame } from './backend.types';
 import { IconComponent } from './icon.component';
-
-const STORE_NAMES: Record<StoreId, string> = {
-  steam: 'Steam',
-  epic: 'Epic Games Store',
-  other: 'Other store',
-};
+import { STORE_NAMES } from './store-guess';
 
 /** Searches for SnowRunner and lets the user pick one of the finds. */
 @Component({

@@ -25,6 +25,28 @@
           <p class="text-sm">These settings are locked until the game session ends.</p>
         }
 
+        <div>
+          <label class="font-semibold" for="game-store">Store</label>
+          <p id="game-store-hint" class="text-sm text-base-content/70">
+            Where you bought the game. SnowMan looks there for the folders below, and starts the
+            game through it.
+          </p>
+          <div class="mt-1 flex flex-wrap items-center gap-3">
+            <select
+              #gameStore
+              id="game-store"
+              class="select select-bordered select-sm w-60"
+              aria-describedby="game-store-hint"
+              [disabled]="store.isLocked() || isChangingStore()"
+              (change)="setStore(gameStore)"
+            >
+              <option value="steam" [selected]="current.store === 'steam'">Steam</option>
+              <option value="epic" [selected]="current.store === 'epic'">Epic Games Store</option>
+              <option value="other" [selected]="current.store === 'other'">Other</option>
+            </select>
+          </div>
+          <p class="mt-1 break-words text-sm" aria-live="polite">{{ storeNote() }}</p>
+        </div>
         <app-path-field
           label="Game folder"
           hint="Where SnowRunner is installed. Mods are placed here only while you play."
@@ -38,6 +60,7 @@
           label="Mods folder"
           hint="The game’s own Mods folder in your documents, used for mods packed as .pak files."
           [value]="current.modsPath"
+          [problem]="store.state()?.modsPathProblem ?? ''"
           [disabled]="store.isLocked()"
           (changed)="save({ modsPath: $event })"
           (browse)="browseModsPath()"
@@ -50,24 +73,6 @@
           (changed)="save({ profileConfigPath: $event })"
           (browse)="browseProfileConfig()"
         />
-        <div>
-          <label class="font-semibold" for="game-store">Store</label>
-          <p id="game-store-hint" class="text-sm text-base-content/70">
-            Where you bought the game. It decides how the game is started.
-          </p>
-          <select
-            #gameStore
-            id="game-store"
-            class="select select-bordered select-sm mt-1 w-60"
-            aria-describedby="game-store-hint"
-            [disabled]="store.isLocked()"
-            (change)="setStore(gameStore)"
-          >
-            <option value="steam" [selected]="current.store === 'steam'">Steam</option>
-            <option value="epic" [selected]="current.store === 'epic'">Epic Games Store</option>
-            <option value="other" [selected]="current.store === 'other'">Other</option>
-          </select>
-        </div>
       </section>
 
       <section class="grid gap-5" aria-labelledby="settings-launch">

@@ -13,7 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { AppStateStore } from './app-state.store';
-import { hasNothingSelected } from './component-selection';
+import { describeOptions, hasNothingSelected } from './component-selection';
 import { DecodeEntitiesPipe } from './decode-entities.pipe';
 import { STRATEGY_LABELS, describeTask } from './display-format';
 import { decodeHtmlEntities } from './html-entities';
@@ -54,6 +54,9 @@ export class InstalledModRowComponent {
   protected readonly strategyLabel = computed(() => STRATEGY_LABELS[this.item().mod.plan.strategy]);
   protected readonly isInstallable = computed(
     () => this.item().mod.plan.strategy !== 'unsupported',
+  );
+  protected readonly options = computed(() =>
+    describeOptions(this.item().mod.plan, this.item().selected),
   );
   protected readonly isBusy = computed(() => this.store.isPending(this.item().key));
   protected readonly taskText = computed(() => {

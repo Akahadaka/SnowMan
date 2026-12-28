@@ -3,6 +3,16 @@ import type { InstallPlan, PlanComponent } from './backend.types';
 export interface VariantGroup {
   name: string;
   variants: PlanComponent[];
+  /** Notes that every variant shares. They are then left out of the variants. */
+  notes: string;
+}
+
+export interface OptionsSummary {
+  /** Optional parts, plus one for each group to choose from. */
+  total: number;
+  on: number;
+  /** False while the mod still has its defaults because nobody chose anything. */
+  isReviewed: boolean;
 }
 
 export interface ComponentGroups {
@@ -27,12 +37,21 @@ export function groupComponents(plan: Plan): ComponentGroups {
       if (existing) {
         existing.variants.push(component);
       } else {
-        groups.variantGroups.push({ name: component.group, variants: [component] });
+        groups.variantGroups.push({ name: component.group, variants: [component], notes: '' });
       }
     }
   }
 
-  return groups;
+  return { ...groups, variantGroups: groups.variantGroups.map(shareNotes) };
+}
+
+/** Authors often put one readme beside a set of choices, which every one of them then carries. */
+function shareNotes(group: VariantGroup): VariantGroup {
+  const notes = group.variants[0].notes ?? '';
+  if (!notes || group.variants.length < 2 || group.variants.some((v) => v.notes !== notes)) {
+    return group;
+  }
+  return { ...group, notes, variants: group.variants.map((v) => ({ ...v, notes: '' })) };
 }
 
 /**
@@ -97,6 +116,22 @@ export function isDefaultSelection(plan: Plan, selected: readonly string[] | nul
 
 export function hasOptions(plan: Plan): boolean {
   return plan.components.some((component) => component.kind !== 'base');
+}
+
+/** Counts what there is to choose, or `null` if there is nothing. */
+export function describeOptions(
+  plan: Plan,
+  selected: readonly string[] | null,
+): OptionsSummary | null {
+  if (!hasOptions(plan)) {
+    return null;
+  }
+  const { addons, variantGroups } = groupComponents(plan);
+  return {
+    total: addons.length + variantGroups.length,
+    on: resolveSelection(plan, selected).length,
+    isReviewed: selected !== null,
+  };
 }
 
 /** True when the mod has parts but every one of them is off, so it would change nothing. */

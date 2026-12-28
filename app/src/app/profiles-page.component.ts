@@ -3,15 +3,13 @@ import { AppStateStore } from './app-state.store';
 import type { Profile } from './backend.types';
 import { pluralise } from './display-format';
 import { IconComponent } from './icon.component';
-import { ModalDialogComponent } from './modal-dialog.component';
-import { NotificationStore } from './notification.store';
-import { ProfileImportDialogComponent } from './profile-import-dialog.component';
 import { suggestCopyName } from './profile-names';
+import { ProfileShareDialogComponent } from './profile-share-dialog.component';
 import { PromptDialogService } from './prompt-dialog.service';
 
 @Component({
   selector: 'app-profiles-page',
-  imports: [IconComponent, ModalDialogComponent, ProfileImportDialogComponent],
+  imports: [IconComponent, ProfileShareDialogComponent],
   templateUrl: './profiles-page.component.html',
   host: { class: 'flex h-full flex-col' },
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -19,13 +17,11 @@ import { PromptDialogService } from './prompt-dialog.service';
 export class ProfilesPageComponent {
   protected readonly store = inject(AppStateStore);
   private readonly prompts = inject(PromptDialogService);
-  private readonly notifications = inject(NotificationStore);
 
   protected readonly profiles = computed(() => this.store.state()?.profiles ?? []);
   protected readonly activeProfileId = computed(() => this.store.state()?.activeProfileId);
-  protected readonly isImportOpen = signal(false);
-  /** Shown for copying by hand when the clipboard is not available. */
-  protected readonly exportedCode = signal('');
+  /** The profile whose share dialog is open. */
+  protected readonly shared = signal<Profile | null>(null);
 
   protected describe(profile: Profile): string {
     const enabled = profile.mods.filter((mod) => mod.enabled).length;
@@ -60,25 +56,13 @@ export class ProfilesPageComponent {
   protected async remove(profile: Profile): Promise<void> {
     const isConfirmed = await this.prompts.confirm({
       title: `Delete “${profile.name}”?`,
-      message: 'Its mod list, load order and options are lost. Export it first to keep a copy.',
+      message:
+        'Its mod list, load order and options are lost. To keep a copy, share it first and save the file.',
       confirmLabel: 'Delete',
       isDangerous: true,
     });
     if (isConfirmed) {
       await this.store.deleteProfile(profile.id);
-    }
-  }
-
-  protected async export(profile: Profile): Promise<void> {
-    const code = await this.store.exportProfile(profile.id);
-    if (!code) {
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(code);
-      this.notifications.success(`The code for “${profile.name}” is on your clipboard.`);
-    } catch {
-      this.exportedCode.set(code);
     }
   }
 

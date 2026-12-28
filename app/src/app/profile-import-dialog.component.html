@@ -1,0 +1,99 @@
+<app-modal-dialog title="Import a shared profile" (closed)="store.closeImport()">
+  <form
+    id="profile-import-form"
+    class="grid grid-cols-[minmax(0,1fr)] gap-3"
+    (submit)="submit($event)"
+  >
+    <label class="form-control">
+      <span class="label label-text">Code from the other player</span>
+      <textarea
+        #codeField
+        class="textarea textarea-bordered h-20 break-all font-mono text-xs"
+        spellcheck="false"
+        autofocus
+        required
+        [readOnly]="isImporting()"
+        [value]="code()"
+        (input)="inspect(codeField.value)"
+      ></textarea>
+    </label>
+    @if (!preview()) {
+      <button type="button" class="btn btn-outline btn-sm justify-self-start" (click)="openFile()">
+        <app-icon name="folder" /> Or open a .snowman file…
+      </button>
+    }
+    @if (problem()) {
+      <p class="text-sm text-error" role="alert">{{ problem() }}</p>
+    }
+
+    @if (preview(); as shared) {
+      <label class="form-control">
+        <span class="label label-text">Name of the new profile</span>
+        <input
+          #nameField
+          type="text"
+          class="input input-bordered w-full"
+          maxlength="60"
+          required
+          [readOnly]="isImporting()"
+          [value]="name()"
+          (input)="typeName(nameField.value)"
+        />
+      </label>
+      <section aria-labelledby="shared-mods">
+        <h3 id="shared-mods" class="text-sm font-semibold">{{ summary() }}</h3>
+        <ul
+          class="mt-1 grid max-h-56 grid-cols-[minmax(0,1fr)] gap-1 overflow-y-auto rounded border border-base-300 p-2 text-sm"
+          tabindex="0"
+          aria-labelledby="shared-mods"
+        >
+          @for (mod of shared.mods; track $index) {
+            <li class="flex items-baseline gap-2">
+              <span class="min-w-0 flex-1 truncate" [class.opacity-60]="!mod.enabled">
+                {{ mod.name | decodeEntities }}
+                <span class="text-xs text-base-content/70">
+                  {{ mod.version }}{{ mod.enabled ? '' : ' (off)' }}
+                </span>
+              </span>
+              <span class="shrink-0 text-xs">{{ statusLabels[mod.status] }}</span>
+            </li>
+          }
+        </ul>
+      </section>
+      @if (has('otherVersion')) {
+        <p class="text-sm">
+          Mods that change version do so in all your profiles, because SnowMan keeps one version of
+          each.
+        </p>
+      }
+      @if (has('unavailable')) {
+        <p class="text-sm">
+          Mods that are not shared came from a file on the other player’s computer. Ask them for the
+          file and import it yourself.
+        </p>
+      }
+    }
+
+    @if (isImporting()) {
+      <p class="flex items-center gap-2 text-sm" role="status">
+        <span class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
+        Downloading the profile’s mods. This can take a while.
+      </p>
+    } @else if (store.isLocked()) {
+      <p class="text-sm" role="status">You can import it when the game session has ended.</p>
+    }
+  </form>
+  <ng-container dialogActions>
+    <button type="button" class="btn btn-ghost btn-sm" (click)="store.closeImport()">
+      {{ isImporting() ? 'Continue in the background' : 'Cancel' }}
+    </button>
+    <button
+      type="submit"
+      form="profile-import-form"
+      class="btn btn-primary btn-sm"
+      [disabled]="!preview() || isImporting() || store.isLocked()"
+    >
+      Import
+    </button>
+  </ng-container>
+</app-modal-dialog>

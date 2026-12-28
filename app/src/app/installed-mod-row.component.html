@@ -31,6 +31,23 @@
         [class.badge-error]="!isInstallable()"
         >{{ strategyLabel() }}</span
       >
+      @if (options(); as summary) {
+        <button
+          type="button"
+          class="badge badge-sm gap-1"
+          [class.badge-primary]="!summary.isReviewed"
+          [class.badge-outline]="summary.isReviewed"
+          [attr.aria-expanded]="isExpanded()"
+          (click)="isExpanded.set(!isExpanded())"
+        >
+          <app-icon class="size-3" name="settings" />
+          @if (summary.isReviewed) {
+            {{ summary.on }} of {{ summary.total }} options on
+          } @else {
+            {{ summary.total === 1 ? '1 option' : summary.total + ' options' }} to choose
+          }
+        </button>
+      }
       @if (item().mod.version) {
         <span>{{ item().mod.version }}</span>
       }

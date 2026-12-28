@@ -12,7 +12,7 @@
       type="button"
       class="btn btn-outline btn-sm"
       [disabled]="store.isLocked()"
-      (click)="isImportOpen.set(true)"
+      (click)="store.openImport()"
     >
       <app-icon name="download" /> Import
     </button>
@@ -59,10 +59,10 @@
           <button
             type="button"
             class="btn btn-ghost btn-sm"
-            [attr.aria-label]="'Copy the export code of ' + profile.name"
-            (click)="export(profile)"
+            [attr.aria-label]="'Share ' + profile.name"
+            (click)="shared.set(profile)"
           >
-            <app-icon name="copy" /> Export
+            <app-icon name="share" /> Share
           </button>
           <button
             type="button"
@@ -97,33 +97,11 @@
     }
   </ul>
   <p class="mt-4 text-sm text-base-content/70">
-    Export copies a code to your clipboard. Send it to a friend, who can paste it under Import to
-    get the same mods. Mods you imported from your own computer are not part of the code.
+    Playing together? Share your profile, and let the others import it. Everyone then has the same
+    mods, versions, load order and options.
   </p>
 </div>
 
-@if (isImportOpen()) {
-  <app-profile-import-dialog (closed)="isImportOpen.set(false)" />
-}
-@if (exportedCode(); as code) {
-  <app-modal-dialog title="Profile code" (closed)="exportedCode.set('')">
-    <label class="form-control">
-      <span class="label label-text">Select the code and copy it</span>
-      <textarea
-        #codeBox
-        class="textarea textarea-bordered h-40 font-mono text-xs"
-        readonly
-        [value]="code"
-        (focus)="codeBox.select()"
-      ></textarea>
-    </label>
-    <button
-      dialogActions
-      type="button"
-      class="btn btn-primary btn-sm"
-      (click)="exportedCode.set('')"
-    >
-      Close
-    </button>
-  </app-modal-dialog>
+@if (shared(); as profile) {
+  <app-profile-share-dialog [profile]="profile" (closed)="shared.set(null)" />
 }

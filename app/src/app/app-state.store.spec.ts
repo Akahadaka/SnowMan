@@ -141,6 +141,39 @@ describe('AppStateStore', () => {
     expect(store.state()).toBe(updated);
   });
 
+  it('points out options after a first install, but not after an update', async () => {
+    const { backend, store, notifications } = await setUp();
+    const mod = createTestMod('modio-7', { modioId: 7 });
+    mod.plan.components = [
+      {
+        id: 'mud',
+        label: 'Mud',
+        kind: 'addon',
+        group: '',
+        strategy: 'pakOverlay',
+        defaultOn: false,
+        fileCount: 1,
+        targets: [],
+      },
+    ];
+    backend.on('install_modio', () => createTestState([mod]));
+
+    await store.installMod(7);
+    expect(messages(notifications)).toEqual([expect.stringContaining('has options')]);
+    vi.advanceTimersByTime(20_000);
+    await store.installMod(7);
+    expect(messages(notifications)).toEqual([]);
+  });
+
+  it('offers a profile file that was opened from Explorer', async () => {
+    const { backend, store } = await setUp();
+    backend.on('take_opened_profile', () => 'SNOWMAN1:abc');
+    backend.emit('profile-opened', null);
+    await vi.waitFor(() => expect(store.importRequest()).toBe('SNOWMAN1:abc'));
+    store.closeImport();
+    expect(store.importRequest()).toBeNull();
+  });
+
   it('announces how a session ended', async () => {
     const { backend, store, notifications } = await setUp({
       ...initial,

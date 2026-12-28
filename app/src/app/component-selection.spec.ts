@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PlanComponent } from './backend.types';
 import {
+  describeOptions,
   groupComponents,
   hasNothingSelected,
   hasOptions,
@@ -88,6 +89,28 @@ describe('describing a plan', () => {
       ['power', 2],
       ['colour', 2],
     ]);
+  });
+
+  it('shows notes once when every choice of a group has the same', () => {
+    const variants = (...notes: string[]) => ({
+      components: notes.map((text, i) =>
+        component(`v${i}`, { kind: 'variant', group: 'driver', notes: text }),
+      ),
+    });
+    const [same] = groupComponents(variants('Who drives', 'Who drives')).variantGroups;
+    expect(same.notes).toBe('Who drives');
+    expect(same.variants.map((v) => v.notes)).toEqual(['', '']);
+
+    const [different] = groupComponents(variants('A', 'B')).variantGroups;
+    expect(different.notes).toBe('');
+    expect(different.variants.map((v) => v.notes)).toEqual(['A', 'B']);
+  });
+
+  it('counts optional parts and choices for the row', () => {
+    // Two add-ons, and two groups to choose one from.
+    expect(describeOptions(plan, null)).toEqual({ total: 4, on: 3, isReviewed: false });
+    expect(describeOptions(plan, ['lights'])).toEqual({ total: 4, on: 1, isReviewed: true });
+    expect(describeOptions({ components: [component('base', { kind: 'base' })] }, null)).toBeNull();
   });
 
   it('detects options and empty selections', () => {

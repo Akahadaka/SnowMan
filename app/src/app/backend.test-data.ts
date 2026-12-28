@@ -58,6 +58,8 @@ export function createTestState(
     account: { signedIn: false, email: '', hasApiKey: true, hasBuiltInKey: false },
     gameReady: true,
     gameProblem: '',
+    modsPathProblem: '',
+    gameUpdate: 'none',
     dataPath: '',
     appVersion: '0.0.0',
     ...patch,

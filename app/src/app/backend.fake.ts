@@ -9,6 +9,7 @@ import type {
   ImportResult,
   Profile,
   Session,
+  SharedModStatus,
   TaskProgress,
 } from './backend.types';
 import type { DialogBridge } from './dialog.bridge';
@@ -32,8 +33,9 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  *
  * Open the app with `?fake=<scenario>` to start somewhere else:
  * `setup` (game not found), `empty` (nothing installed, no catalogue, no credentials),
- * `broken` (the game folder is wrong), `running` (a modded session is open) or `unrestored` (the last
- * session's files could not be put back).
+ * `broken` (the game folder is wrong), `running` (a modded session is open), `unrestored` (the last
+ * session's files could not be put back), `update` or `updating` (Steam has or installs an update of
+ * the game), or `shared` (started by opening a shared profile).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -44,17 +46,23 @@ const fakeDialogs: DialogBridge = {
   pickFolder: async () => 'D:\\Games\\SnowRunner',
   pickModArchive: async () => 'C:\\Users\\driver\\Downloads\\Heavy Winch.zip',
   pickProfileConfig: async () => 'C:\\Users\\driver\\Documents\\user_profile.cfg',
+  pickSharedProfile: async () => 'C:\\Users\\driver\\Downloads\\Co-op.snowman',
+  saveSharedProfile: async (fileName) => `C:\\Users\\driver\\Desktop\\${fileName}`,
 };
+
+const SHARED_CODE = `SNOWMAN1:${btoa('a shared profile')}`;
 
 class FakeBackend implements BackendBridge {
   private state: AppState;
   private catalog: CatalogMod[];
   private syncedAt: number;
+  private openedProfile: string | null;
   private readonly listeners = new Map<string, Set<(payload: never) => void>>();
 
   constructor(scenario: string) {
     this.state = createFakeState(scenario);
     this.catalog = scenario === 'empty' ? [] : createFakeCatalog();
+    this.openedProfile = scenario === 'shared' ? SHARED_CODE : null;
     this.syncedAt = scenario === 'empty' ? 0 : Math.floor(Date.now() / 1000) - 7300;
   }
 
@@ -119,8 +127,29 @@ class FakeBackend implements BackendBridge {
       });
     },
     select_profile: ({ id }) => this.patch({ activeProfileId: this.findProfile(id).id }),
-    export_profile: ({ id }) =>
-      `SNOWMAN1:${btoa(JSON.stringify(this.findProfile(id).mods.map((mod) => mod.key)))}`,
+    export_profile: () => SHARED_CODE,
+    save_profile_file: () => null,
+    read_profile_file: () => SHARED_CODE,
+    take_opened_profile: () => {
+      const code = this.openedProfile;
+      this.openedProfile = null;
+      return code;
+    },
+    inspect_profile: ({ code }) => {
+      if (!code.startsWith('SNOWMAN1:')) {
+        throw 'That is not a SnowMan profile code.';
+      }
+      const statuses: SharedModStatus[] = ['installed', 'otherVersion', 'download', 'unavailable'];
+      return {
+        name: 'Alaska crew',
+        mods: this.catalog.slice(0, 9).map((mod, index) => ({
+          name: mod.name,
+          version: mod.version,
+          enabled: index !== 5,
+          status: statuses[index % statuses.length],
+        })),
+      };
+    },
     import_profile: async ({ code, name }): Promise<ImportResult> => {
       if (!code.startsWith('SNOWMAN1:')) {
         throw 'That is not a SnowMan profile code.';
@@ -134,6 +163,9 @@ class FakeBackend implements BackendBridge {
         installed: this.state.library.slice(0, 2).map((mod) => mod.name),
         leftOff: this.state.library.slice(2, 3).map((mod) => mod.name),
         failed: [{ name: 'Frozen Trails', error: 'The author removed this mod from mod.io.' }],
+        notes: [
+          'Longer Winch: changed from version 1.1 to 1.0 in all your profiles, to match the shared one.',
+        ],
       };
     },
 
@@ -178,7 +210,7 @@ class FakeBackend implements BackendBridge {
           ),
         });
       }
-      return { installed: outdated.map((mod) => mod.name), leftOff: [], failed: [] };
+      return { installed: outdated.map((mod) => mod.name), leftOff: [], failed: [], notes: [] };
     },
     find_local_mod: ({ path }) => {
       const name = fileLabel(path);
@@ -194,7 +226,12 @@ class FakeBackend implements BackendBridge {
     import_game_mods: async () => {
       await wait(800);
       this.install(this.catalog[9] ?? createFakeCatalog()[9]);
-      return { installed: [this.state.library.at(-1)?.name ?? ''], leftOff: [], failed: [] };
+      return {
+        installed: [this.state.library.at(-1)?.name ?? ''],
+        leftOff: [],
+        failed: [],
+        notes: [],
+      };
     },
 
     search_catalog: async ({ query }) => {
@@ -300,6 +337,7 @@ class FakeBackend implements BackendBridge {
 
     open_folder: () => null,
     open_url: () => null,
+    open_steam_downloads: () => null,
     read_log: () =>
       Array.from(
         { length: 40 },

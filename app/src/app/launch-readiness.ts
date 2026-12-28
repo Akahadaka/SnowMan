@@ -44,16 +44,34 @@ export function describeLaunchReadiness(state: AppState): LaunchReadiness {
     return blocked(state.gameProblem || 'SnowMan does not know where SnowRunner is yet.', true);
   }
 
-  const count = listInstalledMods(state).filter(isDeployable).length;
+  if (state.gameUpdate === 'running') {
+    return onlyVanilla('Steam is updating SnowRunner. You can start modded when it is done.');
+  }
+
+  const active = listInstalledMods(state).filter(isDeployable);
+  if (!active.length) {
+    return onlyVanilla('No active mods in this profile. Install or enable one to start modded.');
+  }
+
+  const messages = [`${pluralise(active.length, 'mod')} will be active.`];
+  if (state.gameUpdate === 'waiting') {
+    messages.push('Steam has an update for SnowRunner, which replaces modded files. Update first.');
+  }
+  const needsModsPath =
+    !!state.modsPathProblem && active.some((item) => item.mod.plan.strategy === 'modioPak');
+  if (needsModsPath) {
+    messages.push('Some will not load, because the game does not use the chosen mods folder.');
+  }
   return {
-    canStartModded: count > 0,
+    canStartModded: true,
     canStartVanilla: true,
-    message:
-      count > 0
-        ? `${pluralise(count, 'mod')} will be active.`
-        : 'No active mods in this profile. Install or enable one to start modded.',
-    needsSettings: false,
+    message: messages.join(' '),
+    needsSettings: needsModsPath,
   };
+}
+
+function onlyVanilla(message: string): LaunchReadiness {
+  return { canStartModded: false, canStartVanilla: true, message, needsSettings: false };
 }
 
 function blocked(message: string, needsSettings: boolean): LaunchReadiness {

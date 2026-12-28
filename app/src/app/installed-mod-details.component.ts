@@ -1,4 +1,12 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
 import { AppStateStore } from './app-state.store';
 import type { PlanComponent } from './backend.types';
 import {
@@ -13,11 +21,15 @@ import { DecodeEntitiesPipe } from './decode-entities.pipe';
 import { STRATEGY_LABELS, formatBytes, formatUnixDate, pluralise } from './display-format';
 import { IconComponent } from './icon.component';
 import type { InstalledMod } from './installed-mods';
+import { OptionNotesComponent } from './option-notes.component';
+
+/** From here on the readme fits next to the options. The window opens 1200 pixels wide. */
+const WIDE_WINDOW = '(min-width: 1150px)';
 
 /** The expanded part of an installed mod: what it installs, its options and its readme. */
 @Component({
   selector: 'app-installed-mod-details',
-  imports: [DecodeEntitiesPipe, IconComponent],
+  imports: [DecodeEntitiesPipe, IconComponent, OptionNotesComponent],
   templateUrl: './installed-mod-details.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -31,6 +43,15 @@ export class InstalledModDetailsComponent {
     () => new Set(resolveSelection(this.plan(), this.item().selected)),
   );
   protected readonly hasOptions = computed(() => hasOptions(this.plan()));
+  /** Nobody has chosen anything yet, so the row still points at the options. */
+  protected readonly isUntouched = computed(
+    () => this.hasOptions() && this.item().selected === null,
+  );
+  private readonly isWide = signal(false);
+  /** Without options there is nothing to compare the readme with, so it stays below. */
+  protected readonly isBeside = computed(
+    () => this.isWide() && this.hasOptions() && !!this.plan().readme,
+  );
   protected readonly isDefault = computed(() =>
     isDefaultSelection(this.plan(), this.item().selected),
   );
@@ -41,6 +62,14 @@ export class InstalledModDetailsComponent {
       .filter(Boolean)
       .join(' · ');
   });
+
+  constructor() {
+    const wide = window.matchMedia(WIDE_WINDOW);
+    const follow = () => this.isWide.set(wide.matches);
+    follow();
+    wide.addEventListener('change', follow);
+    inject(DestroyRef).onDestroy(() => wide.removeEventListener('change', follow));
+  }
 
   protected describe(component: PlanComponent): string {
     const files = pluralise(component.fileCount, 'file');
@@ -57,6 +86,11 @@ export class InstalledModDetailsComponent {
   protected chooseVariant(radio: HTMLInputElement, id: string): void {
     this.restoreInputs(radio);
     this.save(withVariant(this.plan(), this.item().selected, id));
+  }
+
+  /** Saves the defaults as a choice, which quietens the reminder on the row. */
+  protected keep(): void {
+    this.save(resolveSelection(this.plan(), null));
   }
 
   protected save(selected: string[] | null): void {

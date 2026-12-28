@@ -30,6 +30,8 @@ export interface PlanComponent {
   fileCount: number;
   /** Paks or folders this component changes, for example `initial.pak`. */
   targets: string[];
+  /** What the readme in this part's own folder says. Absent if it has none. */
+  notes?: string;
 }
 
 export interface InstallPlan {
@@ -94,6 +96,9 @@ export interface AccountState {
   hasBuiltInKey: boolean;
 }
 
+/** Whether Steam has an update of the game waiting, or is installing one. */
+export type GameUpdate = 'none' | 'waiting' | 'running';
+
 export interface AppState {
   /** Grows with every snapshot. Events and command results can arrive out of order. */
   revision: number;
@@ -106,6 +111,9 @@ export interface AppState {
   /** False until the install path has been verified on disk. */
   gameReady: boolean;
   gameProblem: string;
+  /** Empty unless the mods folder is one that the game does not use. */
+  modsPathProblem: string;
+  gameUpdate: GameUpdate;
   /** The last session could not put the game's files back; `restore_game` tries again. */
   needsRestore: boolean;
   dataPath: string;
@@ -200,6 +208,18 @@ export interface ImportResult {
   /** Installed, but switched off: they can do harm or cannot be installed automatically. */
   leftOff: string[];
   failed: { name: string; error: string }[];
+  /** Where the result differs from what was asked for. */
+  notes: string[];
+}
+
+/** `otherVersion`: installed, but importing changes it to the shared version. */
+export type SharedModStatus = 'installed' | 'otherVersion' | 'download' | 'unavailable';
+
+/** What a profile code holds, before anything is downloaded. */
+export interface SharedProfilePreview {
+  /** Empty in codes from older versions of SnowMan. */
+  name: string;
+  mods: { name: string; version: string; enabled: boolean; status: SharedModStatus }[];
 }
 
 /** Command name → [arguments, result]. Failures reject with a readable string. */
@@ -214,6 +234,12 @@ export interface Commands {
   select_profile: [{ id: string }, AppState];
   export_profile: [{ id: string }, string];
   import_profile: [{ code: string; name: string }, ImportResult];
+  inspect_profile: [{ code: string }, SharedProfilePreview];
+  save_profile_file: [{ id: string; path: string }, null];
+  /** The code inside a profile file. */
+  read_profile_file: [{ path: string }, string];
+  /** The code of a profile file that was opened from Explorer. Answers only once. */
+  take_opened_profile: [void, string | null];
   set_mod_enabled: [{ key: string; enabled: boolean }, AppState];
   set_all_enabled: [{ enabled: boolean }, AppState];
   set_mod_selection: [{ key: string; selected: string[] | null }, AppState];
@@ -241,6 +267,7 @@ export interface Commands {
   restore_game: [void, AppState];
   open_folder: [{ which: 'game' | 'data' | 'mods' | 'saveBackups' | 'mod'; key?: string }, null];
   open_url: [{ url: string }, null];
+  open_steam_downloads: [void, null];
   read_log: [void, string];
 }
 
@@ -248,4 +275,6 @@ export interface Commands {
 export interface BackendEvents {
   'state-changed': AppState;
   progress: TaskProgress;
+  /** Ask for it with `take_opened_profile`. */
+  'profile-opened': null;
 }

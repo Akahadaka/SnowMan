@@ -50,10 +50,19 @@ export function planFor(strategy: Strategy, patch: Partial<InstallPlan> = {}): I
   };
 }
 
+const ENGINE_NOTES =
+  'Pick one. All of them also raise fuel use, so plan your route. Realistic is what most people want; Strong is for the heavy trailers in the north. Unlimited is mostly there for videos. You can switch at any time, without starting a new game or losing your trucks.';
+
 const TRUCK_BUNDLE = planFor('pakOverlay', {
   components: [
     component({ id: 'base', label: 'Core truck changes', fileCount: 38 }),
-    component({ id: 'lights', label: 'Brighter headlights', kind: 'addon', defaultOn: false }),
+    component({
+      id: 'lights',
+      label: 'Brighter headlights',
+      kind: 'addon',
+      defaultOn: false,
+      notes: 'Doubles the range of every headlight.',
+    }),
     component({
       id: 'textures',
       label: 'High-resolution textures',
@@ -61,13 +70,20 @@ const TRUCK_BUNDLE = planFor('pakOverlay', {
       fileCount: 96,
       targets: ['shared_textures.pak'],
     }),
-    component({ id: 'mild', label: 'Realistic (+10%)', kind: 'variant', group: 'Engine power' }),
+    component({
+      id: 'mild',
+      label: 'Realistic (+10%)',
+      kind: 'variant',
+      group: 'Engine power',
+      notes: ENGINE_NOTES,
+    }),
     component({
       id: 'strong',
       label: 'Strong (+50%)',
       kind: 'variant',
       group: 'Engine power',
       defaultOn: false,
+      notes: ENGINE_NOTES,
     }),
     component({
       id: 'silly',
@@ -75,11 +91,13 @@ const TRUCK_BUNDLE = planFor('pakOverlay', {
       kind: 'variant',
       group: 'Engine power',
       defaultOn: false,
+      notes: ENGINE_NOTES,
     }),
   ],
   warnings: ['3 files were left out because the game has nothing that matches them.'],
   readme:
-    'TRUCK TWEAKS BUNDLE v2.4\n\n1. Open initial.pak with WinRAR\n2. Drag the [media] folder in\n3. Pick ONE engine folder\n\nBack up your files first!',
+    'TRUCK TWEAKS BUNDLE v2.4\n\n1. Open initial.pak with WinRAR\n2. Drag the [media] folder in\n3. Pick ONE engine folder\n\nBack up your files first!\n' +
+    '\nEvery truck gets a better gearbox, a wider steering angle and stiffer springs.'.repeat(12),
 });
 
 interface SampleMod {
@@ -213,6 +231,8 @@ export function createFakeState(scenario: string): AppState {
       hasBuiltInKey: false,
     },
     gameReady: isFound && !isBroken,
+    modsPathProblem: '',
+    gameUpdate: scenario === 'updating' ? 'running' : scenario === 'update' ? 'waiting' : 'none',
     gameProblem: isBroken ? 'initial.pak was not found in the game folder.' : '',
     dataPath: 'C:\\Users\\driver\\AppData\\Roaming\\SnowMan',
     needsRestore: scenario === 'unrestored',

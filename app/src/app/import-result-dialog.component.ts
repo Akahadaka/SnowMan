@@ -26,6 +26,17 @@ import { ModalDialogComponent } from './modal-dialog.component';
           }
         </ul>
       }
+      @if (result().notes.length) {
+        <h3 class="mt-4 font-semibold">Good to know</h3>
+        <ul class="mt-1 grid gap-2">
+          @for (note of result().notes; track $index) {
+            <li class="flex items-start gap-2 text-sm">
+              <app-icon class="mt-0.5 text-warning" name="info" />
+              <span class="min-w-0 break-words">{{ note | decodeEntities }}</span>
+            </li>
+          }
+        </ul>
+      }
       @if (result().leftOff.length) {
         <h3 class="mt-4 font-semibold">Installed but switched off</h3>
         <p class="text-sm">

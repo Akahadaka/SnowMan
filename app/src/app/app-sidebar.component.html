@@ -39,7 +39,7 @@
         class="btn btn-primary"
         aria-describedby="launch-message"
         [disabled]="!readiness.canStartModded || isLaunching()"
-        (click)="store.launch(true)"
+        (click)="startModded()"
       >
         <app-icon name="play" />
         Start modded
@@ -56,14 +56,19 @@
       <p
         id="launch-message"
         class="break-words text-xs"
-        [class.text-warning]="readiness.needsSettings"
-        [class.opacity-80]="!readiness.needsSettings"
+        [class.text-warning]="readiness.needsSettings || hasUpdate()"
+        [class.opacity-80]="!readiness.needsSettings && !hasUpdate()"
       >
         {{ readiness.message }}
         @if (readiness.needsSettings) {
           <a class="link font-semibold" routerLink="/settings">Open Settings</a>
         }
       </p>
+      @if (hasUpdate()) {
+        <button type="button" class="btn btn-warning btn-sm" (click)="store.openSteamDownloads()">
+          Open Steam downloads
+        </button>
+      }
       @if (store.state()?.needsRestore) {
         <button
           type="button"

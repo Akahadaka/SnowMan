@@ -8,8 +8,11 @@ import type {
   ImportResult,
   LibraryMod,
   Settings,
+  SharedProfilePreview,
   TaskProgress,
 } from './backend.types';
+import { hasOptions } from './component-selection';
+import { decodeHtmlEntities } from './html-entities';
 import { findActiveProfile, listInstalledMods, listModsOutsideProfile } from './installed-mods';
 import { describeLaunchReadiness } from './launch-readiness';
 import { moveProfileMod } from './load-order';
@@ -45,6 +48,7 @@ export class AppStateStore {
   private readonly pendingKeys = signal<ReadonlySet<string>>(new Set());
   private readonly loadFailure = signal('');
   private readonly openReports = signal<readonly ImportReport[]>([]);
+  private readonly importCode = signal<string | null>(null);
   private settingsQueue: Promise<unknown> = Promise.resolve();
   private isListening = false;
 
@@ -55,6 +59,9 @@ export class AppStateStore {
 
   /** What long jobs did, oldest first. Kept here, because the page that started one may be gone. */
   readonly reports = this.openReports.asReadonly();
+
+  /** The profile code to import, empty to ask for one, or `null` while the dialog is closed. */
+  readonly importRequest = this.importCode.asReadonly();
 
   readonly activeProfile = computed(() => {
     const state = this.current();
@@ -95,9 +102,11 @@ export class AppStateStore {
         // Listen first, so a change between the two calls is not missed.
         await this.backend.listenTo('state-changed', (state) => this.applyState(state));
         await this.backend.listenTo('progress', (task) => this.applyProgress(task));
+        await this.backend.listenTo('profile-opened', () => void this.takeOpenedProfile());
         this.isListening = true;
       }
       this.applyState(await this.backend.invokeCommand('get_state'));
+      await this.takeOpenedProfile();
     } catch (error) {
       this.loadFailure.set(describeError(error));
     }
@@ -152,6 +161,31 @@ export class AppStateStore {
     return this.ask('export_profile', 'export_profile', { id });
   }
 
+  saveProfileFile(id: string, path: string): Promise<boolean> {
+    return this.succeeds('save_profile_file', 'save_profile_file', { id, path });
+  }
+
+  readProfileFile(path: string): Promise<string | null> {
+    return this.ask('read_profile_file', 'read_profile_file', { path });
+  }
+
+  /** Resolves to a sentence if the code is not usable, since that is no surprise while typing. */
+  async inspectProfile(code: string): Promise<SharedProfilePreview | string> {
+    try {
+      return await this.backend.invokeCommand('inspect_profile', { code });
+    } catch (error) {
+      return describeError(error);
+    }
+  }
+
+  openImport(code = ''): void {
+    this.importCode.set(code);
+  }
+
+  closeImport(): void {
+    this.importCode.set(null);
+  }
+
   importProfile(code: string, name: string): Promise<boolean> {
     return this.reportOn('Import profile', 'import_profile', { code, name });
   }
@@ -203,8 +237,15 @@ export class AppStateStore {
     return this.change('remove_mod', key, { key });
   }
 
-  installMod(modioId: number): Promise<boolean> {
-    return this.change('install_modio', modioKey(modioId), { modioId });
+  async installMod(modioId: number): Promise<boolean> {
+    const isNew = !this.installedByModioId().has(modioId);
+    const isInstalled = await this.change('install_modio', modioKey(modioId), { modioId });
+    const mod = this.installedByModioId().get(modioId)?.mod;
+    if (isInstalled && isNew && mod && hasOptions(mod.plan)) {
+      const name = decodeHtmlEntities(mod.name);
+      this.notifications.info(`${name} has options. Choose them on the Installed page.`);
+    }
+    return isInstalled;
   }
 
   updateAllMods(): Promise<boolean> {
@@ -252,8 +293,8 @@ export class AppStateStore {
     return this.change('set_api_key', 'set_api_key', { apiKey });
   }
 
-  async requestEmailCode(email: string): Promise<boolean> {
-    return (await this.run('request_email_code', 'request_email_code', { email })) !== undefined;
+  requestEmailCode(email: string): Promise<boolean> {
+    return this.succeeds('request_email_code', 'request_email_code', { email });
   }
 
   exchangeEmailCode(email: string, code: string): Promise<boolean> {
@@ -274,11 +315,30 @@ export class AppStateStore {
     await this.run('open_url', 'open_url', { url });
   }
 
+  async openSteamDownloads(): Promise<void> {
+    await this.run('open_steam_downloads', 'open_steam_downloads');
+  }
+
   readLog(): Promise<string | null> {
     return this.ask('read_log', 'read_log');
   }
 
   // Plumbing
+
+  private async takeOpenedProfile(): Promise<void> {
+    const code = await this.ask('take_opened_profile', 'take_opened_profile');
+    if (code) {
+      this.openImport(code);
+    }
+  }
+
+  private async succeeds<N extends keyof Commands>(
+    name: N,
+    pendingKey: string,
+    ...params: CommandParams<N>
+  ): Promise<boolean> {
+    return (await this.run(name, pendingKey, ...params)) !== undefined;
+  }
 
   private async change<N extends StateCommand>(
     name: N,
