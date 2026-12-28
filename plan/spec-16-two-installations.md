@@ -22,16 +22,18 @@ each instance would believe to be its own.
 | Fact | Source |
 |---|---|
 | Steam keeps mod.io mods in `Documents/My Games/SnowRunner/base/Mods/.modio` | This PC |
-| Epic uses the same folder | One Epic player's forum post. Never seen with both installed |
-| Game files, `user_profile` (which mods are on) and saves are separate | This PC for Steam; code and players' reports for Epic |
-| The login `.modio/authentication.json` is in the shared folder and is written anew when the game starts | File date on this PC. Its contents were not read |
+| Epic uses the same folder. Starting either game keeps the other's 18 mods | Epic test |
+| Game files, `user_profile` (which mods are on) and saves are separate | Epic test |
+| The login `.modio/authentication.json` is in the shared folder. Each game writes it anew when it starts, so the last one started owns it | File dates in the Epic test. Its contents were not read |
+| **All 84 paks have the same contents** on Steam and Epic; only the dates differ | Epic test |
+| **Both games can run at once** | Epic test |
+| **Epic's new launcher leaves nothing in `ProgramData`**, so today's SnowMan does not find its games at all. It registers them among Windows' installed programs, with folder and start address | Epic test, launcher 0.139 |
 | At first start SnowMan takes the first installation found and does not mention the others | `find_game_on_first_start` |
 | Switching by hand works today: Settings, Store. It is easy to miss, and it does the damage described in section 4 | `setStore`, `renew_plan` |
 | `game::is_running` looks for any `SnowRunner.exe`. For restoring, that is the safe side: SnowMan waits too long, never too short. For **starting** it is wrong: the other game is taken for the one that SnowMan waits for | `follow_game` |
-| The library that lists running programs gives no path for some of them, or a cut one, without an error. Windows has a better function for it (`QueryFullProcessImageNameW`) | `sysinfo` 0.33.1 source |
+| If Steam runs as administrator, so does its game. The usual ways to ask for its path then give nothing, without an error. `QueryFullProcessImageNameW` gives it | Epic test: this PC is such a case. `sysinfo` 0.33.1 source |
 | The saved store can be wrong: choosing Epic saves that choice even if no Epic game is found, over a Steam folder | `setStore` |
-| **Unknown:** does either game remove mods from the shared folder that its own account is not subscribed to? | [Epic test](#the-epic-test) |
-| **Unknown:** can both games run at once? | Epic test |
+| **Unknown:** does a game remove the other's mods once its mod browser is opened? | [Epic test](#the-epic-test) |
 | **Unknown:** does Epic load SnowMan's mods at all? | Epic test |
 
 ## Options compared
@@ -76,8 +78,11 @@ to which (section 3).
 - Names: "Steam", "Epic". If two have the same store, their folder is added.
 - A Steam folder without Steam's `appmanifest` next to it is a copy that Steam will not start. It is
   offered as "Other", and started directly.
-- Two entries for the same folder become one. Epic lists add-ons as well as the game; the address that starts
-  the game must be the game's own.
+- Epic games are found in two places: the old launcher's manifests in `ProgramData`, and the new launcher's entries
+  among the installed programs (`Uninstall\EpicGames-*`, `InstallLocation` and `EpicAppId`, for the user and for the PC).
+  The start address is made from the id, as today.
+- Two entries for the same folder become one. The old launcher may list add-ons as well as the game; the start
+  address must be the game's own.
 
 ### 2. What the player sees
 
@@ -102,15 +107,13 @@ A plan says where a mod's files go, and is made for one state of the game, recog
 the contents really differ, a mod that does not fit one game is switched off **in the profile**, and stays off
 after switching back.
 
-- **Now:** a game version is recognised by its content: names, sizes and checksums from the paks' own file lists.
-  The result is remembered per installation and only worked out again when `initial.pak` changes (under 3 seconds for the 84 paks here). If Steam and
-  Epic have the same content, they share every plan, and nothing else is needed.
-- **Only if test 1 shows different contents:** a plan for each installation in the list. Then whether a mod fits, and
-  whether the player has agreed to one with program code or a complete pak, is kept per installation and
-  not in the profile. A mod that is risky on only one of them stays off there until the player agrees. The mod's
-  row and options show the plan for the active installation.
-- Without the second part, one case remains: one store updates days before the other. A mod that does not fit the new
-  version is then switched off in the profile, with the message there is today.
+A game version is recognised by its content instead: names, sizes and checksums from the paks' own file lists.
+The result is remembered per installation and only worked out again when `initial.pak` changes (under 3 seconds
+for the 84 paks here). Steam and Epic have the same content, so they share every plan.
+
+One case remains: one store updates days before the other. A mod that does not fit the new version is then
+switched off in the profile, with the message there is today. A plan for each installation would avoid that, but
+needs separate consent for risky mods, and is not worth it for a few days.
 
 ### 5. Which game is running
 
@@ -145,7 +148,10 @@ older SnowMan and is restored as before.
 
 - Steam: as today, for the active installation, and for the session's own during a session.
 - Epic: the update of a game that is not in a session is harmless. During one, a replaced pak is recognised
-  and left alone, as on Steam. Whether Epic announces an update in its manifest is part of the Epic test.
+  and left alone, as on Steam.
+- The new launcher's `installations.jsonl` has the fields `complete` and `pendingVersion`; they were seen during the
+  installation. If a real update shows them too (test 6), SnowMan can warn as it does for Steam. The file is
+  undocumented, so it is only ever a hint, and never used to find the game.
 
 ### 7. Save backups
 
@@ -173,7 +179,7 @@ where they are and are not deleted any more.
    one is small compared to spec 14, which needs its installations and `running_games`.
 2. In this iteration:
    1. **Say which game**: sections 1, 2 and 5. Useful on its own, and could be released first.
-   2. **Switch without side effects**: sections 3, 4 (its first part) and 7.
+   2. **Switch without side effects**: sections 3, 4 and 7.
 
 ## Acceptance criteria and tests
 
@@ -181,7 +187,8 @@ Rust tests with pretend installations unless noted, written first.
 
 - **AC-01 Migration.** A `state.json` of spec 15 gives one installation with the same paths, profiles and
   mods. Loading it again changes nothing. A Steam folder saved as Epic becomes Steam.
-- **AC-02 Finding.** With both installed, both are listed once, also with add-ons in Epic's manifests. A new one is
+- **AC-02 Finding.** With both installed, both are listed once, with Epic's old launcher, its new one, or both, and
+  also with add-ons in the manifests. A new one is
   added later. An uninstalled one is "Not found". An Epic profile file that appears after the first
   game is found without the player doing anything.
 - **AC-03 First start.** With several, none is chosen until the player does. With one, it is used.
@@ -198,9 +205,7 @@ Rust tests with pretend installations unless noted, written first.
 - **AC-08 Unknown path.** A running game whose path is empty, cut off or unknown counts as the session's own.
 - **AC-09 Recovery.** With a journal of one installation and the other one active, or with a damaged
   `state.json`, the right files are restored, also from a journal of an older SnowMan.
-- **AC-10 Plans.** Same content with different dates: no new analysis after switching. If the second part of
-  section 4 is built: switching there and back leaves every profile as it was, with switches and options, and
-  no risky mod is installed without the player's consent for that installation.
+- **AC-10 Plans.** Same content with different dates: no new analysis after switching, and no profile changes.
 - **AC-11 Backups.** Fifteen sessions with one game leave the other's backups alone, also with two Steam accounts.
 - **AC-12 Wrong copy.** For a copy that Steam does not manage, the game is started directly.
 - **AC-13 End to end** in two sandboxes with a stand-in game: every row of the table in section 5.
@@ -208,30 +213,22 @@ Rust tests with pretend installations unless noted, written first.
 
 ## The Epic test
 
-Tests 1 to 5 need no new SnowMan, so they can come **before** building. Only test 1 can change what is built
-(section 4), and test 5 whether it is worth building. The Steam version takes
-64 GB; expect about the same for Epic, on D: (144 GB free).
+Run on 2026-12-28 with Epic's new launcher 0.139 and game version 44.1, by script, up to the main menu. No save was loaded.
+Scripts in the planning repo, `feature/16-two-installations`; reports in `D:\Temp\snowman-two-stores`.
 
-Before: finish the save test, close the game and SnowMan. Then run `two-stores-check.ps1` (planning repo,
-`feature/16-two-installations`) with `-Backup`: it copies the shared Mods folder, without the login file.
-After that, run it with a name at each point below. It only reads, and never opens the login file.
-It needs PowerShell 7 (`pwsh`).
-
-| | Do | Question | If the answer is bad |
-|---|---|---|---|
-| 1 | Install Epic's launcher and the game **on D:**. Run the check (`installed`) | Is it found? Same folder layout, `SnowRunner.exe`, one manifest or several? **Is the content of the paks the same?** | Adjust detection; build the second part of section 4 |
-| 2 | Start the Epic game to the main menu, open its mod browser, quit. Check (`epic-played`) | Same Mods folder? Were the 18 mods of the Steam account kept? Which mods does Epic list? | If removed: warn before the first switch. Mods installed by SnowMan have their own files, so they are safe |
-| 3 | Start the Steam game to the main menu, quit. Check (`steam-played`) | Are the mods and the login still there? | As 2 |
-| 4 | Start both, check (`both`), quit both | Can both run? Does Windows tell both paths? | If they cannot both run, some rows of section 5 cannot occur. The code stays |
-| 5 | Start today's SnowMan **with a data folder of its own** (`SNOWMAN_DATA_DIR`, on D:), so that the real profiles are not touched. Settings, Store, Epic. Check the folders it finds. Start modded with one `.pak` mod and one that changes game files. Load a new game, look for both mods, quit | Does Epic load SnowMan's mods? Are its files put back? | A finding for spec 13. Without this, supporting Epic makes no sense |
-| 6 | When Epic next has an update: check before (`update-waiting`) and during it (`updating`) | Does the manifest announce it? | Stays as today: no warning on Epic |
-| 7 | After building: AC-14, and starting the other game during a session | | |
-
-Afterwards Epic can be uninstalled. The Epic game starts with an empty career; tests 2 to 5 do not touch
-the Steam saves or SnowMan's real data.
+| | Question | Answer |
+|---|---|---|
+| 1 | Is it found? Is the layout known, and the content the same? | **Not found** by today's SnowMan. Layout known (`en_us`). 84 of 84 paks the same |
+| 2, 3 | Same Mods folder? Does starting one game remove mods? | Same folder. All 18 mods kept after starting either. The login is rewritten each time |
+| 4 | Can both run? Can their paths be told? | Yes. Yes, but only with `QueryFullProcessImageNameW` |
+| 5 | Does Epic load SnowMan's mods, and are its files put back? | **Open.** Best done with the first build that finds the Epic game: today's could only start it without Epic's launcher |
+| 6 | Is an update announced? | **Open** until Epic has one. The fields for it exist |
+| 7 | Does opening the mod browser in one game remove the other's mods? | **Open.** Mods installed by SnowMan have their own files, so they are safe either way |
+| 8 | AC-14, and starting the other game during a session | After building |
 
 ## Not in this iteration
 
 - Two modded sessions at once (B). Separate mod libraries. Copying saves between stores.
 - The Xbox app's version. More than one Windows user playing on one PC.
-- Warning about updates of Epic's game, unless test 6 shows that its manifest announces them.
+- Warning about updates of Epic's game, unless test 6 shows that the launcher announces them.
+- A plan per installation for games with different contents (section 4).
