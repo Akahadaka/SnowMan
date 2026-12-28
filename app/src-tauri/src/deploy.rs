@@ -749,6 +749,30 @@ fn keep_settings(path: &Path, backup: Option<&Path>, source: &Path) {
     }
 }
 
+/// Whether a program library is no longer the one that was put there, for example because Steam updated
+/// or repaired it. Other files say nothing: the game and ReShade write to them.
+fn is_replaced(path: &Path, backup: Option<&Path>, source: &Path) -> Result<bool> {
+    let is_library = path.extension().is_some_and(|e| {
+        ["dll", "asi", "exe"]
+            .iter()
+            .any(|known| e.eq_ignore_ascii_case(known))
+    });
+    if !is_library {
+        return Ok(false);
+    }
+    let now = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
+    };
+    // Without the mod's file there is nothing to compare with.
+    let Ok(ours) = fs::read(source) else {
+        return Ok(false);
+    };
+    // The same as the backup: an earlier attempt has already put it back.
+    Ok(now != ours && !backup.is_some_and(|b| fs::read(b).is_ok_and(|bytes| bytes == now)))
+}
+
 fn undo(op: &Op, is_complete: bool, notes: &mut Vec<String>) -> Result<()> {
     match op {
         Op::Pak { snapshot } => {
@@ -769,6 +793,16 @@ fn undo(op: &Op, is_complete: bool, notes: &mut Vec<String>) -> Result<()> {
                 .is_some_and(|e| e.eq_ignore_ascii_case("ini"));
             if let Some(source) = source.as_ref().filter(|_| is_ini && is_complete) {
                 keep_settings(path, backup.as_deref(), source);
+            }
+            // A deploy that was cut off can have left half a file, which is ours all the same.
+            if let Some(source) = source.as_ref().filter(|_| is_complete) {
+                if is_replaced(path, backup.as_deref(), source)? {
+                    notes.push(format!(
+                        "{} was replaced during the session, probably by a game update, so it was left as it is.",
+                        file_label(path)
+                    ));
+                    return Ok(());
+                }
             }
             if let Some(backup) = backup {
                 // The folder is gone only if the game was removed.

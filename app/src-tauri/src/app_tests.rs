@@ -459,6 +459,12 @@ fn takes_the_mods_out_when_steam_updates_the_game() {
 
     set_steam_state(6);
     assert_eq!(w.app.state().game_update, GameUpdate::Waiting);
+    assert!(w.app.begin_session(true).unwrap_err().contains("waiting"));
+    assert_eq!(fs::read(&pak).unwrap(), vanilla);
+    w.app.begin_session(false).unwrap();
+    w.app.set_session(SessionPhase::Idle, false, "");
+
+    set_steam_state(4);
     w.app.begin_session(true).unwrap();
     assert_ne!(fs::read(&pak).unwrap(), vanilla);
     set_steam_state(1030);
@@ -523,4 +529,44 @@ fn a_shared_file_is_found_without_a_key_or_catalogue() {
     assert_eq!((entry.file_id, entry.version.as_str()), (1234, "2.0"));
     assert!(entry.download_url.ends_with("/mods/77/files/1234/download"));
     assert!(record.is_none());
+}
+
+#[test]
+fn mods_are_analysed_again_when_the_game_changes() {
+    let w = world();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    let plan = w
+        .app
+        .mod_folder(&w.app.state().library[0].key)
+        .join("plan.json");
+    let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
+    let update_game = |seconds: u64| {
+        let file = fs::OpenOptions::new().write(true).open(&pak).unwrap();
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+        file.set_modified(time).unwrap();
+    };
+    let mut watch = GameWatch::default();
+    w.app.watch_game_version(&mut watch);
+    w.app.watch_game_version(&mut watch);
+    let first = fs::read(&plan).unwrap();
+
+    update_game(1_000_000_000);
+    w.app.watch_game_version(&mut watch);
+    assert_eq!(fs::read(&plan).unwrap(), first, "it may still be changing");
+    w.app.watch_game_version(&mut watch);
+    let second = fs::read(&plan).unwrap();
+    assert_ne!(second, first);
+
+    // Our own changes are not an update.
+    w.app.begin_session(true).unwrap();
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    assert_eq!(fs::read(&plan).unwrap(), second);
+    w.app.restore("").unwrap();
+    for _ in 0..3 {
+        w.app.watch_game_version(&mut watch);
+    }
+    assert_eq!(fs::read(&plan).unwrap(), second);
 }

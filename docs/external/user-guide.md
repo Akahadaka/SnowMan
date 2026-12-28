@@ -45,10 +45,11 @@ agree on it with the others, or share the profile again.
 
 ## When the game is updated
 
-An update replaces the files that mods are in. If Steam has one waiting, SnowMan says so: let Steam
-finish it first, then press **Start modded**. If Steam starts updating anyway, SnowMan takes the mods
-out. Steam may then start the game by itself, without mods: close it and press **Start modded** again.
-SnowMan cannot see updates from the Epic Games Store.
+An update replaces the files that mods are in. While Steam has one waiting, **Start modded** is off:
+let Steam install it first. If Steam starts updating anyway, SnowMan takes the mods out. Steam may
+then start the game by itself, without mods: close it and press **Start modded** again.
+SnowMan then checks by itself how your mods fit the new version, so there is no need to reinstall them.
+SnowMan cannot see waiting updates from the Epic Games Store.
 
 ## Mods that start switched off
 

@@ -33,6 +33,14 @@ const MAX_PROFILE_FILE: u64 = 1 << 20;
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 2000 });
 const GAME_IS_UPDATED: &str = "Steam is updating SnowRunner, which replaces the modded files, so the mods were taken out first. Let Steam finish, then press Start modded again. If Steam starts the game by itself, close it: it runs without your mods.";
 
+/// What [`App::watch_game_version`] has seen of the game.
+#[derive(Default)]
+pub struct GameWatch {
+    seen: Option<String>,
+    /// The version that the plans were last renewed for.
+    renewed: Option<String>,
+}
+
 pub enum Event {
     State(Box<AppState>),
     Progress(TaskProgress),
@@ -303,8 +311,10 @@ impl App {
         Ok((settings, folders))
     }
 
-    /// Tells the UI when Steam announces, starts or finishes an update of the game. Never returns.
-    pub fn watch_game_updates(&self) {
+    /// Tells the UI when Steam announces, starts or finishes an update of the game, and analyses the
+    /// mods again when the game has changed. Never returns.
+    pub fn watch_game(&self) {
+        let mut watch = GameWatch::default();
         let mut known = game::update_state(&self.settings());
         loop {
             std::thread::sleep(POLL * 2);
@@ -314,7 +324,26 @@ impl App {
                 self.log(&format!("Steam update of the game: {now:?}"));
                 self.changed();
             }
+            self.watch_game_version(&mut watch);
         }
+    }
+
+    /// Renews the plans once the game's files have changed and then stayed the same for one round.
+    fn watch_game_version(&self, watch: &mut GameWatch) {
+        // During a session the files differ because of the mods, and during an update they may not
+        // belong together yet.
+        let is_settled = self.require_idle().is_ok()
+            && game::update_state(&self.settings()) != GameUpdate::Running;
+        let version = self
+            .game()
+            .and_then(|(_, folders)| game_version(&folders))
+            .ok()
+            .filter(|_| is_settled);
+        if version.is_some() && version == watch.seen && version != watch.renewed {
+            self.renew_old_plans();
+            watch.renewed.clone_from(&version);
+        }
+        watch.seen = version;
     }
 
     // ----- account
@@ -1188,6 +1217,8 @@ impl App {
             .map(|m| m.key.clone())
             .collect();
         for key in keys {
+            // No session may start meanwhile: it would put mods into the files that are read here.
+            let _files = lock(&self.files);
             let (Ok(()), Ok((_, folders)), Ok(_busy)) =
                 (self.require_idle(), self.game(), self.start(&key, ""))
             else {
@@ -1304,11 +1335,16 @@ impl App {
             return Err("SnowRunner is already running. Close it first.".into());
         }
         let (settings, folders) = self.game()?;
-        if modded && game::update_state(&settings) == GameUpdate::Running {
-            return Err(
-                "Steam has started to update SnowRunner. Let it finish in Steam's downloads, then start again."
-                    .into(),
-            );
+        if modded {
+            match game::update_state(&settings) {
+                GameUpdate::None => {}
+                GameUpdate::Waiting => {
+                    return Err("Steam has an update for SnowRunner waiting, which would replace the modded files. Install it in Steam's downloads first, then start again.".into());
+                }
+                GameUpdate::Running => {
+                    return Err("Steam has started to update SnowRunner. Let it finish in Steam's downloads, then start again.".into());
+                }
+            }
         }
         let places = Places {
             data: &self.data,

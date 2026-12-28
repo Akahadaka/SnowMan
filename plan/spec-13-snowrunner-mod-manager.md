@@ -71,9 +71,10 @@ start (`StateFlags` 6 instead of 4) and a running one (`1024`), so SnowMan can s
   folder is named "must have" or "mandatory" is on by default.
 - **AC-12 Identity** The program is `SnowMan.exe`. The window, taskbar, installer, favicon and sidebar
   all show the same icon, which is not a snowman.
-- **AC-13 Game updates** When Steam has an update waiting, Start modded says so first. When Steam
-  starts updating during a start, the mods are taken out before their files are replaced. Epic offers
-  no such information.
+- **AC-13 Game updates** When Steam has an update waiting, Start modded is refused and says why. When
+  Steam starts updating during a start, the mods are taken out before their files are replaced. When
+  the game has changed, SnowMan analyses the mods again without being asked, and restoring keeps
+  program libraries that the update replaced. Epic offers no information on waiting updates.
 - **AC-14 Sharing** A profile can be shared as a code or as a `.snowman` file, which opens in SnowMan.
   Before anything is downloaded, the player sees what the profile holds. The result has the same mods,
   file versions, options, load order and switches. Differences are reported: mods from the sharer's own
@@ -98,7 +99,7 @@ start (`StateFlags` 6 instead of 4) and a running one (`1024`), so SnowMan can s
 - **Sharing:** a profile of 21 real mods was opened as a `.snowman` file by a second player without key
   or catalogue. Files, versions, order, options and switches were equal, and a modded session with it
   was restored byte for byte. Replacing another version and a deleted version were run as well.
-- **Automated:** 108 Rust tests and 82 UI tests.
+- **Automated:** 110 Rust tests and 82 UI tests.
 
 ## Not verified yet
 
