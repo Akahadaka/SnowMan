@@ -8,8 +8,8 @@ import {
   computed,
   inject,
   input,
+  model,
   output,
-  signal,
   viewChild,
 } from '@angular/core';
 import { AppStateStore } from './app-state.store';
@@ -40,6 +40,8 @@ export class InstalledModRowComponent {
   readonly item = input.required<InstalledMod>();
   readonly canMoveUp = input.required<boolean>();
   readonly canMoveDown = input.required<boolean>();
+  /** Set by the page, which keeps one row open at a time. */
+  readonly isExpanded = model.required<boolean>();
   /** -1 for one place up, 1 for one place down. */
   readonly moved = output<-1 | 1>();
 
@@ -49,7 +51,6 @@ export class InstalledModRowComponent {
   private readonly upButton = viewChild.required<ElementRef<HTMLButtonElement>>('up');
   private readonly downButton = viewChild.required<ElementRef<HTMLButtonElement>>('down');
 
-  protected readonly isExpanded = signal(false);
   protected readonly name = computed(() => decodeHtmlEntities(this.item().mod.name));
   protected readonly strategyLabel = computed(() => STRATEGY_LABELS[this.item().mod.plan.strategy]);
   protected readonly isInstallable = computed(
