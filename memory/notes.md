@@ -20,6 +20,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 13 branch: feature/13-snowrunner-mod-manager
 - Iteration 15 branch: feature/15-mod-versions (on top of 13)
 - Iteration 17 branch: feature/17-splash-screen
+- Iteration 16 branch: feature/16-two-installations (design; to be built on top of 15)
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
