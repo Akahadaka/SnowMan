@@ -15,6 +15,7 @@ const LAYOUTS: [&str; 2] = ["", "en_us"];
 
 type Detect = dyn Fn(&Path) -> Vec<DetectedGame> + Send + Sync;
 type Running = dyn Fn() -> Vec<Option<PathBuf>> + Send + Sync;
+type FreeSpace = dyn Fn(&Path) -> Option<u64> + Send + Sync;
 
 /// What SnowMan asks the computer. Tests answer for it.
 pub struct Computer {
@@ -22,6 +23,8 @@ pub struct Computer {
     pub detect: Box<Detect>,
     /// Path of every SnowRunner that runs; `None` if Windows does not tell.
     pub running: Box<Running>,
+    /// Bytes that SnowMan can still write to the drive of a folder; `None` if Windows does not tell.
+    pub free_space: Box<FreeSpace>,
 }
 
 impl Default for Computer {
@@ -29,6 +32,7 @@ impl Default for Computer {
         Self {
             detect: Box::new(detect),
             running: Box::new(running_games),
+            free_space: Box::new(free_space),
         }
     }
 }
@@ -506,6 +510,23 @@ fn process_path(_id: u32) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
+fn free_space(folder: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    let unused = std::ptr::null_mut();
+    // SAFETY: the path ends in a zero, and `free` outlives the call. The other results are not wanted.
+    let is_read = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, unused, unused) };
+    (is_read != 0).then_some(free)
+}
+
+#[cfg(not(windows))]
+fn free_space(_folder: &Path) -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -817,5 +838,12 @@ pub mod tests {
             &std::env::current_exe().unwrap().to_string_lossy()
         ));
         assert_eq!(process_path(0), None);
+    }
+
+    #[test]
+    fn asks_how_much_a_drive_still_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_space(dir.path()).unwrap() > 0);
+        assert_eq!(free_space(&dir.path().join("gone")), None);
     }
 }

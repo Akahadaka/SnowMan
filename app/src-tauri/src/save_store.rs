@@ -82,6 +82,13 @@ pub struct SaveStore {
     now: BTreeMap<String, String>,
     /// Some list could not be read, so nobody knows which files it needs.
     is_incomplete: bool,
+    /// What each stored file takes, as far as it was needed yet.
+    sizes: HashMap<String, u64>,
+}
+
+fn stored_file(root: &Path, hash: &str) -> PathBuf {
+    let group = hash.get(..2).unwrap_or("--");
+    root.join("files").join(group).join(hash)
 }
 
 pub fn hashes(files: &Files) -> Hashes {
@@ -110,6 +117,7 @@ impl SaveStore {
             copies: BTreeMap::new(),
             now: BTreeMap::new(),
             is_incomplete: false,
+            sizes: HashMap::new(),
         };
         if let Ok(bytes) = fs::read(root.join("now.json")) {
             store.now = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -173,8 +181,12 @@ impl SaveStore {
     }
 
     fn file(&self, hash: &str) -> PathBuf {
-        let group = hash.get(..2).unwrap_or("--");
-        self.root.join("files").join(group).join(hash)
+        stored_file(&self.root, hash)
+    }
+
+    /// Whether these contents are stored already, so that they need no checking.
+    pub fn has_file(&self, hash: &str) -> bool {
+        self.file(hash).is_file()
     }
 
     fn list(&self, id: &str) -> PathBuf {
@@ -274,13 +286,13 @@ impl SaveStore {
     }
 
     pub fn delete(&mut self, id: &str) -> Result<()> {
-        self.forget(id)?;
-        self.collect();
+        let files = self.forget(id)?;
+        self.delete_unused(files);
         Ok(())
     }
 
-    /// Removes the list of a copy, and leaves its files.
-    fn forget(&mut self, id: &str) -> Result<()> {
+    /// Removes the list of a copy. Returns the files that it needed.
+    fn forget(&mut self, id: &str) -> Result<Vec<String>> {
         let copy = self.get(id).ok_or(GONE)?.clone();
         let followers: Vec<StoredCopy> = self
             .copies()
@@ -294,18 +306,34 @@ impl SaveStore {
         }
         fs::remove_file(self.list(id)).context(|| "The copy cannot be deleted")?;
         self.copies.remove(id);
-        Ok(())
+        Ok(copy.files.into_values().collect())
     }
 
-    /// Deletes the stored files that no copy needs.
+    /// The stored files that any copy needs.
+    fn needed(&self) -> HashSet<&str> {
+        let lists = self.copies().map(|c| c.files.values());
+        lists.flatten().map(String::as_str).collect()
+    }
+
+    /// Deletes those of some stored files that no copy needs any more.
+    fn delete_unused(&mut self, mut files: Vec<String>) {
+        if self.is_incomplete {
+            return;
+        }
+        let needed = self.needed();
+        files.retain(|hash| !needed.contains(&**hash));
+        for hash in files {
+            let _ = fs::remove_file(self.file(&hash));
+            self.sizes.remove(&hash);
+        }
+    }
+
+    /// Looks for stored files that no copy needs, and deletes them.
     pub fn collect(&self) {
         if self.is_incomplete {
             return;
         }
-        let needed: HashSet<&str> = self
-            .copies()
-            .flat_map(|c| c.files.values().map(String::as_str))
-            .collect();
+        let needed = self.needed();
         for path in crate::archive::walk(&self.root.join("files")).unwrap_or_default() {
             let name = path.file_name().map(|n| n.to_string_lossy());
             if name.is_some_and(|name| !needed.contains(&*name)) {
@@ -332,20 +360,27 @@ impl SaveStore {
         // The least useful first, and the oldest of those.
         spare.sort();
         let mut users: HashMap<&str, usize> = HashMap::new();
-        for copy in self.copies() {
-            for hash in copy.files.values() {
-                *users.entry(hash).or_default() += 1;
+        let mut total = 0;
+        for hash in self.copies.values().flat_map(|c| c.files.values()) {
+            *users.entry(hash).or_default() += 1;
+            if users[&**hash] == 1 {
+                // Asking the disk for thousands of sizes each time would take too long.
+                let size = self.sizes.get(hash).copied().unwrap_or_else(|| {
+                    let meta = stored_file(&self.root, hash).metadata();
+                    meta.map_or(0, |m| m.len())
+                });
+                self.sizes.insert(hash.clone(), size);
+                total += size;
             }
         }
-        let size = |hash: &str| self.file(hash).metadata().map_or(0, |m| m.len());
-        let mut total: u64 = users.keys().map(|hash| size(hash)).sum();
+        let sizes = &self.sizes;
         let mut give_up = |id: &str| {
             let mut freed = 0;
             for hash in self.copies[id].files.values() {
                 let left = users.entry(hash).or_default();
                 *left = left.saturating_sub(1);
                 if *left == 0 {
-                    freed += size(hash);
+                    freed += sizes[hash];
                 }
             }
             freed
@@ -360,14 +395,14 @@ impl SaveStore {
             total = total.saturating_sub(give_up(&id));
             surplus.push(id);
         }
-        if surplus.is_empty() {
-            return;
-        }
+        let mut files = Vec::new();
         for id in surplus {
-            // It is tried again the next time.
-            let _ = self.forget(&id);
+            // One that cannot be removed is tried again the next time.
+            files.extend(self.forget(&id).unwrap_or_default());
         }
-        self.collect();
+        if !files.is_empty() {
+            self.delete_unused(files);
+        }
     }
 
     /// Says for every copy what it is worth, or `None` if it can go.

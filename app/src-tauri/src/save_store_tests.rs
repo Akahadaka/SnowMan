@@ -131,7 +131,7 @@ fn leftovers_of_an_interrupted_copy_are_removed() {
     std::fs::create_dir_all(dir.path().join("files/ff")).unwrap();
     std::fs::write(dir.path().join("files/ff/ff00"), "no list has it").unwrap();
     std::fs::write(dir.path().join("files/ff/ff01.tmp"), "half").unwrap();
-    let mut store = SaveStore::open(dir.path());
+    let store = SaveStore::open(dir.path());
     store.collect();
     assert_eq!(stored_files(dir.path()), 1);
 }

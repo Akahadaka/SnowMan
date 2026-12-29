@@ -20,21 +20,26 @@ mod pe;
 mod profile_config;
 mod proxy_loaders;
 mod save_folder;
+mod save_list;
 mod save_manager;
 mod save_store;
 mod secrets;
+mod unattended;
 
 use app::{App, Event, SessionGame};
 use error::{Context, Result};
 use game::{Computer, Start};
 use model::{
-    AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportResult, LogFile,
-    LogText, ModDetails, ModVersions, Settings, SharedProfilePreview, StoreId,
+    AppState, AutoStart, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportResult,
+    LogFile, LogText, ModDetails, ModVersions, SaveList, SavesStatus, Settings,
+    SharedProfilePreview, StoreId,
 };
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tauri::window::Color;
-use tauri::{Emitter, Manager, State, WebviewWindowBuilder, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
+use unattended::{Arguments, Unattended};
 
 /// `base-100` of the app's themes in `tailwind.config.js`.
 const DARK_BACKGROUND: Color = Color(0x1d, 0x23, 0x2a, 0xff);
@@ -400,11 +405,109 @@ async fn open_steam_downloads() -> Result<()> {
         .context(|| "Steam cannot be opened")
 }
 
+#[tauri::command]
+async fn list_saves(app: Shared<'_>, folder_id: Option<String>) -> Result<SaveList> {
+    background(&app, move |a| Ok(a.list_saves(folder_id.as_deref()))).await
+}
+
+#[tauri::command]
+async fn saves_status(app: Shared<'_>) -> Result<SavesStatus> {
+    background(&app, |a| Ok(a.saves_status())).await
+}
+
+#[tauri::command]
+async fn keep_last_save(app: Shared<'_>, folder_id: String, slot: u8, name: String) -> Result<()> {
+    background(&app, move |a| a.keep_last_save(&folder_id, slot, &name)).await
+}
+
+#[tauri::command]
+async fn go_back_to_save(app: Shared<'_>, id: String) -> Result<SavesStatus> {
+    background(&app, move |a| a.go_back_to_save(&id)).await
+}
+
+#[tauri::command]
+async fn cancel_going_back(app: Shared<'_>) -> Result<SavesStatus> {
+    background(&app, |a| Ok(a.cancel_going_back())).await
+}
+
+#[tauri::command]
+async fn name_save_copy(app: Shared<'_>, id: String, name: String) -> Result<()> {
+    background(&app, move |a| a.name_save_copy(&id, &name)).await
+}
+
+#[tauri::command]
+async fn delete_save_copy(app: Shared<'_>, id: String) -> Result<()> {
+    background(&app, move |a| a.delete_save_copy(&id)).await
+}
+
+#[tauri::command]
+async fn dismiss_save_notice(app: Shared<'_>) -> Result<SavesStatus> {
+    background(&app, |a| Ok(a.dismiss_save_notice())).await
+}
+
+fn own_program() -> Result<PathBuf> {
+    std::env::current_exe().context(|| "SnowMan does not know where it is installed")
+}
+
+fn describe_auto_start(app: &App) -> Result<AutoStart> {
+    Ok(AutoStart {
+        steam_launch_option: if app.has_steam_game() {
+            unattended::steam_launch_option(&own_program()?)
+        } else {
+            String::new()
+        },
+        is_started_with_windows: unattended::is_started_with_windows(),
+    })
+}
+
+#[tauri::command]
+async fn auto_start(app: Shared<'_>) -> Result<AutoStart> {
+    background(&app, describe_auto_start).await
+}
+
+#[tauri::command]
+async fn start_with_windows(app: Shared<'_>, enabled: bool) -> Result<AutoStart> {
+    background(&app, move |a| {
+        unattended::start_with_windows(&own_program()?, enabled)?;
+        describe_auto_start(a)
+    })
+    .await
+}
+
+/// Brings the window to the front, or makes one if SnowMan runs without.
 fn show_main_window(handle: &tauri::AppHandle) {
-    if let Some(window) = handle.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+    let Some(window) = handle.get_webview_window("main") else {
+        // On the thread that handles windows this would wait for itself.
+        let handle = handle.clone();
+        std::thread::spawn(move || create_main_window(&handle));
+        return;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+type Watchman = Mutex<Unattended>;
+
+/// Whether SnowMan has nothing left to do.
+fn may_quit(handle: &tauri::AppHandle, has_window: bool) -> bool {
+    let (Some(app), Some(watchman)) = (
+        handle.try_state::<Arc<App>>(),
+        handle.try_state::<Watchman>(),
+    ) else {
+        return true;
+    };
+    let mut watchman = watchman.lock().unwrap_or_else(PoisonError::into_inner);
+    watchman.may_quit(has_window, app.is_needed(), Instant::now())
+}
+
+/// Ends SnowMan once its window is closed and its work is done.
+fn quit_when_done(handle: &tauri::AppHandle) {
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        if may_quit(handle, handle.get_webview_window("main").is_some()) {
+            handle.exit(0);
+        }
     }
 }
 
@@ -465,6 +568,7 @@ fn create_app(handle: &tauri::AppHandle) -> Result<Arc<App>> {
                 Event::State(state) => events.emit("state-changed", state),
                 Event::Progress(progress) => events.emit("progress", progress),
                 Event::ProfileOpened => events.emit("profile-opened", ()),
+                Event::Saves(status) => events.emit("saves-changed", status),
             };
         }),
     )
@@ -477,21 +581,36 @@ pub fn run() {
         // Two copies would both try to change the game.
         .plugin(tauri_plugin_single_instance::init(
             |handle, arguments, folder| {
-                show_main_window(handle);
+                // The first argument is the program itself.
+                let arguments = Arguments::read(arguments.iter().skip(1).map(PathBuf::from));
+                if let Some(watchman) = handle.try_state::<Watchman>() {
+                    let mut watchman = watchman.lock().unwrap_or_else(PoisonError::into_inner);
+                    watchman.join(&arguments, Instant::now());
+                }
                 if let Some(app) = handle.try_state::<Arc<App>>() {
                     let folder = PathBuf::from(folder);
-                    // The first argument is the program itself.
-                    app.open_profile_file(arguments.iter().skip(1).map(|a| folder.join(a)));
+                    app.open_profile_file(arguments.files.iter().map(|file| folder.join(file)));
+                }
+                if !arguments.is_background {
+                    show_main_window(handle);
                 }
             },
         ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|tauri| {
-            create_main_window(tauri.handle())?;
+            let arguments = Arguments::read(std::env::args_os().skip(1).map(PathBuf::from));
+            if !arguments.is_background {
+                create_main_window(tauri.handle())?;
+            }
             let app = create_app(tauri.handle())?;
             tauri.manage(Arc::clone(&app));
-            app.open_profile_file(std::env::args_os().skip(1).map(PathBuf::from));
+            tauri.manage(Mutex::new(Unattended::new(&arguments, Instant::now())));
+            app.open_profile_file(arguments.files.into_iter());
+            let handle = tauri.handle().clone();
+            std::thread::spawn(move || quit_when_done(&handle));
+            let saves = Arc::clone(&app);
+            std::thread::spawn(move || saves.watch_saves());
             let updates = Arc::clone(&app);
             std::thread::spawn(move || updates.watch_game());
             let catalog = Arc::clone(&app);
@@ -502,15 +621,6 @@ pub fn run() {
                 app.renew_old_plans();
             });
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.state::<Arc<App>>().has_open_session() {
-                    // SnowMan has to stay to put the game back afterwards.
-                    api.prevent_close();
-                    let _ = window.minimize();
-                }
-            }
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -561,8 +671,29 @@ pub fn run() {
             open_steam_downloads,
             list_logs,
             read_log,
-            show_log
+            show_log,
+            list_saves,
+            saves_status,
+            keep_last_save,
+            go_back_to_save,
+            cancel_going_back,
+            name_save_copy,
+            delete_save_copy,
+            dismiss_save_notice,
+            auto_start,
+            start_with_windows
         ])
-        .run(tauri::generate_context!())
-        .expect("the window could not be created");
+        .build(tauri::generate_context!())
+        .expect("SnowMan could not be started")
+        .run(|handle, event| {
+            // The last window was closed. A code means that SnowMan itself wants to quit.
+            if let RunEvent::ExitRequested {
+                code: None, api, ..
+            } = event
+            {
+                if !may_quit(handle, false) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

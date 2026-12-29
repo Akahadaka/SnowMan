@@ -16,8 +16,8 @@ use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
     ImportResult, Installation, LaunchMode, LibraryMod, LogFile, LogText, ModDetails, ModVersion,
-    ModVersions, Profile, Session, SessionPhase, Settings, SharedModPreview, SharedModStatus,
-    SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
+    ModVersions, Profile, SavesStatus, Session, SessionPhase, Settings, SharedModPreview,
+    SharedModStatus, SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
 use crate::secrets::{self, Secret};
@@ -30,6 +30,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+#[path = "save_watch.rs"]
+mod save_watch;
+use save_watch::Saves;
 
 /// Mod folders need a number. These lie far above any that mod.io has given out.
 const LOCAL_ID_BASE: i64 = 900_000_000;
@@ -127,6 +131,8 @@ pub enum Event {
     Progress(TaskProgress),
     /// A profile file was opened from Explorer. The UI fetches it when it is ready.
     ProfileOpened,
+    /// The list of saves has changed, or what SnowMan is doing with them.
+    Saves(SavesStatus),
 }
 
 type Emit = Box<dyn Fn(Event) + Send + Sync>;
@@ -158,6 +164,7 @@ pub struct App {
     revision: Mutex<u64>,
     /// A profile file that the UI has not asked for yet.
     opened_profile: Mutex<Option<PathBuf>>,
+    saves: Saves,
     emit: Emit,
 }
 
@@ -308,6 +315,7 @@ impl App {
             files: Mutex::default(),
             revision: Mutex::default(),
             opened_profile: Mutex::default(),
+            saves: Saves::open(&data),
             data,
             documents,
             secret_service,
@@ -2154,6 +2162,8 @@ impl App {
                 }
             }
         }
+        // Held until the game is told to start, so that nothing else happens to its saves.
+        let (_saves, uncopied) = self.prepare_saves(settings)?;
         let mut game = self.open_session(active.clone());
         let places = Places {
             data: &self.data,
@@ -2172,16 +2182,17 @@ impl App {
                 // What was changed until then is undone after the session.
                 self.log(&error);
             }
-            self.set_session(
-                SessionPhase::Starting,
-                false,
-                &format!("Starting {} without mods", game.phrase),
-            );
+            self.note_playing(settings, false);
+            let mut message = vec![format!("Starting {} without mods", game.phrase)];
+            message.extend(uncopied);
+            self.set_session(SessionPhase::Starting, false, &message.join(". "));
             return Ok(game);
         }
         self.set_session(SessionPhase::Deploying, true, "Preparing the mods");
         match self.deploy_active_profile(settings, &folders, &places) {
             Ok((mut notes, advice)) => {
+                self.note_playing(settings, true);
+                notes.extend(uncopied);
                 notes.push(advice.clone());
                 game.advice = advice;
                 let message = format!(
@@ -2258,11 +2269,6 @@ impl App {
         };
         self.set_session(SessionPhase::Idle, false, "");
         format!("{error} {problem}").trim().into()
-    }
-
-    /// Whether SnowMan has to stay open to put the game back afterwards.
-    pub fn has_open_session(&self) -> bool {
-        self.session().phase != SessionPhase::Idle && deploy::has_journal(&self.data)
     }
 
     /// Follows the session's game until it closes, then restores. Blocks until there is nothing left to

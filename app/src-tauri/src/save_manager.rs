@@ -354,11 +354,11 @@ fn prepare(
     files: &Files,
     wanted: &Hashes,
 ) -> Result<()> {
-    let current = lower(current);
+    let now = lower(current);
     let _ = fs::remove_dir_all(stage);
     fs::create_dir_all(stage).context(|| "Cannot prepare the files of the save")?;
     for (name, bytes) in files {
-        if current.get(&name.to_lowercase()) != wanted.get(name) {
+        if now.get(&name.to_lowercase()) != wanted.get(name) {
             fs::write(stage.join(name), bytes)
                 .and_then(|()| {
                     let file = fs::OpenOptions::new().write(true).open(stage.join(name))?;
@@ -368,8 +368,8 @@ fn prepare(
         }
     }
     let wanted = lower(wanted);
-    for (name, hash) in &current {
-        if wanted.get(name) != Some(hash) {
+    for (name, hash) in current {
+        if wanted.get(&name.to_lowercase()) != Some(hash) {
             patiently(|| check_free(&saves.join(name)))
                 .context(|| format!("{name} is in use by another program"))?;
         }
