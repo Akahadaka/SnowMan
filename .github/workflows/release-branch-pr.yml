@@ -35,14 +35,14 @@ jobs:
             exit 1
           fi
 
+      # develop gets the version too. Otherwise the next release would conflict with this one in every file that names it.
       - name: Create the branch, with the version in the app's files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$BRANCH"
           node .github/scripts/set-version.mjs "$VERSION"
           git diff --quiet || git commit -am "chore: set version to $VERSION"
-          git push origin "$BRANCH"
+          git push --atomic origin HEAD:develop "HEAD:refs/heads/$BRANCH"
 
       # A person opens the pull request: GitHub runs no checks for one that a workflow opens.
       - name: Link to the pull request

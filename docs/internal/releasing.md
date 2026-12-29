@@ -10,13 +10,17 @@ An update of `main` does two things:
 ## Making a release
 
 1. On GitHub: **Actions** > **Prepare Release Branch** > **Run workflow**, and type the version. This makes
-   `release/x.y.z` from `develop`.
+   `release/x.y.z` from `develop`, and gives both that version.
 2. The run's summary has a link. Open the pull request to `main` with it, and wait for the checks.
 3. Merge with a merge commit, not a squash. With a squash, the next release gets conflicts.
 4. The release is there after about half an hour. Install it once and start the game with it.
 
-For an urgent fix: branch `hotfix/x.y.z` from `main`, run `node .github/scripts/set-version.mjs x.y.z`, open a pull request to
-`main`, and bring the fix to `develop` too.
+Between steps 1 and 4, merge nothing into `develop` that changes `.github/workflows`. GitHub refuses a release from a workflow
+if those files differ between `main` and `develop`. If it happened, bring the same files to `main`. That starts the release again.
+
+For an urgent fix: branch `hotfix/x.y.z` from `main`, run `node .github/scripts/set-version.mjs x.y.z`, copy `.github/workflows` from
+`develop` if it differs, and open a pull request to `main`. After the release, merge `main` into `develop` and keep the
+version of `develop`. Without that, the next release gets conflicts.
 
 If a build fails, nothing is published. Repeat it with **Re-run failed jobs**, or merge a fix: the version still has no tag.
 

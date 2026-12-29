@@ -35,6 +35,17 @@ jobs:
             echo "v$VERSION is released already, so there is nothing to build." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # GitHub lets no workflow tag a commit whose workflow files differ from the default branch. Better to hear that
+      # now than after the build.
+      - name: Compare the workflow files with develop
+        if: steps.version.outputs.is_new == 'true'
+        run: |
+          git fetch --depth 1 origin develop
+          if ! git diff --quiet HEAD FETCH_HEAD -- .github/workflows; then
+            echo "::error::.github/workflows differs between main and develop. See docs/internal/releasing.md."
+            exit 1
+          fi
+
   build-artifacts:
     name: Build for Windows
     needs: version
@@ -86,7 +97,6 @@ jobs:
     needs: [version, build-artifacts]
     permissions:
       contents: write
-      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -111,8 +121,19 @@ jobs:
           gh release create "v$VERSION" artifacts/* \
             --target "$GITHUB_SHA" --title "SnowMan v$VERSION" --generate-notes
 
+  # A job of its own, so that it can be repeated: a release cannot be made twice.
+  update-website:
+    name: Offer the download on the website
+    runs-on: ubuntu-latest
+    needs: publish-release
+    permissions:
+      actions: write
+    steps:
       # The website looks up whether there is a release while it is built.
       - name: Build the website again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: gh workflow run website.yml --ref main
 
   bump-develop-version:
