@@ -12,9 +12,11 @@ import ownStyles from '../styles/cookie-choice.css?url';
 <meta name="google-tag-id" content={GOOGLE_TAG_ID} />
 
 <script>
-  import { acceptedCategory, run } from 'vanilla-cookieconsent';
+  import { acceptedCategory, eraseCookies, getCookie, run } from 'vanilla-cookieconsent';
 
   const tagId = document.querySelector<HTMLMetaElement>('meta[name="google-tag-id"]')!.content;
+  // Raise this when the website's part of the privacy page changes, so that everybody is asked again.
+  const REVISION = 1;
   const page = window as unknown as Record<string, unknown> & { dataLayer?: IArguments[] };
 
   // Google's tag wants the `arguments` object itself. It ignores a plain array.
@@ -42,9 +44,36 @@ import ownStyles from '../styles/cookie-choice.css?url';
     document.head.append(script);
   }
 
-  run({
-    // Raise this when the website's part of the privacy page changes, so that everybody is asked again.
-    revision: 1,
+  /** The tag would send once more, and set its cookies again, while the page goes away. */
+  function stopTag() {
+    page[`ga-disable-${tagId}`] = true;
+  }
+
+  // Tells the other open tabs that there is an answer. They read it from the cookie.
+  const otherTabs = new BroadcastChannel('cookie-choice');
+
+  /** The answer may have changed in another tab, or on a later page before the Back button brought this one back. */
+  function followAnswer(event?: Event) {
+    // An answer to an older question does not count, as for the library.
+    const isCurrent = getCookie('revision') === REVISION;
+    const isAccepted = isCurrent && Boolean(getCookie('categories')?.includes('analytics'));
+    if (isAccepted === acceptedCategory('analytics')) return;
+    if (!isAccepted) stopTag();
+    // A page that is being left is hidden too, and loading it again would undo that. It looks again when it is shown.
+    if (event?.type !== 'visibilitychange' || !document.hidden) location.reload();
+  }
+
+  // The library keeps the Tab key inside the question, although the page can be used. It listens further in than this.
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key === 'Tab') event.stopPropagation();
+    },
+    true,
+  );
+
+  await run({
+    revision: REVISION,
     categories: {
       analytics: {
         // A tag that has loaded cannot be unloaded, so the page has to load again without it.
@@ -54,10 +83,11 @@ import ownStyles from '../styles/cookie-choice.css?url';
     onConsent: () => {
       if (acceptedCategory('analytics')) loadTag();
     },
+    onFirstConsent: () => otherTabs.postMessage(null),
     onChange: () => {
       if (acceptedCategory('analytics')) loadTag();
-      // The tag would send once more, and set its cookies again, while the page goes away.
-      else page[`ga-disable-${tagId}`] = true;
+      else stopTag();
+      otherTabs.postMessage(null);
     },
     guiOptions: { consentModal: { layout: 'box', position: 'bottom right' } },
     language: {
@@ -78,5 +108,15 @@ import ownStyles from '../styles/cookie-choice.css?url';
         },
       },
     },
+  });
+
+  // A tag in another tab may have set them again after a Reject.
+  if (!acceptedCategory('analytics')) eraseCookies(/^_ga(_|$)/);
+
+  otherTabs.onmessage = followAnswer;
+  // Captured, to be earlier than Google's tag.
+  window.addEventListener('visibilitychange', followAnswer, true);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) followAnswer();
   });
 </script>

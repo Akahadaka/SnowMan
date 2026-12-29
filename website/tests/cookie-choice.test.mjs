@@ -1,13 +1,13 @@
 // Builds the site with a made-up Google tag id and checks the cookie choice in a real browser. This file plays Google:
-// the browser cannot reach any server. Needs Edge or Chrome, and playwright-core, which the website does not depend on.
-// Set PLAYWRIGHT_CORE to the path of its index.mjs if Node does not find it. Without it, the tests are skipped.
+// the browser cannot reach any server. Needs an installed Chrome or Edge: without one, the tests are skipped on a PC and
+// fail in CI.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
-import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright-core';
 import { SITE_URL } from '../src/site-details.mjs';
 
 const website = join(import.meta.dirname, '..');
@@ -19,8 +19,8 @@ const TYPES = {
   '.svg': 'image/svg+xml',
 };
 
-// Like Google's tag where it matters: it sets its cookies and sends once at the start and once more when the page goes
-// away, and does neither after it was disabled in the way that Google documents.
+// Like Google's tag where it matters: it sets its cookies and sends at the start, when the page is used, and when it goes
+// away. It does neither after it was disabled in the way that Google documents.
 const FAKE_TAG = `
   const report = () => {
     if (window['ga-disable-${TAG_ID}']) return;
@@ -30,24 +30,23 @@ const FAKE_TAG = `
     navigator.sendBeacon('https://region1.google-analytics.com/g/collect');
   };
   report();
-  addEventListener('pagehide', report);
+  for (const event of ['pagehide', 'pageshow', 'visibilitychange', 'scroll']) {
+    addEventListener(event, report);
+  }
 `;
 
 async function launchBrowser() {
-  const path = process.env.PLAYWRIGHT_CORE;
-  const playwright = await import(path ? pathToFileURL(path).href : 'playwright-core').catch(
-    (error) => {
-      if (path) throw error;
-    },
-  );
-  if (!playwright) return undefined;
   const args = [
     '--host-resolver-rules=MAP * ~NOTFOUND',
     // The banner is not shown to automated browsers.
     '--disable-blink-features=AutomationControlled',
   ];
+  // Playwright switches off the memory from which the Back button of a normal browser brings pages back.
+  const ignoreDefaultArgs = ['--disable-back-forward-cache'];
   for (const channel of ['chrome', 'msedge']) {
-    const browser = await playwright.chromium.launch({ channel, args }).catch(() => undefined);
+    const browser = await chromium
+      .launch({ channel, args, ignoreDefaultArgs })
+      .catch(() => undefined);
     if (browser) return browser;
   }
   return undefined;
@@ -74,7 +73,8 @@ const looksOf = (locator) =>
   });
 
 const browser = await launchBrowser();
-const skip = browser ? false : 'playwright-core or a browser is missing';
+if (!browser && process.env.CI) throw new Error('Chrome or Edge is missing');
+const skip = browser ? false : 'Chrome or Edge is missing';
 
 describe('the cookie choice', { skip }, () => {
   let site;
@@ -84,6 +84,7 @@ describe('the cookie choice', { skip }, () => {
 
   const banner = () => page.locator('#cc-main .cm');
   const button = (name) => banner().getByRole('button', { name, exact: true });
+  const settings = () => page.getByRole('button', { name: 'Cookie settings' });
   const isTag = (address) => address.startsWith('https://www.googletagmanager.com/');
   const analyticsCookies = async () =>
     (await context.cookies()).map(({ name }) => name).filter((name) => name.startsWith('_ga'));
@@ -185,7 +186,7 @@ describe('the cookie choice', { skip }, () => {
   it('removes the cookies and stops after a later Reject', async () => {
     await open('/docs/');
     await answer('Accept');
-    await page.getByRole('button', { name: 'Cookie settings' }).click();
+    await settings().click();
     await settle();
     foreign.length = 0;
     const reloaded = page.waitForEvent('load');
@@ -196,10 +197,110 @@ describe('the cookie choice', { skip }, () => {
     await assertNothingOfGoogle();
   });
 
+  it('stays without Google when the Back button brings a page back after a Reject', async () => {
+    await open('/docs/');
+    await answer('Accept');
+    await open('/privacy/');
+    await settings().click();
+    await settle();
+    await answer('Reject');
+    foreign.length = 0;
+    await page.evaluate(() => history.back());
+    await settle();
+    assert.equal(new URL(page.url()).pathname, '/docs/');
+    await page.mouse.wheel(0, 200);
+    await settle();
+    await assertNothingOfGoogle();
+  });
+
+  it('checks the answer again in a page that the browser has kept in memory', async () => {
+    await page.addInitScript(() => {
+      addEventListener('pageshow', (event) => {
+        if (event.persisted) sessionStorage.setItem('kept', 'yes');
+      });
+    });
+    await open('/docs/');
+    await answer('Accept');
+    await open('/privacy/');
+    // Unlike a Reject, this sends no message, for which Chrome would throw the page in memory away.
+    await context.clearCookies();
+    await page.evaluate(() => history.back());
+    await settle();
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('kept')), 'yes');
+    assert.ok(await banner().isVisible());
+    assert.deepEqual(await analyticsCookies(), []);
+    foreign.length = 0;
+    await page.mouse.wheel(0, 200);
+    await settle();
+    await assertNothingOfGoogle();
+  });
+
+  it('stops in other open tabs after a later Reject', async () => {
+    await open('/docs/');
+    await answer('Accept');
+    const other = page;
+    page = await context.newPage();
+    await open('/privacy/');
+    await settings().click();
+    await settle();
+    await answer('Reject');
+    foreign.length = 0;
+    page = other;
+    await page.mouse.wheel(0, 200);
+    await settle();
+    await assertNothingOfGoogle();
+  });
+
+  it('can be rejected in a tab that was open during an Accept in another one', async () => {
+    await open('/docs/');
+    await answer('Reject');
+    const other = page;
+    page = await context.newPage();
+    await open('/privacy/');
+    await settings().click();
+    await answer('Accept');
+    page = other;
+    await page.bringToFront();
+    await settings().click();
+    await settle();
+    await answer('Reject');
+    foreign.length = 0;
+    await open('/docs/');
+    await assertNothingOfGoogle();
+  });
+
+  it('removes cookies of Google that were left behind', async () => {
+    const leftOver = ['_ga', '_ga_TEST000000'].map((name) => {
+      return { name, value: '1', domain: `.${new URL(SITE_URL).hostname}`, path: '/' };
+    });
+    await context.addCookies(leftOver);
+    await open('/docs/');
+    await assertNothingOfGoogle();
+    await answer('Reject');
+    await context.addCookies(leftOver);
+    await open('/privacy/');
+    await assertNothingOfGoogle();
+  });
+
+  it('asks again after a new revision, and the page can be used meanwhile', async () => {
+    await open('/docs/');
+    await answer('Accept');
+    const own = (await context.cookies()).find(({ name }) => name === 'cc_cookie');
+    const older = { ...JSON.parse(decodeURIComponent(own.value)), revision: 0 };
+    await context.addCookies([{ ...own, value: encodeURIComponent(JSON.stringify(older)) }]);
+    foreign.length = 0;
+    await open('/docs/');
+    assert.ok(await banner().isVisible());
+    await page.locator('.site-footer').getByRole('link', { name: 'Privacy' }).click();
+    await settle();
+    assert.equal(new URL(page.url()).pathname, '/privacy/');
+    await assertNothingOfGoogle();
+  });
+
   it('can be accepted later from the footer', async () => {
     await open('/docs/');
     await answer('Reject');
-    await page.getByRole('button', { name: 'Cookie settings' }).click();
+    await settings().click();
     await answer('Accept');
     assert.equal(foreign.filter(isTag).length, 1);
   });
@@ -222,12 +323,37 @@ describe('the cookie choice', { skip }, () => {
     await assertNothingOfGoogle();
   });
 
-  for (const colorScheme of ['light', 'dark']) {
-    it(`has two equal, readable buttons in the ${colorScheme} theme`, async () => {
-      await page.emulateMedia({ colorScheme });
+  for (const key of ['Tab', 'Shift+Tab']) {
+    it(`lets the keyboard leave the question with ${key}`, async () => {
       await open('/docs/');
+      const isInBanner = () =>
+        banner().evaluate((element) => element.contains(document.activeElement));
+      const isOnPage = () =>
+        page.evaluate(() => document.activeElement.matches('body *:not(#cc-main *)'));
+      for (let presses = 0; presses < 8 && !(await isOnPage()); presses++) {
+        await page.keyboard.press(key);
+      }
+      assert.ok(await isOnPage());
+      assert.ok(await banner().isVisible());
+
+      await answer('Reject');
+      await settings().press('Enter');
+      await settle();
+      assert.ok(await isInBanner(), '"Cookie settings" moves the focus to the question');
+    });
+  }
+
+  const looks = ['light', 'dark'].flatMap((theme) => [
+    [theme, '/'],
+    [theme, '/docs/'],
+  ]);
+  for (const [colorScheme, path] of looks) {
+    it(`has two equal, readable buttons on ${path} in the ${colorScheme} theme`, async () => {
+      await page.emulateMedia({ colorScheme });
+      await open(path);
       if (process.env.SCREENSHOTS) {
-        await page.screenshot({ path: join(process.env.SCREENSHOTS, `banner-${colorScheme}.png`) });
+        const file = `banner-${path === '/' ? 'landing' : 'docs'}-${colorScheme}.png`;
+        await page.screenshot({ path: join(process.env.SCREENSHOTS, file) });
       }
       const accept = await looksOf(button('Accept'));
       assert.deepEqual(await looksOf(button('Reject')), accept);

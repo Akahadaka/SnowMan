@@ -74,21 +74,29 @@ as the number of starts per country, stay.
 
 Turn it off in the notice, or at any time under **Settings** > **Usage data**. SnowMan then starts no new message. One
 that is already on its way may still arrive. SnowMan also deletes your id from its files, and shows it to you until you
-close SnowMan.
+close SnowMan or switch usage data on again. Copy it first if you want old data deleted.
 
 To have data deleted that was already sent, send that id to the address above. We cannot find your data without it. We
 delete what Google Analytics holds for the id, answer you, and delete your email. Google can take a while to finish, and
 totals stay. Depending on where you live, you may also have the right to a copy of your data, or to complain to your data
 protection authority.
 
-Uninstalling SnowMan stops the sending. The id stays on your PC, unless you choose to delete the application data while
-you uninstall. Data that was already sent is not deleted.
+Uninstalling SnowMan stops the sending. The id stays on your PC, in the file `usage.json` in the folder
+`%APPDATA%\com.akahadaka.snowman`. If you installed SnowMan with the `.exe` setup, you can choose to delete the
+application data while you uninstall. That also deletes the mods, profiles and copies of saves in the same folder. The
+`.msi` does not offer it. In both cases you can delete just the file yourself. Data that was already sent is not deleted.
 
-### mod.io
+### The list of mods, and mod.io
 
-SnowMan also talks to [mod.io](https://mod.io), for the list of online mods, their pictures and downloads, and to sign
-you in if you want that. mod.io receives your IP address, and your email address if you sign in with it. The switch for
-usage data does not change this. See the [privacy policy of mod.io](https://mod.io/privacy).
+The switch for usage data does not change what follows. SnowMan needs it to show and install online mods.
+
+- **The list of online mods**, and the details of a mod, come from files that we keep in Google Cloud Storage. Google
+  receives your IP address and which file SnowMan asks for. We do not collect that.
+- **Downloads and pictures** come from [mod.io](https://mod.io) itself, which receives your IP address.
+- **With your own mod.io key or a sign-in**, SnowMan asks mod.io for the list and the details instead, and sends the key
+  or the sign-in along. If you sign in by email, mod.io also receives your email address.
+
+See the [privacy policy of mod.io](https://mod.io/privacy).
 
 ## The website
 

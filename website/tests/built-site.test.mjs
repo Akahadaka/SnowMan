@@ -196,6 +196,10 @@ describe('the built site', () => {
       assert.equal(/first release/i.test(root.querySelector('main')?.text ?? ''), !HAS_RELEASE);
     });
 
+    it('does not ask for a key, because browsing needs none', () => {
+      assert.doesNotMatch(root.querySelector('main').text, /API key/i);
+    });
+
     it('says that SnowMan is unofficial', () => {
       assert.match(root.querySelector('body').text, /not affiliated/);
     });

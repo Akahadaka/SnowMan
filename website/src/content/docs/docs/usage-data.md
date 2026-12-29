@@ -10,8 +10,8 @@ what to improve. **It is on unless you turn it off.**
 
 SnowMan tells you about it in a notice at the bottom of the window:
 
-- **Turn off**: nothing is sent.
-- **Keep on**: SnowMan sends usage data from its next start on.
+- **Turn off**: nothing more is sent.
+- **Keep on**: it stays on, and the notice goes away.
 - **If you do nothing, it stays on.** Nothing is sent while you see the notice for the first time. SnowMan starts sending
   the next time it runs, and shows the notice again until you answer.
 
@@ -29,7 +29,8 @@ yourself from the source code.
 
 Data that was already sent is stored under a random id. **Settings** > **Usage data** shows it, once there is one.
 
-1. Copy the id. When you turn usage data off, SnowMan deletes it, and shows the old one only until you close SnowMan.
+1. Copy the id first. When you turn usage data off, SnowMan deletes it, and shows the old one only until you close
+   SnowMan or switch usage data on again.
 2. Send it to the email address on the [privacy page](/privacy/). Do not put it in a GitHub issue, where everybody can
    read it.
 

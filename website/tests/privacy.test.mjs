@@ -26,12 +26,12 @@ describe('privacy', () => {
     assert.match(read('privacy/index.html'), /uses no analytics cookies/);
   });
 
-  it('is linked at the bottom of every page that has the footer', () => {
-    const footers = globSync('**/*.html', { cwd: dist })
-      .map((file) => parse(read(file)).querySelector('.site-footer'))
-      .filter(Boolean);
-    assert.ok(footers.length > 0);
-    assert.ok(footers.every((footer) => footer.querySelector('a[href="/privacy/"]')));
+  it('is linked at the bottom of every page, with "Cookie settings" if there is an id', () => {
+    for (const file of globSync('**/*.html', { cwd: dist })) {
+      const footer = parse(read(file)).querySelector('.site-footer');
+      assert.ok(footer?.querySelector('a[href="/privacy/"]'), file);
+      assert.equal(/Cookie settings/.test(footer.text), !!GOOGLE_TAG_ID, file);
+    }
   });
 
   describe('the page', () => {
@@ -54,6 +54,26 @@ describe('privacy', () => {
       const parts = page.querySelectorAll('h2').map((heading) => heading.text.trim());
       assert.ok(parts.includes('The app'));
       assert.ok(parts.includes('The website'));
+    });
+
+    it('says where the list of mods comes from', () => {
+      assert.match(text, /Google Cloud Storage/);
+    });
+
+    it('says how to remove the id after uninstalling', () => {
+      assert.ok(text.includes('%APPDATA%\\com.akahadaka.snowman'));
+      assert.match(text, /\.msi/);
+    });
+
+    it('says what the cookie with the answer holds', { skip: !GOOGLE_TAG_ID }, () => {
+      assert.match(text, /cc_cookie.*random number that the website does not use/);
+    });
+
+    it('says that switching on again also removes the old id', () => {
+      const guide = parse(read('docs/usage-data/index.html')).querySelector('main').text;
+      for (const words of [text, guide.replace(/\s+/g, ' ')]) {
+        assert.match(words, /until you close SnowMan or switch usage data on again/);
+      }
     });
 
     it('makes no promise that the design does not keep', () => {
