@@ -40,6 +40,9 @@
           (input)="typeName(nameField.value)"
         />
       </label>
+      @for (line of preparation(); track line) {
+        <p class="text-sm">{{ line }}</p>
+      }
       <section aria-labelledby="shared-mods">
         <h3 id="shared-mods" class="text-sm font-semibold">{{ summary() }}</h3>
         <ul
@@ -71,9 +74,6 @@
       <p class="text-sm">
         This makes a new profile. Your other profiles keep the versions they have.
       </p>
-      @for (line of preparation(); track line) {
-        <p class="text-sm">{{ line }}</p>
-      }
     }
 
     @if (isImporting()) {

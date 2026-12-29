@@ -10,6 +10,7 @@
         [page]="form.page()"
         [error]="form.pageError()"
         [isReadOnly]="isImporting()"
+        [isLaterPossible]="true"
         (pageChange)="form.setPage($event)"
         (checked)="form.checkPage()"
       />

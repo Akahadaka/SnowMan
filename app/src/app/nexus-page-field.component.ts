@@ -7,12 +7,14 @@ import {
   viewChild,
 } from '@angular/core';
 
-/** The address of a mod's page on Nexus Mods. Can be left empty. */
+/** The address of a mod's page on Nexus Mods. */
 @Component({
   selector: 'app-nexus-page-field',
   template: `
     <label class="form-control">
-      <span class="label label-text">Page on Nexus Mods (optional)</span>
+      <span class="label label-text"
+        >Page on Nexus Mods{{ isLaterPossible() ? ' (optional)' : '' }}</span
+      >
       <input
         #field
         type="text"
@@ -31,9 +33,11 @@ import {
         (change)="checked.emit()"
       />
     </label>
-    <p id="nexus-page-hint" class="mt-1 text-xs text-base-content/70">
-      Only if you downloaded it from Nexus Mods. You can add it later.
-    </p>
+    @if (isLaterPossible()) {
+      <p id="nexus-page-hint" class="mt-1 text-xs text-base-content/70">
+        Only if you downloaded it from Nexus Mods. You can add it later.
+      </p>
+    }
     <p id="nexus-page-error" class="mt-1 break-words text-sm text-error" role="alert">
       {{ error() }}
     </p>
@@ -44,6 +48,8 @@ export class NexusPageFieldComponent {
   readonly page = input.required<string>();
   readonly error = input('');
   readonly isReadOnly = input(false);
+  /** Says that the player need not fill it in now. */
+  readonly isLaterPossible = input(false);
   readonly pageChange = output<string>();
   /** The player has finished the address. */
   readonly checked = output<void>();

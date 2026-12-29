@@ -65,7 +65,7 @@ describe('describePreparation', () => {
       shared({ status: 'samePage', page: PAGE }),
     ]);
     expect(first).toBe(
-      '2 mods have to be fetched by hand. For the same order and options, get them first with Import a file, then come back to this code. They are also added to the profile that is open now; take them out of it afterwards.',
+      '2 mods have to be fetched by hand. For the same order and options, get them first with “Import file” on the Installed page, then come back to this code. They are also added to the profile that is open now; take them out of it afterwards.',
     );
     expect(others).toEqual([]);
   });

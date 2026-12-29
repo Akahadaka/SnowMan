@@ -53,7 +53,7 @@ export class ProfileImportDialogComponent {
     const mods = this.preview()?.mods ?? [];
     const details = STATUS_ORDER.map((status) => ({
       count: mods.filter((mod) => mod.status === status).length,
-      label: STATUS_LABELS[status].toLowerCase(),
+      label: (status === 'samePage' ? 'from the same page' : STATUS_LABELS[status]).toLowerCase(),
     }))
       .filter(({ count }) => count > 0)
       .map(({ count, label }) => `${count} ${label}`)

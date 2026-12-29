@@ -36,7 +36,7 @@ export function describePreparation(mods: readonly SharedModPreview[]): string[]
   const have = missing.length > 1 ? 'have' : 'has';
   const [them, They] = missing.length > 1 ? ['them', 'They are'] : ['it', 'It is'];
   const lines = [
-    `${pluralise(missing.length, 'mod')} ${have} to be fetched by hand. For the same order and options, get ${them} first with Import a file, then come back to this code. ${They} also added to the profile that is open now; take ${them} out of it afterwards.`,
+    `${pluralise(missing.length, 'mod')} ${have} to be fetched by hand. For the same order and options, get ${them} first with “Import file” on the Installed page, then come back to this code. ${They} also added to the profile that is open now; take ${them} out of it afterwards.`,
   ];
   if (missing.some((mod) => !mod.page)) {
     lines.push('Ask the other player for the files of mods that have no link.');
