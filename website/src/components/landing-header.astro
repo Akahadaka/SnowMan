@@ -66,7 +66,7 @@ import { REPOSITORY_URL } from '../site-details.mjs';
     display: flex;
     align-items: center;
     gap: 1.25rem;
-    height: 4.25rem;
+    min-height: 4.25rem;
   }
 
   .brand {
@@ -116,5 +116,26 @@ import { REPOSITORY_URL } from '../site-details.mjs';
 
   button:hover {
     background: var(--deep);
+  }
+
+  @media (max-width: 400px) {
+    .wrap {
+      flex-wrap: wrap;
+    }
+
+    .wrap,
+    nav {
+      gap: 0.75rem;
+    }
+
+    .brand {
+      gap: 0.4rem;
+      font-size: 1.0625rem;
+    }
+
+    .brand img {
+      width: 28px;
+      height: 28px;
+    }
   }
 </style>

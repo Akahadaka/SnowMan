@@ -23,7 +23,7 @@ export interface Tracks {
 
 const STEPS = 400;
 /** The length of one piece of tread, in tyre widths. */
-const TREAD_LENGTH = 0.33;
+export const TREAD_LENGTH = 0.33;
 const SNOW_SIZES = 8;
 /** Where the snow has covered everything. The tracks end there. */
 const SNOWED_OVER = 0.92;

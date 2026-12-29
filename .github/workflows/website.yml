@@ -24,6 +24,11 @@ on:
 permissions:
   contents: read
 
+# For the whole run, so that an older commit that builds more slowly does not replace a newer one.
+concurrency:
+  group: website-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     name: Website Test and Build
@@ -62,7 +67,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Deploying is a job of its own, so that no code of an npm package runs with the right to deploy.
+  # Deploying is a job of its own, so that the website's own npm packages never run with the right to deploy.
+  # Only firebase-tools does.
   preview:
     name: Preview
     needs: build
@@ -78,9 +84,6 @@ jobs:
       id-token: write
       checks: write
       pull-requests: write
-    concurrency:
-      group: website-preview-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -117,8 +120,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    concurrency:
-      group: website-live
     steps:
       - name: Checkout
         uses: actions/checkout@v4

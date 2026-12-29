@@ -35,6 +35,8 @@ After the first release, set `HAS_RELEASE` to `true`. If the address changes, `S
   our own files.
 - Free transfer is limited to about 360 MB a day, and going over it takes the site offline. Keep pictures small. The tests have limits.
 - Firebase blocks `.exe` files without billing. Installers belong on GitHub Releases.
+- Files in `/_astro/` have names that change with their content, yet are cached for a day only. Firebase sends the same header
+  with a 404 in that folder, so a longer time would keep a page broken for somebody who asked for a file between two deploys.
 - A deploy replaces the whole site. Data that something else publishes cannot be on the same Hosting site.
 
 ## Deploying
@@ -47,6 +49,9 @@ and the live site from one branch, once these repository variables exist:
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | `projects/846637249625/locations/global/workloadIdentityPools/github/providers/snowman` |
 | `GCP_DEPLOY_ACCOUNT` | `website-deploy@snowrunner-mod-manager.iam.gserviceaccount.com` |
 | `WEBSITE_LIVE_BRANCH` | `develop` or `main` |
+
+Setting the variables deploys nothing by itself. Choose **Re-run all jobs** on the latest Website run of the live branch, or push a
+change of the website.
 
 GitHub proves to Google which repository a workflow runs in, so no key is stored. The account can only deploy Hosting. Google
 has no role for previews alone, so a workflow on any branch of this repository could also deploy the live site.
@@ -64,6 +69,7 @@ gcloud iam workload-identity-pools providers create-oidc snowman --location glob
   --attribute-mapping 'google.subject=assertion.sub,attribute.repository_id=assertion.repository_id' `
   --attribute-condition "assertion.repository_id == '1217798100'"
 gcloud iam service-accounts create website-deploy --project $project
+Start-Sleep 60  # A new account is not known everywhere at once.
 foreach ($role in 'firebasehosting.admin', 'serviceusage.serviceUsageConsumer', 'serviceusage.apiKeysViewer') {
   gcloud projects add-iam-policy-binding $project --member "serviceAccount:$account" --role "roles/$role" --condition None
 }

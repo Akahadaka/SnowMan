@@ -1,9 +1,9 @@
 ---
 // One of the game's packages before, during and after a modded session.
 const rows = [
-  { when: 'Before', what: 'The game’s own content', hasMods: false, isChecked: false },
-  { when: 'You play', what: 'The same content', hasMods: true, isChecked: false },
-  { when: 'You quit', what: 'The same content', hasMods: false, isChecked: true },
+  { when: 'Before', what: 'The game’s own content', hasMods: false, isCut: false },
+  { when: 'You play', what: 'The same content', hasMods: true, isCut: false },
+  { when: 'You quit', what: 'The same content', hasMods: false, isCut: true },
 ];
 ---
 
@@ -12,12 +12,12 @@ const rows = [
     <b>A .pak file of the game</b> <span>Old length</span>
   </figcaption>
   <ol role="list">
-    {rows.map(({ when, what, hasMods, isChecked }) => (
+    {rows.map(({ when, what, hasMods, isCut }) => (
       <li>
         <span class="when">{when}</span>
         <span class="own">{what}</span>
         {hasMods && <span class="mods">Your mods</span>}
-        {isChecked && <span class="checked">Cut and checked</span>}
+        {isCut && <span class="cut">Cut back</span>}
       </li>
     ))}
   </ol>
@@ -76,7 +76,7 @@ const rows = [
 
   .own,
   .mods,
-  .checked {
+  .cut {
     display: flex;
     align-items: center;
     height: 100%;
@@ -96,7 +96,15 @@ const rows = [
     font-weight: 700;
   }
 
-  .checked {
+  .cut {
     color: var(--soft);
+  }
+
+  /* High contrast mode of Windows leaves out the colours. */
+  @media (forced-colors: active) {
+    .own,
+    .mods {
+      border: 1px solid;
+    }
   }
 </style>

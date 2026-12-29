@@ -22,7 +22,7 @@ const listFiles = (folder) =>
 function fileFor(pathname) {
   const path = decodeURIComponent(pathname).slice(1);
   const file = path === '' || path.endsWith('/') ? `${path}index.html` : path;
-  return existsSync(join(dist, file)) ? file : undefined;
+  return statSync(join(dist, file), { throwIfNoEntry: false })?.isFile() ? file : undefined;
 }
 
 /** Everything that an element refers to. */
@@ -89,7 +89,7 @@ describe('the built site', () => {
         .map((address) => `${file}: ${address}`),
     );
     const styles = files
-      .filter((file) => file.endsWith('.css'))
+      .filter((file) => /\.(css|html)$/.test(file))
       .filter((file) => /(url\(|@import)\s*["']?(https?:)?\/\//.test(read(file)));
     assert.deepEqual([...foreign, ...styles], []);
   });

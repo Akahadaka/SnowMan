@@ -344,6 +344,7 @@ const address = new URL(Astro.url.pathname, Astro.site).href;
 
   .strip-tracks {
     left: 50%;
+    margin-top: 3rem;
     margin-left: -195px;
   }
 
@@ -425,7 +426,8 @@ const address = new URL(Astro.url.pathname, Astro.site).href;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  @media (max-width: 1099px) {
+  /* In em, because larger text needs the narrow layout sooner. */
+  @media (max-width: 68.7em) {
     .wide-only {
       display: none;
     }
@@ -448,7 +450,7 @@ const address = new URL(Astro.url.pathname, Astro.site).href;
 
     .app {
       position: relative;
-      padding-top: 9rem;
+      padding-top: 11.5rem;
     }
 
     .explanation {
@@ -468,6 +470,13 @@ const address = new URL(Astro.url.pathname, Astro.site).href;
 
     main > .start {
       padding-block: 3.5rem;
+    }
+  }
+
+  /* The narrow drawing does not reach the edge of a wide window. */
+  @media (min-width: 1100px) {
+    .strip-tracks {
+      display: none;
     }
   }
 

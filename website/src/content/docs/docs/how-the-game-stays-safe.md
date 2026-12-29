@@ -4,10 +4,12 @@ description: What SnowMan changes in the game for a modded session, and how it u
 ---
 
 SnowMan changes the game only for as long as you play with mods. Between sessions the game's files are the ones that
-Steam or Epic installed, so starting the game without SnowMan simply gives you the game without mods.
+Steam or Epic installed, so starting the game without SnowMan gives you the game without SnowMan's mods.
+Mods that you switched on in the game itself stay on.
 
-There is one exception, and it is off unless you choose it: with **Start with the game from Epic**, SnowMan keeps a small
-[starter file](/docs/going-back-to-a-save/#copy-saves-whenever-you-play) in the game's folder.
+SnowMan itself leaves something in the game's folder only if you choose it: with **Start with the game from Epic** it keeps
+[two small files](/docs/going-back-to-a-save/#copy-saves-whenever-you-play) there. Files that a mod with program code writes
+itself, such as its log, stay too.
 
 ## What happens in a modded session
 
@@ -16,9 +18,11 @@ There is one exception, and it is off unless you choose it: with **Start with th
 2. **It writes down what it is about to do.** The list says how long each game package was, and names every file that will
    be added or replaced.
 3. **It adds, and does not rewrite.** The game keeps its content in large `.pak` files. SnowMan adds the changed files at
-   the end of a package and leaves the original part as it is.
-4. **It undoes it all when you quit.** Each package is cut back to its old length and checked. Files that were added
-   beside the game are removed, and files that were replaced are put back.
+   the end of a package and leaves the original part as it is. Truck and map mods (`.pak`) go into the game's Mods folder
+   instead, and are switched on in the game's profile file.
+4. **It undoes it all when you quit.** SnowMan checks that each package is still the one it changed, and cuts it back
+   to its old length. Files that it added are removed, and files that it replaced are put back. So are the Mods folder and
+   the profile file.
 
 ## If something interrupts it
 
@@ -32,8 +36,8 @@ If a file cannot be restored, for example because the game is still open, SnowMa
 
 - **A package that the store updated in the meantime.** It no longer holds your mods, so SnowMan does not touch it.
 - **Program files that are no longer the ones SnowMan put there.** An update may have brought them.
-- **Your saves.** The game writes those itself, with or without mods. SnowMan
-  [keeps copies](/docs/going-back-to-a-save/), so that you can go back.
+- **Your saves,** unless you ask it to [go back to one](/docs/going-back-to-a-save/). The game writes them itself, with or
+  without mods, and SnowMan keeps copies.
 
 ## What it cannot protect you from
 

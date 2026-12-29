@@ -1,5 +1,5 @@
 ---
-import { drawTracks, type TrackOptions } from './tyre-tracks';
+import { drawTracks, TREAD_LENGTH, type TrackOptions } from './tyre-tracks';
 
 interface Props extends TrackOptions {
   /** Names the drawing. It has to be unique on the page. */
@@ -12,8 +12,8 @@ const { id, width, height, ...options } = Astro.props;
 const { beds, treads, snow } = drawTracks(options);
 const { tyreWidth } = options;
 
-// One piece of tread, in half tyre widths: [along, across]. The other half of the tyre is its mirror image.
-const PERIOD = 0.66;
+// One piece of tread, in half tyre widths: [along, across]. The lugs are drawn to fit TREAD_LENGTH. The other half of the tyre is its mirror image.
+const PERIOD = TREAD_LENGTH * 2;
 const LUGS = [
   [
     [0, -0.04],
@@ -102,5 +102,12 @@ const outline = (scale: number) =>
     fill: none;
     stroke: var(--snow);
     stroke-linecap: round;
+  }
+
+  /* Fresh snow has the colour of the page, which high contrast mode of Windows takes away. */
+  @media (forced-colors: active) {
+    .tracks {
+      display: none;
+    }
   }
 </style>
