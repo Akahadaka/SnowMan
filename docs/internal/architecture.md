@@ -6,7 +6,7 @@ change both together.
 
 | Module | Job |
 |---|---|
-| `lib.rs` | Tauri commands, one instance only, no exit during a modded session |
+| `lib.rs` | Tauri commands, one instance only, the window, and when the program ends |
 | `app.rs` | Ties the rest together; testable without a window |
 | `library.rs` | Settings, profiles, mods, profile codes (`state.json`) |
 | `installations.rs` | The list of installations: merging what is found, switching, names |
@@ -19,6 +19,12 @@ change both together.
 | `deploy.rs`, `pak.rs` | Prepares, applies and restores a session |
 | `logs.rs` | Finds and reads the logs of SnowMan, of mods and of the game |
 | `profile_config.rs` | Switches mod.io paks on in the game's own `user_profile.cfg` |
+| `save_folder.rs` | Which file belongs to which save slot; checks and labels a save |
+| `save_store.rs` | Stores copies of saves, each distinct file once; decides which copies stay |
+| `save_manager.rs` | Going back to a copy, and finishing it after a crash |
+| `save_list.rs` | What the Saves page shows of each copy |
+| `save_watch.rs` | The part of `App` that connects saves with games and sessions |
+| `unattended.rs` | When SnowMan without a window may quit; starting with the game or Windows |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 
 ## How a mod is installed
@@ -74,6 +80,33 @@ no existing plan is replaced, because an incomplete look could switch mods off. 
 `incomplete` and analysed again once every pak can be read.
 
 Save backups go to `backups/saves/<store>-<account>`, 10 in each.
+
+## Copies of saves
+
+The design and its reasons are in [spec 14](../../plan/spec-14-save-manager.md). In short:
+
+- `App::watch_saves` runs in a thread of its own and calls `look_after_saves` every 2 seconds. It compares sizes and times,
+  waits until a slot has been quiet for 3 seconds, and copies it. Copies made by themselves must be whole; the one
+  made before going back is taken as it is.
+- "Go back" means a save, "restore" means the game's own files. Keep the words apart, in code and in the UI.
+- **The game reads its saves once, about 45 seconds after it starts.** Swapping files under a running game does nothing, and
+  the game overwrites them. So `save_manager::go_back` only runs when the game is closed, the session is over and 30
+  seconds have passed for the store's upload.
+- `going-back.json` is the journal of a swap. If it exists, nothing is started and that slot is not copied until `recover`
+  has finished. At start-up it comes before the mod session is recovered.
+- `removed.json` lists the map files that a swap removed. Steam downloads those again right before the game starts, so
+  they are removed once more when the game appears, if their contents are the same.
+- Locks are taken in the order `files`, `saves.work`, `board`. `board` is what the UI is shown, and is only held briefly.
+- `user_profile` is never written by the save manager: the session owns it.
+
+## The window, and when the program ends
+
+Closing the window destroys it, but `App` goes on while a game runs, a session is open or saves are being copied or put
+back. `quit_when_done` asks `Unattended::may_quit` every few seconds. A second start opens the window of the first.
+
+`SnowMan.exe --background` starts without a window and gives up after 10 minutes without a game. `--stay`, used for
+starting with Windows, never gives up. The Steam launch option runs through `cmd`, so that the game also starts
+when SnowMan was removed.
 
 ## Finding the game
 
@@ -156,7 +189,7 @@ never white while WebView2 loads. Its colours must equal `base-100` in `tailwind
 
 ```sh
 cd app
-npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering
 npx tauri dev              # the real app
 npm test && npm run lint && npm run format:check
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings

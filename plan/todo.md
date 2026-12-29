@@ -11,15 +11,10 @@ Nothing open. (Steam library folders are scanned since iteration 13.)
 
 ## Save Management
 
-- **Add save file versioning and rollback history**
-  Track timestamped versions of backed-up save data so users can inspect and
-  restore older save states, not just the most recent backup. This would allow
-  safer experimentation with profiles and deployments when mod changes affect
-  game progression or save compatibility. Extend this to watch the active save
-  directory while the game is running, detect periodic save-file updates
-  (roughly every 10 minutes), and keep a rolling version history automatically
-  after launch.
-  _Raised during Iteration 07._
+- **Start with the game from Epic**
+  A small DLL beside `SnowRunner.exe` that only starts SnowMan. Needs checks in the real game first, see section 8 of
+  spec 14.
+  _Raised during Iteration 14._
 
 ## mod.io Metadata and Updates
 

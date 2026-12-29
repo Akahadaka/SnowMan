@@ -313,7 +313,7 @@ export class FakeSaves {
     const hasSteam = this.getState().installations.some((game) => game.store === 'steam');
     return {
       steamLaunchOption: hasSteam
-        ? 'cmd /c start "" "C:\\Users\\driver\\AppData\\Local\\SnowMan\\SnowMan.exe" --background & %command%'
+        ? 'cmd /c (if exist "C:\\Users\\driver\\AppData\\Local\\SnowMan\\SnowMan.exe" start "" "C:\\Users\\driver\\AppData\\Local\\SnowMan\\SnowMan.exe" --background) & %command%'
         : '',
       isStartedWithWindows: this.isStartedWithWindows,
     };
