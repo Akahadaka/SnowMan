@@ -293,6 +293,11 @@ Built in the three steps above. All criteria that can be tested without Nexus an
 
 - The two texts were checked again with the finished code, on the official DLLs of ReShade 5.9.2 and 6.9.1.
 - The dialogs were tried in a browser with the pretend backend, by keyboard: `e2e/fake.mjs` in the planning repo.
+- The real app was tried on made-up data, without a session: importing, replacing, changing a page, the warning about
+  ReShade when its file changes, and a shared code with and without the mod: `e2e/real.mjs` in the planning repo.
+- The warning about ReShade asks the code that settles loaders in a session, as a newer own ReShade stays in place.
+- A shared mod with neither page nor checksum can never be recognised. SnowMan says so, instead of advising to import
+  the code again.
 - **Not done (AC-13):** no mod from Nexus was imported, as downloading needs an account, and no add-on ran in the real
   game. The file lists in the tests are those that Nexus shows for the three mods.
 - The advice about files to fetch is above the list of mods in the import dialog, not above its button: below the list
