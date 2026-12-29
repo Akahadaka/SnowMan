@@ -304,7 +304,12 @@ Built in the three steps above. All criteria that can be tested without Nexus an
   warning: the normal build skipped the add-on, the full one loaded it. All files were put back.
 - That download showed how Nexus names files now (`<name> <mod> <version> <time>Z <code>.zip`). SnowMan leaves the
   technical end out of the mod's name.
-- **Not done (AC-13):** no add-on from Nexus was tried, and none of this ran in the real game.
+- The same sessions with Luma 0.5.4 from Nexus: the normal build of ReShade skipped it, the full one loaded it, also beside
+  SnowRunner Radio.
+- Luma compiles its shaders into its folder `Luma`. These `.cso` files stay in the game's folder after a session, as
+  SnowMan only removes a folder of its own when it is empty. That is so for every mod that makes files. The game's own files
+  are all put back.
+- **Not done (AC-13):** none of this ran in the real game.
   The file lists in the tests are those that Nexus shows for the three mods.
 - The advice about files to fetch is above the list of mods in the import dialog, not above its button: below the list
   it was out of sight.
