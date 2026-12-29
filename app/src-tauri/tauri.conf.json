@@ -26,7 +26,8 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "resources": { "../../LICENSE": "LICENSE.txt" },
     "windows": {
       "nsis": {
         "installMode": "perMachine",

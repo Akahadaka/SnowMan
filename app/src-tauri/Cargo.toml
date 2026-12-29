@@ -4,6 +4,7 @@ version = "0.2.0"
 description = "SnowMan, a mod manager for SnowRunner"
 authors = ["Andrew Nash"]
 edition = "2021"
+license = "GPL-3.0-only"
 
 # The name of the program that players see: SnowMan.exe.
 [[bin]]
