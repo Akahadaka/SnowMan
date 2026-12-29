@@ -736,9 +736,9 @@ impl SharedMod {
     fn clean(&mut self) {
         let is_from_modio = self.id > 0;
         self.pinned &= is_from_modio;
-        self.page = Some(&self.page)
-            .filter(|_| !is_from_modio)
-            .and_then(|page| nexus_page::read(page).ok())
+        self.page = (!is_from_modio)
+            .then(|| nexus_page::read(&self.page).ok())
+            .flatten()
             .unwrap_or_default();
         let is_checksum =
             self.sha256.len() == 64 && self.sha256.chars().all(|c| c.is_ascii_hexdigit());
