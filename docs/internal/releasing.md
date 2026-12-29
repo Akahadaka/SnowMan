@@ -1,0 +1,35 @@
+# Releasing
+
+An update of `main` does two things:
+
+- **The website** goes live, if something in it changed (`website.yml`).
+- **SnowMan is built and released**, if the version in `tauri.conf.json` has no tag yet (`release-on-merge.yml`). The release
+  has an installer (`SnowMan_x.y.z_x64-setup.exe`) and a portable version (`SnowMan_x.y.z_x64-portable.zip`). Afterwards the
+  website is built again, so that it offers the download, and `develop` gets the next minor version.
+
+## Making a release
+
+1. On GitHub: **Actions** > **Prepare Release Branch** > **Run workflow**, and type the version. This makes
+   `release/x.y.z` from `develop`.
+2. The run's summary has a link. Open the pull request to `main` with it, and wait for the checks.
+3. Merge with a merge commit, not a squash. With a squash, the next release gets conflicts.
+4. The release is there after about half an hour. Install it once and start the game with it.
+
+For an urgent fix: branch `hotfix/x.y.z` from `main`, run `node .github/scripts/set-version.mjs x.y.z`, open a pull request to
+`main`, and bring the fix to `develop` too.
+
+If a build fails, nothing is published. Repeat it with **Re-run failed jobs**, or merge a fix: the version still has no tag.
+
+## Things to know
+
+- Without Windows' WebView2 the portable program does not start. The installer fetches it when it is missing.
+- The portable version keeps its data in `%APPDATA%` like the installed one, and does not open `.snowman` files by a double click.
+- There is no `.msi`: its uninstaller does not run `installer-hooks.nsh`, so the starter for Epic would stay in the game's folder.
+- Neither download is signed, so Windows warns about both.
+- To pack both on your own PC: `npm run tauri build` in `app/`, then `.github/scripts/pack-portable.ps1`.
+
+## macOS, later
+
+`publish-release` takes every artifact whose name starts with `bundles-`, so a macOS build is one more job. What it needs first:
+the app has to find the game and its processes there, and Apple wants a paid developer account for signing. Without signing,
+macOS refuses to open a downloaded program until the player allows it in the settings.

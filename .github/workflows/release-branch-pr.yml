@@ -4,93 +4,50 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Semantic version to release (for example 0.2.0)
+        description: Version to release, for example 0.2.0
         required: true
         type: string
 
 permissions:
   contents: write
-  pull-requests: write
 
 jobs:
-  create-release-branch-and-pr:
-    name: Create release branch and PR to main
+  create-release-branch:
+    name: Create release branch
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      BRANCH: release/${{ inputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: develop
-          fetch-depth: 0
 
-      - name: Validate semantic version
-        env:
-          VERSION: ${{ inputs.version }}
+      - name: Refuse a version that is not new
         run: |
           if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "Version must match semantic format x.y.z"
+            echo "::error::The version must look like 0.2.0"
+            exit 1
+          fi
+          if [ -n "$(git ls-remote origin "refs/tags/v$VERSION" "refs/heads/$BRANCH")" ]; then
+            echo "::error::v$VERSION is released already, or $BRANCH exists"
             exit 1
           fi
 
-      - name: Create release branch from develop
-        env:
-          VERSION: ${{ inputs.version }}
+      - name: Create the branch, with the version in the app's files
         run: |
-          BRANCH="release/${VERSION}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin develop
+          git switch -c "$BRANCH"
+          node .github/scripts/set-version.mjs "$VERSION"
+          git diff --quiet || git commit -am "chore: set version to $VERSION"
+          git push origin "$BRANCH"
 
-          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
-            echo "Branch $BRANCH already exists on origin"
-          else
-            git checkout -B "$BRANCH" "origin/develop"
-            git push origin "$BRANCH"
-          fi
-
-      - name: Open PR from release branch to main
-        id: open-pr
-        uses: actions/github-script@v7
-        env:
-          VERSION: ${{ inputs.version }}
-        with:
-          script: |
-            const version = process.env.VERSION;
-            const head = `release/${version}`;
-            const base = 'main';
-
-            const { data: prs } = await github.rest.pulls.list({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              head: `${context.repo.owner}:${head}`,
-              base,
-              per_page: 1
-            });
-
-            if (prs.length > 0) {
-              core.setOutput('url', prs[0].html_url);
-              return;
-            }
-
-            const { data: pr } = await github.rest.pulls.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              head,
-              base,
-              title: `release: v${version}`,
-              body: [
-                `Automated release PR for v${version}.`,
-                '',
-                '- Source branch: `develop`',
-                `- Release branch: \`${head}\``,
-                '- Target branch: `main`',
-                '',
-                'After merge, the release workflow will build the Windows installers and publish a GitHub Release with generated notes and attached artifacts.'
-              ].join('\n')
-            });
-
-            core.setOutput('url', pr.html_url);
-
-      - name: Print PR URL
-        run: echo "Release PR ${{ steps.open-pr.outputs.url }}"
+      # A person opens the pull request: GitHub runs no checks for one that a workflow opens.
+      - name: Link to the pull request
+        run: |
+          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1&title=release:%20v$VERSION"
+          echo "### [Open the pull request to main]($URL)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Merging it builds SnowMan, publishes v$VERSION and updates the website." >> "$GITHUB_STEP_SUMMARY"
+          echo "$URL"

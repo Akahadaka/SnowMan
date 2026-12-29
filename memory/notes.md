@@ -61,6 +61,10 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 23: the starter holds no lock while it loads Windows' `version.dll`. Reason: a test showed that the game hangs if another library asks for a version while Windows loads it.
 - Iteration 24: the user guide lives in `website/src/content/docs/docs/`, not in `docs/`. Reason: Starlight expects its pages there, and a second copy would drift.
 - Iteration 24: deploying is a job of its own that runs no npm code of the website. Reason: building runs hundreds of packages, and none of them should have the right to deploy.
+- Iteration 24: the live site and the releases follow `main`. Reason: the owner's decision, so that the documentation matches the released version.
+- Iteration 24: the licence is GPL-3.0 (the owner's decision), with an extra permission for UnRAR in the README. Reason: UnRAR may not be used to make a RAR archiver, a restriction that the GPL does not allow. Without the permission nobody else could pass SnowMan on.
+- Iteration 24: releases have no `.msi`. Reason: its uninstaller does not run `installer-hooks.nsh`, which takes the Epic starter out of the game's folder.
+- Iteration 24: the release workflow does not open the pull request to `main` itself. Reason: GitHub runs no checks for a pull request that a workflow opened, and this repository does not allow it.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.

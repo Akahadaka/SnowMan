@@ -28,6 +28,9 @@ Do not duplicate full project knowledge here.
 - docs/internal/architecture.md
   - Use for: which Rust module does what, how sessions stay reversible, how to test safely
 
+- docs/internal/releasing.md
+  - Use for: how a merge to main becomes a release and the live website
+
 ## Routing Rules
 - If asked What should we build next:
   - Start with plan/overview.md and the highest numbered spec file.
