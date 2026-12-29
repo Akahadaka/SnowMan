@@ -1,5 +1,6 @@
 use super::*;
 use crate::pak::tests::write_pak;
+use crate::reshade::tests::{ADD_ON, NORMAL};
 use std::collections::HashMap;
 
 struct World {
@@ -544,6 +545,61 @@ fn settings_made_in_the_game_survive_the_session() {
         fs::read(world.game.bin.join("ReShade.ini")).unwrap(),
         b"made by ReShade"
     );
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+}
+
+fn beside_the_game(path: &str) -> Target {
+    Target::Game { path: path.into() }
+}
+
+/// Like Luma, which brings a library of its own.
+fn add_on(world: &World) -> DeployMod {
+    let files: [(&str, &[u8], Target); 3] = [
+        ("Hud.addon64", b"code", beside_the_game("Hud.addon64")),
+        ("Hud.ini", b"size=1", beside_the_game("Hud.ini")),
+        ("Hud/help.dll", b"code", beside_the_game("Hud/help.dll")),
+    ];
+    world.mod_with("hud", &files)
+}
+
+#[test]
+fn a_session_with_an_add_on_leaves_the_players_reshade_alone() {
+    let world = World::new();
+    let bin = &world.game.bin;
+    fs::write(bin.join("DXGI.dll"), ADD_ON).unwrap();
+    let before = world.state();
+    let mods = [add_on(&world)];
+    world.apply(&mods).unwrap();
+    assert!(bin.join("Hud/help.dll").is_file());
+    fs::write(bin.join("Hud.ini"), "size=2").unwrap();
+    fs::write(bin.join("ReShade.ini"), "the player's").unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(
+        fs::read(bin.join("ReShade.ini")).unwrap(),
+        b"the player's",
+        "it belongs to the ReShade that stays"
+    );
+    fs::remove_file(bin.join("ReShade.ini")).unwrap();
+    assert_eq!(world.state(), before);
+    assert_eq!(fs::read(mods[0].root.join("Hud.ini")).unwrap(), b"size=2");
+}
+
+#[test]
+fn an_unused_reshade_does_not_count_as_the_players() {
+    let world = World::new();
+    let bin = &world.game.bin;
+    fs::write(bin.join("ReShade64.dll"), NORMAL).unwrap();
+    fs::write(bin.join("dxgi.dll"), NORMAL).unwrap();
+    let before = world.state();
+    let files = [("dxgi.dll", ADD_ON, beside_the_game("dxgi.dll"))];
+    let mods = [add_on(&world), world.mod_with("shade", &files)];
+    world.apply(&mods).unwrap();
+    fs::write(bin.join("ReShade.ini"), "of the mod").unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+    world.apply(&mods).unwrap();
+    assert_eq!(fs::read(bin.join("ReShade.ini")).unwrap(), b"of the mod");
     restore(&world.path("data")).unwrap();
     assert_eq!(world.state(), before);
 }

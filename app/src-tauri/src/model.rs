@@ -169,6 +169,22 @@ pub enum GameUpdate {
     Running,
 }
 
+/// Why the ReShade add-ons that are switched on will do nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReshadeProblemKind {
+    Missing,
+    /// It is there, but the build of it that loads no add-ons.
+    NormalBuild,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReshadeProblem {
+    pub kind: ReshadeProblemKind,
+    /// The names of the mods that need it.
+    pub mods: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
@@ -189,6 +205,7 @@ pub struct AppState {
     pub game_update: GameUpdate,
     /// Why mods packed as `.pak` would not load, if so.
     pub mods_path_problem: String,
+    pub reshade_problem: Option<ReshadeProblem>,
     pub needs_restore: bool,
     /// The session's game is back to normal, and only the shared Mods folder is not.
     pub only_mods_folder_left: bool,

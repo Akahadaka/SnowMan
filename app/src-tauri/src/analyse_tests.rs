@@ -388,6 +388,103 @@ fn any_dll_beside_the_game_counts_as_program_code() {
     }
 }
 
+fn warns(plan: &InstallPlan, text: &str) -> bool {
+    plan.warnings.iter().any(|w| w.contains(text))
+}
+
+#[test]
+fn installs_the_reshade_add_ons_that_are_on_nexus() {
+    // The real contents, without a readme that could mention ReShade.
+    let luma = [
+        "Licenses/Luma.md",
+        "Luma-SnowRunner.addon",
+        "Luma/Global/Luma_Copy_PS.hlsl",
+        "Luma/d3dcompiler_47.dll",
+    ];
+    let fix = ["SnowRunnerBandingFix.addon64", "SnowRunnerBandingFix.ini"];
+    let hud = [
+        "SnowRunnerUltrawideHUD.addon64",
+        "SnowRunnerUltrawideHUD.ini",
+    ];
+    let wrapped = ["HUD 1.0/Hud.addon64", "HUD 1.0/Hud.ini"];
+    let cases: [(&[&str], &[&str]); 4] = [
+        (&luma, &luma[1..]),
+        (&fix, &fix),
+        (&hud, &hud),
+        (&wrapped, &["Hud.addon64", "Hud.ini"]),
+    ];
+    for (paths, targets) in cases {
+        let p = plan(paths);
+        assert_eq!(p.strategy, Strategy::GameDir, "{paths:?}");
+        assert_eq!(p.components.len(), 1);
+        let expected: Vec<String> = targets.iter().map(|t| format!("game:{t}")).collect();
+        assert_eq!(entries(&p.components[0]), expected);
+        assert!(p.opt_in);
+        assert!(warns(&p, "full add-on support"));
+        assert!(!warns(&p, "preset"));
+        assert!(!warns(&p, "left out"), "{:?}", p.warnings);
+    }
+}
+
+#[test]
+fn add_ons_in_several_folders_are_versions() {
+    let p = plan(&[
+        "Normal/a.addon64",
+        "Normal/a.ini",
+        "Ultra/a.addon64",
+        "Ultra/a.ini",
+    ]);
+    let kinds: Vec<ComponentKind> = p.components.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [ComponentKind::Variant, ComponentKind::Variant]);
+    assert_eq!(entries(&p.components[1]), ["game:a.addon64", "game:a.ini"]);
+}
+
+#[test]
+fn refuses_add_ons_for_32_bit_programs() {
+    for paths in [&["a.addon32"][..], &["a.addon32", "ReShade.ini"]] {
+        let p = plan(paths);
+        assert_eq!(p.strategy, Strategy::Unsupported);
+        assert!(warns(&p, "32-bit"));
+    }
+    let p = plan(&["a.addon32", "a.addon64"]);
+    assert_eq!(entries(&p.components[0]), ["game:a.addon64"]);
+    assert!(!warns(&p, "left out"));
+}
+
+#[test]
+fn says_which_files_beside_an_add_on_were_left_out() {
+    let p = plan(&["Addons/x.addon64", "ReShade preset.ini"]);
+    assert_eq!(entries(&p.components[0]), ["game:x.addon64"]);
+    assert!(warns(&p, "ReShade preset.ini"));
+}
+
+#[test]
+fn says_when_reshade_will_not_find_an_add_on() {
+    const NOT_FOUND: &str = "ReShade will not find";
+    // Shaders and presets keep the place that they had before there was a rule for add-ons.
+    let p = plan(&[
+        "Pack/reshade-shaders/Shaders/a.fx",
+        "Pack/preset.ini",
+        "Pack/Addons/x.addon64",
+    ]);
+    assert_eq!(
+        entries(&p.components[0]),
+        [
+            "game:reshade-shaders/Shaders/a.fx",
+            "game:preset.ini",
+            "game:Addons/x.addon64"
+        ]
+    );
+    assert!(warns(&p, NOT_FOUND));
+    // Beside something else that decides where the files go.
+    let p = plan(&["ReShade/dxgi.dll", "Addon/x.addon64"]);
+    assert!(warns(&p, "x.addon64"));
+    let p = plan(&["truck.pak", "x.addon64"]);
+    assert_eq!(p.strategy, Strategy::ModioPak);
+    assert!(warns(&p, "x.addon64"));
+    assert!(!warns(&plan(&["dxgi.dll", "x.addon64"]), NOT_FOUND));
+}
+
 #[test]
 fn finds_shaders_below_a_folder_in_any_script() {
     let p = plan(&["İyi Ayar/reshade-shaders/a.fx", "İyi Ayar/p.ini"]);

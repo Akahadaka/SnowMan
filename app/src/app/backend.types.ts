@@ -132,6 +132,14 @@ export interface AccountState {
 /** Whether Steam has an update of the game waiting, or is installing one. */
 export type GameUpdate = 'none' | 'waiting' | 'running';
 
+/** Why the ReShade add-ons that are switched on will do nothing. */
+export interface ReshadeProblem {
+  /** `normalBuild`: it is there, but the build of it that loads no add-ons. */
+  kind: 'missing' | 'normalBuild';
+  /** The names of the mods that need it. */
+  mods: readonly string[];
+}
+
 export interface AppState {
   /** Grows with every snapshot. Events and command results can arrive out of order. */
   revision: number;
@@ -149,6 +157,7 @@ export interface AppState {
   gameProblem: string;
   /** Empty unless the mods folder is one that the game does not use. */
   modsPathProblem: string;
+  reshadeProblem: ReshadeProblem | null;
   gameUpdate: GameUpdate;
   /** The last session could not put the game's files back; `restore_game` tries again. */
   needsRestore: boolean;

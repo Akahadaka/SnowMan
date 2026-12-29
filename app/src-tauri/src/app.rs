@@ -1,6 +1,6 @@
 //! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
 
-use crate::analyse::{ComponentKind, InstallPlan, Strategy, Target, GAME_EDITS};
+use crate::analyse::{is_add_on, ComponentKind, InstallPlan, Strategy, Target, GAME_EDITS};
 use crate::archive;
 use crate::catalog::Catalog;
 use crate::deploy::{self, DeployMod, InUse, JournalGame, Places, Prepared};
@@ -17,10 +17,12 @@ use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, EpicStarter, GameUpdate,
     ImportFailure, ImportResult, Installation, LaunchMode, LibraryMod, LogFile, LogText,
-    ModDetails, ModVersion, ModVersions, Profile, SavesStatus, Session, SessionPhase, Settings,
-    SharedModPreview, SharedModStatus, SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
+    ModDetails, ModVersion, ModVersions, Profile, ReshadeProblem, ReshadeProblemKind, SavesStatus,
+    Session, SessionPhase, Settings, SharedModPreview, SharedModStatus, SharedProfilePreview,
+    StoreId, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
+use crate::reshade::{self, Build};
 use crate::secrets::{self, Secret};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -468,6 +470,7 @@ impl App {
         session.phrase = game.phrase;
         let credentials = lock(&self.credentials).clone();
         let problem = game::folders(&library.settings.install_path).err();
+        let reshade_problem = self.reshade_problem(&library);
         let mut mods = library.mods.clone();
         for item in &mut mods {
             item.update_available = item.modio_id > 0
@@ -484,6 +487,7 @@ impl App {
                 &library.settings.mods_path,
                 &self.documents,
             ),
+            reshade_problem,
             needs_restore,
             only_mods_folder_left: deploy::is_only_mods_folder_left(&self.data),
             settings: library.settings,
@@ -502,6 +506,63 @@ impl App {
             data_path: self.data.to_string_lossy().into_owned(),
             app_version: env!("CARGO_PKG_VERSION").into(),
         }
+    }
+
+    /// Whether ReShade will load the add-ons of the active profile's enabled mods.
+    fn reshade_problem(&self, library: &Library) -> Option<ReshadeProblem> {
+        let folders = game::folders(&library.settings.install_path).ok()?;
+        let mut needed_by = Vec::new();
+        // What will lie beside the game's program: its own files, and those of the mods over them.
+        let mut files: BTreeMap<String, PathBuf> = fs::read_dir(&folders.bin)
+            .ok()?
+            .flatten()
+            .map(|f| (f.file_name().to_string_lossy().to_lowercase(), f.path()))
+            .collect();
+        for entry in library.active().mods.iter().filter(|m| m.enabled) {
+            let Some(item) = library.find(&entry.key, entry.file_id) else {
+                continue;
+            };
+            if item.plan.strategy != Strategy::GameDir {
+                continue;
+            }
+            // The library itself holds no file lists.
+            let folder = self.mod_folder(item);
+            let Some(saved) = read_plan(&folder) else {
+                continue;
+            };
+            let selected = entry.selected.as_deref();
+            let mut needs_reshade = false;
+            for file in saved
+                .plan
+                .components
+                .iter()
+                .filter(|c| InstallPlan::is_on(c, selected))
+                .flat_map(|c| &c.files)
+            {
+                if let Target::Game { path } = &file.target {
+                    needs_reshade |= is_add_on(path);
+                    files.insert(path.to_lowercase(), folder.join("files").join(&file.source));
+                }
+            }
+            if needs_reshade {
+                needed_by.push(item.name.clone());
+            }
+        }
+        if needed_by.is_empty() {
+            return None;
+        }
+        let beside_the_game = files.iter().filter(|(path, _)| !path.contains('/'));
+        let kind = match reshade::loaded_build(
+            beside_the_game.map(|(name, path)| (name.as_str(), path.as_path())),
+        ) {
+            Some(Build::AddOn) => return None,
+            Some(Build::Normal) => ReshadeProblemKind::NormalBuild,
+            None => ReshadeProblemKind::Missing,
+        };
+        Some(ReshadeProblem {
+            kind,
+            mods: needed_by,
+        })
     }
 
     /// The version that updates lead to: mod.io's current file when it was last seen, or else the
@@ -915,17 +976,25 @@ impl App {
         Ok((settings, folders))
     }
 
-    /// Tells the UI when Steam announces, starts or finishes an update of the game, and analyses the
-    /// mods again when the game has changed. Never returns.
+    /// What changes without SnowMan and is shown to the player.
+    fn what_to_watch(&self) -> (GameUpdate, Option<ReshadeProblem>) {
+        let library = lock(&self.library).clone();
+        (self.game_update(), self.reshade_problem(&library))
+    }
+
+    /// Tells the UI when Steam announces, starts or finishes an update of the game, or when the player
+    /// installs ReShade, and analyses the mods again when the game has changed. Never returns.
     pub fn watch_game(&self) {
         let mut watch = GameWatch::default();
-        let mut known = self.game_update();
+        let mut known = self.what_to_watch();
         loop {
             std::thread::sleep(POLL * 2);
-            let now = self.game_update();
+            let now = self.what_to_watch();
             if now != known {
+                if now.0 != known.0 {
+                    self.log(&format!("Steam update of the game: {:?}", now.0));
+                }
                 known = now;
-                self.log(&format!("Steam update of the game: {now:?}"));
                 self.changed();
             }
             self.watch_game_version(&mut watch);
@@ -2948,7 +3017,7 @@ fn local_key(name: &str) -> String {
 /// What plans are made for. `None` while a pak cannot be opened.
 fn game_version(folders: &GameFolders) -> Result<Option<String>> {
     /// Raise this when plans hold something new, so that installed mods get it too.
-    const PLAN_FORMAT: u32 = 3;
+    const PLAN_FORMAT: u32 = 4;
     let content = game_index::content_of(&folders.paks)?;
     // A new version of SnowMan may know better, too.
     let snowman = env!("CARGO_PKG_VERSION");

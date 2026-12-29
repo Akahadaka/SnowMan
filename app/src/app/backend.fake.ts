@@ -52,7 +52,8 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
  * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored),
  * `recovering` (SnowMan was interrupted while it went back to a save), `stuck` (the same, but it
- * cannot finish that), or `foreign` (as `two`, and the Epic game has a version.dll of its own).
+ * cannot finish that), `foreign` (as `two`, and the Epic game has a version.dll of its own), or
+ * `reshade` (an add-on is on, and the ReShade in the game folder does not load it).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);

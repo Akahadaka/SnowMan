@@ -95,6 +95,7 @@ export function createTestState(
     gameReady: true,
     gameProblem: '',
     modsPathProblem: '',
+    reshadeProblem: null,
     gameUpdate: 'none',
     dataPath: '',
     appVersion: '0.0.0',

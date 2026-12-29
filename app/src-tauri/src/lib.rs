@@ -21,6 +21,7 @@ mod pak;
 mod pe;
 mod profile_config;
 mod proxy_loaders;
+mod reshade;
 mod save_folder;
 mod save_list;
 mod save_manager;

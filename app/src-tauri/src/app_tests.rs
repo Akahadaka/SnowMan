@@ -1,9 +1,11 @@
 use super::*;
 use crate::game_starter::tests::{foreign, older};
 use crate::library::LOCAL_ID_BASE;
+use crate::model::ReshadeProblemKind;
 use crate::pak::tests::write_pak;
 use crate::pak::Pak;
 use crate::pe::tests::write_library;
+use crate::reshade::tests::{ADD_ON, NORMAL};
 use std::fs::File;
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
@@ -744,6 +746,74 @@ fn a_mod_installed_without_its_main_part_is_repaired_and_stays_on() {
     }
     w.app.restore("").unwrap();
     assert!(!bin.join("mods").exists() && !bin.join("dinput8.dll").exists());
+}
+
+/// Why add-ons would do nothing, and in which mods.
+fn reshade_problem(app: &App) -> Option<(ReshadeProblemKind, Vec<String>)> {
+    app.state().reshade_problem.map(|p| (p.kind, p.mods))
+}
+
+#[test]
+fn says_which_reshade_an_add_on_misses() {
+    use ReshadeProblemKind::{Missing, NormalBuild};
+    let w = world();
+    let bin = w.dir.path().join("game/Sources/Bin");
+    let hud = [("Hud.addon64", "code"), ("Hud.ini", "size=1")];
+    let zip = w.archive("Hud.zip", &hud);
+    let key = w.app.import_local(&zip, true).unwrap().library[0]
+        .key
+        .clone();
+    assert_eq!(reshade_problem(&w.app), None, "it starts switched off");
+    let state = w.app.set_enabled(&key, true).unwrap();
+    assert_eq!(state.reshade_problem.unwrap().kind, Missing);
+    let problem = |kind| Some((kind, vec!["Hud".to_string()]));
+
+    // The player installs ReShade while SnowMan runs.
+    fs::write(bin.join("dxgi.dll"), NORMAL).unwrap();
+    assert_eq!(reshade_problem(&w.app), problem(NormalBuild));
+    fs::write(bin.join("ReShade64.dll"), ADD_ON).unwrap();
+    assert_eq!(reshade_problem(&w.app), problem(NormalBuild));
+    fs::write(bin.join("dxgi.dll"), ADD_ON).unwrap();
+    assert_eq!(reshade_problem(&w.app), None);
+    fs::remove_file(bin.join("dxgi.dll")).unwrap();
+    fs::remove_file(bin.join("ReShade64.dll")).unwrap();
+
+    // One that comes with a mod counts while that mod is on, and replaces the one in the folder.
+    let text = |bytes: &'static [u8]| std::str::from_utf8(bytes).unwrap();
+    let import = |name: &str, bytes| {
+        let zip = w.archive(name, &[("dxgi.dll", text(bytes))]);
+        let state = w.app.import_local(&zip, true).unwrap();
+        state.library.last().unwrap().key.clone()
+    };
+    let shade = import("Shade.zip", ADD_ON);
+    assert_eq!(reshade_problem(&w.app), problem(Missing));
+    w.app.set_enabled(&shade, true).unwrap();
+    assert_eq!(reshade_problem(&w.app), None);
+    fs::write(bin.join("DXGI.dll"), NORMAL).unwrap();
+    assert_eq!(reshade_problem(&w.app), None);
+    w.app.set_enabled(&shade, false).unwrap();
+    assert_eq!(reshade_problem(&w.app), problem(NormalBuild));
+
+    // The start is not refused.
+    w.app.begin_session(true).unwrap();
+    assert!(bin.join("Hud.addon64").is_file());
+    w.app.restore("").unwrap();
+    assert!(!bin.join("Hud.addon64").exists() && bin.join("dxgi.dll").exists());
+}
+
+#[test]
+fn tells_the_ui_when_reshade_appears() {
+    let w = world();
+    let zip = w.archive("Hud.zip", &[("Hud.addon64", "code")]);
+    let key = w.app.import_local(&zip, true).unwrap().library[0]
+        .key
+        .clone();
+    w.app.set_enabled(&key, true).unwrap();
+    let before = w.app.what_to_watch();
+    assert_eq!(w.app.what_to_watch(), before);
+    let dll = w.dir.path().join("game/Sources/Bin/dxgi.dll");
+    fs::write(dll, ADD_ON).unwrap();
+    assert_ne!(w.app.what_to_watch(), before);
 }
 
 #[test]

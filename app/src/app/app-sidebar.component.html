@@ -90,8 +90,8 @@
       <p
         id="launch-message"
         class="break-words text-xs"
-        [class.text-warning]="readiness.needsSettings || hasUpdate()"
-        [class.opacity-80]="!readiness.needsSettings && !hasUpdate()"
+        [class.text-warning]="needsAttention()"
+        [class.opacity-80]="!needsAttention()"
       >
         {{ readiness.message }}
         @if (readiness.needsSettings) {
@@ -101,6 +101,11 @@
       @if (hasUpdate()) {
         <button type="button" class="btn btn-warning btn-sm" (click)="store.openSteamDownloads()">
           Open Steam downloads
+        </button>
+      }
+      @if (readiness.needsReshade) {
+        <button type="button" class="btn btn-warning btn-sm" (click)="store.openUrl(reshadePage)">
+          <app-icon name="external" /> Open reshade.me
         </button>
       }
       @if (store.state()?.needsRestore) {

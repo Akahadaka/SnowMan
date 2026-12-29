@@ -333,6 +333,8 @@ export function createFakeState(scenario: string): AppState {
     },
     gameReady: !!active && !isBroken,
     modsPathProblem: '',
+    reshadeProblem:
+      scenario === 'reshade' ? { kind: 'normalBuild', mods: [SAMPLE_LIBRARY[5].name] } : null,
     gameUpdate: scenario === 'updating' ? 'running' : scenario === 'update' ? 'waiting' : 'none',
     gameProblem: isBroken ? 'initial.pak was not found in the game folder.' : '',
     dataPath: 'C:\\Users\\driver\\AppData\\Roaming\\SnowMan',

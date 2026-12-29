@@ -11,6 +11,7 @@ use crate::model::{DeployPreview, FileConflict, StoreId};
 use crate::pak::{normalise, patch, Content, Pak, PakEntry, PakSnapshot, Replacement};
 use crate::profile_config::{self, SavedKeys};
 use crate::proxy_loaders::{self, Loader};
+use crate::reshade;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -540,6 +541,18 @@ pub struct Places<'a> {
 
 const RESHADE_LOGS: &str = "reshade-logs";
 
+/// Whether the game loads a ReShade that the player has installed, so that its files are the player's.
+fn keeps_players_reshade<T>(bin: &Path, game_files: &BTreeMap<String, T>) -> bool {
+    fs::read_dir(bin).is_ok_and(|files| {
+        files.flatten().any(|file| {
+            let name = file.file_name().to_string_lossy().to_lowercase();
+            is_loader_dll(&name)
+                && !game_files.contains_key(&name)
+                && reshade::build_of(&file.path()).is_some()
+        })
+    })
+}
+
 /// ReShade's log of the last session of an installation, which does not stay in its folder `bin`.
 pub fn kept_reshade_log(data: &Path, bin: &Path) -> PathBuf {
     let place = game::resolve(bin).to_string_lossy().to_lowercase();
@@ -680,7 +693,9 @@ pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
         writes.push((source.clone(), path));
     }
     // ReShade makes these itself. The settings are kept for the next session, the log for the reader.
-    if prepared.game_files.keys().any(|p| p.ends_with(".dll")) {
+    if prepared.game_files.keys().any(|p| p.ends_with(".dll"))
+        && !keeps_players_reshade(&places.game.bin, &prepared.game_files)
+    {
         for name in ["ReShade.log", "ReShade.ini", "ReShadePreset.ini"] {
             let path = places.game.bin.join(name);
             if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {
