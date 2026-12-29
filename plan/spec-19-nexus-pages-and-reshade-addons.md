@@ -1,6 +1,6 @@
 # Spec 19: Nexus Mods pages and ReShade add-ons
 
-Status: built; AC-13 (by hand) is open, see [Results](#results). Builds on
+Status: built; a small part of AC-13 (by hand) is open, see [Results](#results). Builds on
 [spec 13](spec-13-snowrunner-mod-manager.md) and [spec 15](spec-15-mod-versions.md).
 
 ## Goal
@@ -309,7 +309,12 @@ Built in the three steps above. All criteria that can be tested without Nexus an
 - Luma compiles its shaders into its folder `Luma`. These `.cso` files stay in the game's folder after a session, as
   SnowMan only removes a folder of its own when it is empty. That is so for every mod that makes files. The game's own files
   are all put back.
-- **Not done (AC-13):** none of this ran in the real game.
+- **In the real game** (Epic, 2026-12-29, started from SnowMan, with ReShade 6.9.1 with add-on support, Luma 0.5.4,
+  SnowRunner Radio 1.4.1 and the GXO Car as a file): Luma upscaled and showed its tab in ReShade, the radio played a station,
+  and the truck store offered both GXO Cars and showed one in the garage. The car ran under a folder number of SnowMan's
+  own, which mod.io does not know, so `.pak` imports work. Afterwards the game's files and the video settings were as before.
+- **Not done (AC-13):** the normal build of ReShade with an add-on in the real game (only with the stand-in), and a
+  second player with the mods from Nexus.
   The file lists in the tests are those that Nexus shows for the three mods.
 - The advice about files to fetch is above the list of mods in the import dialog, not above its button: below the list
   it was out of sight.
@@ -318,6 +323,4 @@ Built in the three steps above. All criteria that can be tested without Nexus an
 
 - A mod's address in a browser is `https://www.nexusmods.com/snowrunner/mods/85` (seen 2026-12-29). Search results also
   mention a short form, `nexusmods.com/mods/<text>`. If players get to see that one, accept it as well.
-- The game loads a mod.io pak that the account is not subscribed to: the GXO Car on Epic, 2026-12-28. Still open: whether it
-  also loads one under a folder number that mod.io does not know, as imported files get. It decides
-  whether `.pak` imports, and with them step 1, are worth anything.
+- What is left of AC-13, see above.
