@@ -936,3 +936,23 @@ fn the_good_news_ends_once_the_slot_holds_something_else() {
     w.settle();
     assert_eq!(w.app.saves_status().notice, None);
 }
+
+#[test]
+fn a_save_folder_that_is_gone_for_a_moment_does_not_end_the_wish() {
+    let w = world();
+    w.save(100);
+    w.settle();
+    w.save(200);
+    w.settle();
+    w.start_game("game");
+    w.app.look_after_saves();
+    w.app.go_back_to_save(&w.copy_with(100).id).unwrap();
+    let (saves, away) = (w.dir.path().join("saves"), w.dir.path().join("away"));
+    fs::rename(&saves, &away).unwrap();
+    w.app.look_after_saves();
+    assert_eq!(w.phase(), Some(GoingBackPhase::WaitingForGame));
+    fs::rename(&away, &saves).unwrap();
+    w.quit_games();
+    w.wait_for_phase(None);
+    assert_eq!(w.money(), 100);
+}

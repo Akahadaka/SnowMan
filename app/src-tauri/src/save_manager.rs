@@ -530,17 +530,16 @@ fn finish(store: &mut SaveStore, root: &Path, journal: &Journal, probe: Probe) -
     let mut all = read_removed(root);
     let removed = all.entry(journal.folder.clone()).or_default();
     for (name, hash) in journal.from.iter().filter(|(name, _)| is_map_file(name)) {
-        let hash = hash.clone();
-        removed.insert(name.to_lowercase(), RemovedFile { hash, save: None });
+        let file = removed.entry(name.to_lowercase()).or_default();
+        file.hashes.insert(hash.clone());
     }
-    for name in journal.to.keys() {
-        removed.remove(&name.to_lowercase());
-    }
-    for (_, file) in removed
+    let wanted = lower(&journal.to);
+    for (name, file) in removed
         .iter_mut()
         .filter(|(name, _)| slot_of(name) == Some(journal.slot))
     {
-        file.save = Some(save_hash(&journal.to));
+        file.is_in_save = wanted.contains_key(name);
+        file.save = save_hash(&journal.to);
     }
     write_removed(root, &all)?;
     if store.get(&journal.target).is_some() {
@@ -581,36 +580,16 @@ fn save_hash(files: &Hashes) -> String {
     save.map_or(NO_SAVE.into(), |(_, hash)| hash.clone())
 }
 
-/// A map file that was removed by going back.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(from = "RemovedEntry")]
+/// A map file that going back has removed or replaced.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct RemovedFile {
-    hash: String,
-    /// Hash of the `CompleteSave` that lacks this file. Beside any other one it is no leftover. `None` if
-    /// that was not noted.
-    save: Option<String>,
-}
-
-/// As it is written in `removed.json`.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RemovedEntry {
-    /// Before the saves were noted.
-    Hash(String),
-    File {
-        hash: String,
-        save: Option<String>,
-    },
-}
-
-impl From<RemovedEntry> for RemovedFile {
-    fn from(entry: RemovedEntry) -> Self {
-        let (hash, save) = match entry {
-            RemovedEntry::Hash(hash) => (hash, None),
-            RemovedEntry::File { hash, save } => (hash, save),
-        };
-        Self { hash, save }
-    }
+    /// Every contents since the game ran last. Steam can have any of them, because it only uploads when the
+    /// game closes.
+    hashes: BTreeSet<String>,
+    /// The save that is in the slot now has this file, so it is no leftover, until the next change.
+    is_in_save: bool,
+    /// Hash of the `CompleteSave` that is in the slot now. Beside any other one, the file came with that.
+    save: String,
 }
 
 type RemovedFiles = BTreeMap<String, RemovedFile>;
@@ -640,9 +619,8 @@ fn write_removed(root: &Path, all: &Removed) -> Result<()> {
 fn slots_with_another_save(removed: &RemovedFiles, saves: &Path) -> Result<BTreeSet<u8>> {
     let mut current: BTreeMap<String, String> = BTreeMap::new();
     let mut slots = BTreeSet::new();
-    for (map, file) in removed {
-        let (Some(save), Some(slot), Some(name)) = (&file.save, slot_of(map), save_of_map(map))
-        else {
+    for (map, file) in removed.iter().filter(|(_, file)| !file.is_in_save) {
+        let (Some(slot), Some(name)) = (slot_of(map), save_of_map(map)) else {
             continue;
         };
         if !current.contains_key(&name) {
@@ -653,7 +631,7 @@ fn slots_with_another_save(removed: &RemovedFiles, saves: &Path) -> Result<BTree
             };
             current.insert(name.clone(), hash);
         }
-        if current[&name] != *save {
+        if current[&name] != file.save {
             slots.insert(slot);
         }
     }
@@ -677,8 +655,8 @@ pub fn note_played_on(
     let mut has_changed = false;
     for (name, file) in removed.iter_mut() {
         let is_missing = slot_of(name) == Some(slot) && !saves.join(name).exists();
-        if is_missing && file.save.as_ref() != Some(&save) {
-            file.save = Some(save.clone());
+        if is_missing && file.save != save {
+            file.save = save.clone();
             has_changed = true;
         }
     }
@@ -691,10 +669,7 @@ pub fn note_played_on(
 /// The removed files of a folder that are there again with the same contents, although the save beside
 /// them does not have them.
 pub fn returned_files(root: &Path, folder: &str, saves: &Path) -> Hashes {
-    let mut removed = read_removed(root).remove(folder).unwrap_or_default();
-    removed.retain(|name, file| {
-        fs::read(saves.join(name)).is_ok_and(|bytes| save_folder::hash(&bytes) == file.hash)
-    });
+    let removed = read_removed(root).remove(folder).unwrap_or_default();
     // If in doubt, nothing is left out of a copy.
     let Ok(others) = slots_with_another_save(&removed, saves) else {
         return Hashes::new();
@@ -702,8 +677,11 @@ pub fn returned_files(root: &Path, folder: &str, saves: &Path) -> Hashes {
     let is_leftover = |name: &str| slot_of(name).is_none_or(|slot| !others.contains(&slot));
     removed
         .into_iter()
-        .filter(|(name, _)| is_leftover(name))
-        .map(|(name, file)| (name, file.hash))
+        .filter(|(name, file)| !file.is_in_save && is_leftover(name))
+        .filter_map(|(name, file)| {
+            let hash = save_folder::hash(&fs::read(saves.join(&name)).ok()?);
+            file.hashes.contains(&hash).then_some((name, hash))
+        })
         .collect()
 }
 
@@ -721,11 +699,14 @@ pub fn remove_returned_files(root: &Path, folder: &str, saves: &Path) -> Result<
     let mut gone = Vec::new();
     let mut error = None;
     removed.retain(|name, file| {
+        if file.is_in_save {
+            return true;
+        }
         let path = saves.join(name);
         let Ok(bytes) = fs::read(&path) else {
             return true;
         };
-        if save_folder::hash(&bytes) != file.hash {
+        if !file.hashes.contains(&save_folder::hash(&bytes)) {
             return false;
         }
         clear_read_only(&path);

@@ -534,19 +534,6 @@ fn a_map_is_removed_again_if_both_copies_have_the_same_progress() {
 }
 
 #[test]
-fn an_older_list_of_removed_maps_still_works() {
-    let s = saves();
-    let (folder, root) = (s.folder(), s.root());
-    let hash = save_folder::hash(&map_file(b"new map"));
-    std::fs::create_dir_all(&root).unwrap();
-    let list = format!(r#"{{"{FOLDER}":{{"{NEW_MAP}":"{hash}"}}}}"#);
-    std::fs::write(root.join(REMOVED), list).unwrap();
-    s.write(NEW_MAP, &map_file(b"new map"));
-    let gone = remove_returned_files(&root, FOLDER, &folder).unwrap();
-    assert_eq!(gone, [NEW_MAP]);
-}
-
-#[test]
 fn a_map_that_the_game_wrote_itself_is_not_removed_later() {
     let mut s = saves();
     let id = s.copy();
@@ -699,4 +686,33 @@ fn giving_up_works_without_the_save_folder() {
     let given_up = give_up(&mut s.store, &root).unwrap().unwrap();
     assert!(given_up.problem.is_some());
     assert!(!has_journal(&root));
+}
+
+#[test]
+fn steam_brings_back_the_newest_map_after_going_back_twice() {
+    // Steam has the newest contents until the game has closed again, whatever was put back meanwhile.
+    for is_first_tried in [false, true] {
+        let mut s = saves();
+        let one = s.copy();
+        s.write("CompleteSave1.cfg", &save_text(2, 5, 300));
+        s.write(NEW_MAP, &map_file(b"visited once"));
+        let two = s.copy();
+        s.play_on();
+        let (folder, root) = (s.folder(), s.root());
+        if is_first_tried {
+            s.go_back(&one).unwrap();
+        }
+        s.go_back(&two).unwrap();
+        assert!(returned_files(&root, FOLDER, &folder).is_empty());
+        assert!(remove_returned_files(&root, FOLDER, &folder)
+            .unwrap()
+            .is_empty());
+        assert!(folder.join(NEW_MAP).exists(), "this save has it");
+
+        s.go_back(&one).unwrap();
+        s.write(NEW_MAP, &map_file(b"new map"));
+        assert_eq!(returned_files(&root, FOLDER, &folder).len(), 1);
+        let gone = remove_returned_files(&root, FOLDER, &folder).unwrap();
+        assert_eq!(gone, [NEW_MAP]);
+    }
 }

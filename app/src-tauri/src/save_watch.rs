@@ -851,6 +851,9 @@ impl App {
         let mut has_news = false;
         if save_manager::has_journal(&self.saves.root) {
             has_news = self.recover_save(&mut work, &places, &(self.computer.running)());
+            if has_news {
+                self.saves_changed();
+            }
             // Another game does not touch that slot.
             let is_own = match save_manager::journal(&self.saves.root) {
                 Ok(None) => false,
@@ -867,8 +870,8 @@ impl App {
         if self.saves.wished().is_some_and(|(_, f)| f == place.id) {
             return Err("SnowMan is about to go back to an earlier save. Wait until that is done, or cancel it.".into());
         }
-        if !has_news {
-            self.clear_notice(|n| n.folder.is_empty() || n.folder == place.id);
+        if !has_news && self.clear_notice(|n| n.folder.is_empty() || n.folder == place.id) {
+            self.saves_changed();
         }
         let mut problems = Vec::new();
         if settings.copy_saves {
@@ -1039,6 +1042,11 @@ impl App {
             return false;
         };
         let Some(place) = places.iter().find(|p| p.id == folder) else {
+            // The drive can be away for a moment. There is nothing to do yet anyway.
+            let may_wait = |w: &Watched| w.game == Game::Runs || w.is_cloud_busy();
+            if work.folders.get(&folder).is_some_and(may_wait) {
+                return false;
+            }
             lock(&self.saves.board).wish = None;
             self.tell_error(&folder, FOLDER_GONE);
             return true;

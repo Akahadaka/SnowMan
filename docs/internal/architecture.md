@@ -98,8 +98,8 @@ The design and its reasons are in [spec 14](../../plan/spec-14-save-manager.md).
   is renamed to `going-back.damaged.json`. A swap that can never be finished is ended by the player, with
   `give_up_going_back`.
 - `removed.json` lists the map files that a swap removed. Steam downloads those again right before the game starts, so
-  they are removed once more when the game appears, if their contents are the same. Each entry holds the hash of the
-  `CompleteSave` that lacks the file. Beside any other one, the file came with its own save and stays.
+  they are removed once more when the game appears, if they have any contents that going back has replaced since the game
+  ran last. Each entry holds the hash of the `CompleteSave` that lacks the file. Beside any other one, the file came with its own save and stays.
 - Locks are taken in the order `files`, `saves.work`, `board`. `board` is what the UI is shown, and is only held briefly.
 - `user_profile` is never written by the save manager: the session owns it.
 
