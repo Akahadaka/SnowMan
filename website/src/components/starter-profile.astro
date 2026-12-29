@@ -1,0 +1,65 @@
+---
+// The mods in a ready-made profile, read from the file that players download, so that the two cannot differ.
+import { readFileSync } from 'node:fs';
+import { inflateRawSync } from 'node:zlib';
+import details from '../data/starter-profile-mods.json';
+
+interface Props {
+  /** The name of a file in public/profiles/, without its extension. */
+  file: string;
+}
+
+interface SharedProfile {
+  name: string;
+  mods: { id: number; name: string }[];
+}
+
+interface ModDetails {
+  author: string;
+  page: string;
+  bytes: number;
+  hasCode?: boolean;
+}
+
+const { file } = Astro.props;
+const fileName = `${file}.snowman`;
+const [, packed] = readFileSync(`public/profiles/${fileName}`, 'utf8').trim().split(':');
+const profile: SharedProfile = JSON.parse(
+  inflateRawSync(Buffer.from(packed, 'base64url')).toString(),
+);
+const mods = profile.mods.map((mod) => {
+  const known = (details as Record<string, ModDetails>)[mod.id];
+  if (!known) throw new Error(`starter-profile-mods.json does not have ${mod.name} (${mod.id})`);
+  return { ...mod, ...known };
+});
+const megabytes = Math.round(mods.reduce((sum, mod) => sum + mod.bytes, 0) / 1e6);
+---
+
+<div data-profile={fileName}>
+  <p>
+    <a href={`/profiles/${fileName}`} download={`${profile.name}.snowman`}>
+      Download {profile.name}
+    </a>{' '}
+    ({mods.length} mods. SnowMan then downloads about {megabytes.toLocaleString('en-GB')} MB)
+  </p>
+  <ul>
+    {mods.map((mod) => (
+      <li>
+        <a href={mod.page}>{mod.name}</a> by {mod.author}
+        {mod.hasCode && <span class="code">Program code, starts off</span>}
+      </li>
+    ))}
+  </ul>
+</div>
+
+<style>
+  .code {
+    display: inline-block;
+    margin-inline-start: 0.4rem;
+    padding-inline: 0.4rem;
+    border: 1px solid var(--sl-color-gray-4);
+    border-radius: 4px;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+</style>

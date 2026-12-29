@@ -1,7 +1,7 @@
 ---
 // Asks whether Google Analytics may be used, and loads Google's tag only after a yes. Without a GOOGLE_TAG_ID this is
 // not part of any page. The "Cookie settings" in the footer show the question again.
-import { GOOGLE_TAG_ID } from '../site-details.mjs';
+import { GOOGLE_TAG_ID, SITE_URL } from '../site-details.mjs';
 // Only their addresses: Astro would put an ordinary import into every page, also without a GOOGLE_TAG_ID.
 import libraryStyles from 'vanilla-cookieconsent/dist/cookieconsent.css?url';
 import ownStyles from '../styles/cookie-choice.css?url';
@@ -9,12 +9,13 @@ import ownStyles from '../styles/cookie-choice.css?url';
 
 <link rel="stylesheet" href={libraryStyles} />
 <link rel="stylesheet" href={ownStyles} />
-<meta name="google-tag-id" content={GOOGLE_TAG_ID} />
+<meta name="google-tag-id" content={GOOGLE_TAG_ID} data-site={SITE_URL} />
 
 <script>
   import { acceptedCategory, eraseCookies, getCookie, run } from 'vanilla-cookieconsent';
 
-  const tagId = document.querySelector<HTMLMetaElement>('meta[name="google-tag-id"]')!.content;
+  const tag = document.querySelector<HTMLMetaElement>('meta[name="google-tag-id"]')!;
+  const tagId = tag.content;
   // Raise this when the website's part of the privacy page changes, so that everybody is asked again.
   const REVISION = 1;
   const page = window as unknown as Record<string, unknown> & { dataLayer?: IArguments[] };
@@ -25,6 +26,8 @@ import ownStyles from '../styles/cookie-choice.css?url';
   }
 
   function loadTag() {
+    // The previews of pull requests ask too, but their visitors do not count.
+    if (location.origin !== tag.dataset.site) return;
     gtag('consent', 'default', {
       ad_storage: 'denied',
       ad_user_data: 'denied',

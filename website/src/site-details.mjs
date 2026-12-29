@@ -6,8 +6,8 @@ export const REPOSITORY_URL = 'https://github.com/Akahadaka/SnowMan';
 /** GitHub sends this to the newest release, or to an empty list while there is none. */
 export const DOWNLOAD_URL = `${REPOSITORY_URL}/releases/latest`;
 
-/** Set this to true once the first release is on GitHub. Until then the site says there is none yet. */
-export const HAS_RELEASE = false;
+/** Whether there is a release to download. CI asks GitHub (website.yml). Until then the site says there is none yet. */
+export const HAS_RELEASE = process.env.HAS_RELEASE === 'true';
 
 /**
  * The id of the web stream in Google Analytics, G-XXXXXXXXXX. While it is empty, the site has no Google tag, no cookie

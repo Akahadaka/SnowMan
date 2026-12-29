@@ -63,6 +63,10 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 23: the starter holds no lock while it loads Windows' `version.dll`. Reason: a test showed that the game hangs if another library asks for a version while Windows loads it.
 - Iteration 24: the user guide lives in `website/src/content/docs/docs/`, not in `docs/`. Reason: Starlight expects its pages there, and a second copy would drift.
 - Iteration 24: deploying is a job of its own that runs no npm code of the website. Reason: building runs hundreds of packages, and none of them should have the right to deploy.
+- Iteration 24: the live site and the releases follow `main`. Reason: the owner's decision, so that the documentation matches the released version.
+- Iteration 24: the licence is GPL-3.0 (the owner's decision), with an extra permission for UnRAR in the README. Reason: UnRAR may not be used to make a RAR archiver, a restriction that the GPL does not allow. Without the permission nobody else could pass SnowMan on.
+- Iteration 24: releases have no `.msi`. Reason: its uninstaller does not run `installer-hooks.nsh`, which takes the Epic starter out of the game's folder.
+- Iteration 24: the release workflow does not open the pull request to `main` itself. Reason: GitHub runs no checks for a pull request that a workflow opened, and this repository does not allow it.
 - Iteration 25: a scheduled function publishes the mod list as files, and nothing forwards requests to mod.io. Reason: the owner's key gets 60 requests a minute for everybody together, and one first refresh takes 50.
 - Iteration 25: a Firebase function rather than a GitHub Action. Reason: the owner's decision; it needs billing.
 - Iteration 25: everybody downloads the whole list, without deltas. Reason: it is 0.7 MB, and what mod.io removes must not live on in old deltas.

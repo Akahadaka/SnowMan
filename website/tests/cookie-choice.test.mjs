@@ -12,6 +12,8 @@ import { SITE_URL } from '../src/site-details.mjs';
 
 const website = join(import.meta.dirname, '..');
 const TAG_ID = 'G-TEST000000';
+// Every pull request gets such a site (website.yml).
+const PREVIEW_URL = SITE_URL.replace('.web.app', '--pr1-abc.web.app');
 const TYPES = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -126,7 +128,7 @@ describe('the cookie choice', { skip }, () => {
     context = await browser.newContext({ colorScheme: 'light' });
     await context.route('**/*', (route) => {
       const url = new URL(route.request().url());
-      if (url.origin === SITE_URL) {
+      if ([SITE_URL, PREVIEW_URL].includes(url.origin)) {
         const file = join(site, url.pathname, url.pathname.endsWith('/') ? 'index.html' : '');
         if (!existsSync(file)) return route.fulfill({ status: 404 });
         const contentType = TYPES[extname(file)] ?? 'application/octet-stream';
@@ -181,6 +183,13 @@ describe('the cookie choice', { skip }, () => {
     await open('/privacy/');
     assert.equal(foreign.filter(isTag).length, 1);
     assert.ok(!(await banner().isVisible()));
+  });
+
+  it('does not count visits to the preview of a pull request, even after Accept', async () => {
+    await page.goto(`${PREVIEW_URL}/`);
+    await settle();
+    await answer('Accept');
+    await assertNothingOfGoogle();
   });
 
   it('removes the cookies and stops after a later Reject', async () => {

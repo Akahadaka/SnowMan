@@ -184,7 +184,10 @@ Google Analytics.
 3. Link billing, and set a spend cap for Cloud Functions.
 4. The log exclusion, the secret, the settings, then the first deploy. The commands are in `functions/README.md`.
 5. Check by hand: AC-09.
-6. Publish the website with the privacy page. Only then set the repository variable `SNOWMAN_USAGE_URL`.
+6. The privacy page has to be online before a release that sends anything. Both come from `main`: the website within minutes, a new version
+   after about half an hour. So bring the name, the address and the website's id (`website/src/site-details.mjs`) to `main` with that version or
+   earlier, and set the repository variable `SNOWMAN_USAGE_URL` just before the merge. Then look at `/privacy/`. If it is not right, cancel the
+   run "Build and Publish Release". The variable counts only for versions that are built after it was set.
 
 People are "Total users" or "Active users" with `app_opened`. "New users", acquisition and landing pages do not work for this data.
 To delete a player's data: delete the user by client id in Google Analytics, answer, and delete the email.

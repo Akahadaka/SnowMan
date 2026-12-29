@@ -115,8 +115,9 @@ Every `gcloud` line has to use the gcloud configuration `nashwalt`, and sets it 
    A changed setting or secret counts only after the same command. The address is
    `https://europe-west1-snowrunner-mod-manager.cloudfunctions.net/usage`.
 
-6. **Check it by hand**, as below. Only when that is done and the privacy page is online, set the repository variable
-   `SNOWMAN_USAGE_URL` to the address.
+6. **Check it by hand**, as below. Only when that is done, set the repository variable `SNOWMAN_USAGE_URL` to the address, just before
+   the merge into `main` that makes the next version. The privacy page has to be online before that version is: see "What the
+   owner has to do" in [spec 26](../plan/spec-26-usage-analytics.md).
 
 ### Check by hand after the first deploy (AC-09)
 

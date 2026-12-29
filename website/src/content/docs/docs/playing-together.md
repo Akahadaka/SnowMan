@@ -3,6 +3,8 @@ title: Playing together
 description: Share a profile, so that everybody in co-op has the same mods, versions and options.
 ---
 
+To see how it works on your own, take a [ready-made profile](/profiles/).
+
 An imported profile has the same mods, versions, load order and options as the one that was shared.
 Nobody needs a mod.io account for it. SnowMan tells you about the exceptions:
 

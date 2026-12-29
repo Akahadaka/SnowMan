@@ -81,7 +81,9 @@ const address = new URL(Astro.url.pathname, Astro.site).href;
               are back as they were.
             </p>
             <DownloadCall secondLink={{ href: '/docs/', label: 'Read the docs' }} />
-            <p class="small">Free, for Windows, with the game from Steam, Epic or both.</p>
+            <p class="small">
+              Free and open source, for Windows, with the game from Steam, Epic or both.
+            </p>
           </div>
           <div class="narrow-only strip-tracks">
             <TyreTracks
@@ -214,6 +216,9 @@ const address = new URL(Astro.url.pathname, Astro.site).href;
           <a class="more" href="/docs/playing-together/">
             Playing together
           </a>
+          <p>
+            Not sure which mods to start with? Take a <a href="/profiles/">ready-made profile</a>.
+          </p>
         </div>
         <AppPicture
           name="profiles"
@@ -236,7 +241,8 @@ const address = new URL(Astro.url.pathname, Astro.site).href;
               secondLink={{ href: '/docs/getting-started/', label: 'Getting started' }}
             />
             <p class="small">
-              You can <a href={REPOSITORY_URL}>read the code on GitHub</a> before you run it.
+              SnowMan is open source, under the GPL-3.0 licence. You can{' '}
+              <a href={REPOSITORY_URL}>read the code on GitHub</a> before you run it.
             </p>
           </div>
         </div>

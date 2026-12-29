@@ -62,7 +62,8 @@ describe('privacy', () => {
 
     it('says how to remove the id after uninstalling', () => {
       assert.ok(text.includes('%APPDATA%\\com.akahadaka.snowman'));
-      assert.match(text, /\.msi/);
+      assert.match(text, /portable version/);
+      assert.doesNotMatch(text, /\.msi/);
     });
 
     it('says what the cookie with the answer holds', { skip: !GOOGLE_TAG_ID }, () => {

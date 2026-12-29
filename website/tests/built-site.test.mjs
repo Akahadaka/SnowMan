@@ -185,6 +185,7 @@ describe('the built site', () => {
         REPOSITORY_URL,
         '/docs/',
         '/docs/how-the-game-stays-safe/',
+        '/profiles/',
       ];
       assert.deepEqual(
         expected.filter((address) => !links.has(address)),
@@ -198,6 +199,10 @@ describe('the built site', () => {
 
     it('does not ask for a key, because browsing needs none', () => {
       assert.doesNotMatch(root.querySelector('main').text, /API key/i);
+    });
+
+    it('names the licence', () => {
+      assert.match(root.querySelector('main').text, /GPL-3\.0/);
     });
 
     it('says that SnowMan is unofficial', () => {
