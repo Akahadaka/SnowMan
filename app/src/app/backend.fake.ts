@@ -9,6 +9,7 @@ import {
   planFor,
 } from './backend.fake-data';
 import { FakeLogs } from './backend.fake-logs';
+import { FakeSaves } from './backend.fake-saves';
 import type {
   AppState,
   BackendEvents,
@@ -49,7 +50,9 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * session's files could not be put back), `update` or `updating` (Steam has or installs an update of
  * the game), `shared` (started by opening a shared profile), `two` (Steam and Epic, Steam in use),
  * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
- * (the Mods folder waits for the other game), or `untidy` (only the Mods folder is not restored).
+ * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored),
+ * `recovering` (SnowMan was interrupted while it went back to a save), or `stuck` (the same, but it
+ * cannot finish that).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -77,11 +80,17 @@ class FakeBackend implements BackendBridge {
     ReturnType<typeof createFakeGameSettings> & { lastProfileId: string }
   >();
   private readonly logs: FakeLogs;
+  private readonly saves: FakeSaves;
   private readonly listeners = new Map<string, Set<(payload: never) => void>>();
 
   constructor(scenario: string) {
     this.state = createFakeState(scenario);
     this.logs = new FakeLogs(scenario);
+    this.saves = new FakeSaves(
+      scenario,
+      () => this.state,
+      (status) => this.emit('saves-changed', status),
+    );
     this.catalog = scenario === 'empty' ? [] : createFakeCatalog();
     this.openedProfile = scenario === 'shared' ? SHARED_CODE : null;
     this.syncedAt = scenario === 'empty' ? 0 : Math.floor(Date.now() / 1000) - 7300;
@@ -173,9 +182,9 @@ class FakeBackend implements BackendBridge {
         (game) => game.id === this.state.activeInstallationId,
       );
       if (!active) {
-        const { modsPath, smartMerge, backupSaves } = settings;
+        const { modsPath, smartMerge, backupSaves, copySaves } = settings;
         return this.patch({
-          settings: { ...this.state.settings, modsPath, smartMerge, backupSaves },
+          settings: { ...this.state.settings, modsPath, smartMerge, backupSaves, copySaves },
         });
       }
       if (active.isDetected) {
@@ -472,6 +481,18 @@ class FakeBackend implements BackendBridge {
     list_logs: () => this.logs.list(this.state.settings.installPath),
     read_log: ({ id }) => this.logs.read(id, this.state.settings.installPath),
     show_log: () => null,
+
+    list_saves: ({ folderId }) => this.saves.list(folderId),
+    saves_status: () => this.saves.getStatus(),
+    copy_last_save: ({ folderId, slot }) => this.saves.copyLast(folderId, slot),
+    go_back_to_save: ({ id }) => this.saves.goBack(id),
+    cancel_going_back: () => this.saves.cancel(),
+    give_up_going_back: () => this.saves.giveUp(),
+    name_save_copy: ({ id, name }) => this.saves.name(id, name),
+    delete_save_copy: ({ id }) => this.saves.delete(id),
+    dismiss_save_notice: () => this.saves.dismiss(),
+    auto_start: () => this.saves.getAutoStart(),
+    start_with_windows: ({ enabled }) => this.saves.startWithWindows(enabled),
   };
 
   private emit<N extends keyof BackendEvents>(name: N, payload: BackendEvents[N]): void {
@@ -487,6 +508,7 @@ class FakeBackend implements BackendBridge {
   private patch(patch: Partial<AppState>): AppState {
     this.state = { ...this.state, ...patch, revision: this.state.revision + 1 };
     this.emit('state-changed', this.state);
+    this.saves.followSession();
     return this.state;
   }
 

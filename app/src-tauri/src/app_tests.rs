@@ -11,17 +11,22 @@ const TRUCK: &str = "[media]/classes/trucks/a.xml";
 
 /// What the pretend computer answers.
 #[derive(Default)]
-struct Pretend {
+pub struct Pretend {
     found: Vec<DetectedGame>,
-    running: Vec<Option<PathBuf>>,
+    pub running: Vec<Option<PathBuf>>,
     /// Given once instead of `running`.
     once: Option<Option<PathBuf>>,
     /// How often that was asked since it changed.
     asked: usize,
+    /// How long the games have been running.
+    pub age: Option<Duration>,
+    /// Bytes left on the drive.
+    pub free_space: Option<u64>,
 }
 
 fn computer(pretend: &Arc<Mutex<Pretend>>) -> Computer {
     let (found, running) = (Arc::clone(pretend), Arc::clone(pretend));
+    let (space, age) = (Arc::clone(pretend), Arc::clone(pretend));
     Computer {
         detect: Box::new(move |_| lock(&found).found.clone()),
         running: Box::new(move || {
@@ -32,17 +37,19 @@ fn computer(pretend: &Arc<Mutex<Pretend>>) -> Computer {
                 None => pretend.running.clone(),
             }
         }),
+        age: Box::new(move |_| lock(&age).age),
+        free_space: Box::new(move |_| lock(&space).free_space),
     }
 }
 
-struct World {
-    dir: tempfile::TempDir,
-    app: App,
-    pretend: Arc<Mutex<Pretend>>,
+pub struct World {
+    pub dir: tempfile::TempDir,
+    pub app: App,
+    pub pretend: Arc<Mutex<Pretend>>,
 }
 
 /// The app with a small pretend game. Nothing outside the temporary folder is touched.
-fn world() -> World {
+pub fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let at = |p: &str| dir.path().join(p);
     fs::create_dir_all(at("game/preload/paks/client")).unwrap();
@@ -95,11 +102,11 @@ fn start(data: &Path, documents: &Path, pretend: &Arc<Mutex<Pretend>>) -> App {
 
 impl World {
     /// SnowMan started again on the same data, as after a crash.
-    fn restart(&self) -> App {
+    pub fn restart(&self) -> App {
         start(&self.app.data, &self.app.documents, &self.pretend)
     }
 
-    fn archive(&self, name: &str, files: &[(&str, &str)]) -> String {
+    pub fn archive(&self, name: &str, files: &[(&str, &str)]) -> String {
         let path = self.dir.path().join(name);
         let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
         for (file, text) in files {
@@ -468,10 +475,10 @@ fn vanilla_is_without_the_games_own_mods_too() {
     fs::write(&config, on).unwrap();
     w.app.begin_session(false).unwrap();
     assert!(!fs::read_to_string(&config).unwrap().contains("true"));
-    assert!(w.app.has_open_session(), "the window has to stay open");
+    assert!(w.app.is_playing(), "SnowMan has to stay open");
     w.app.restore("").unwrap();
     assert_eq!(fs::read_to_string(&config).unwrap(), on);
-    assert!(!w.app.has_open_session());
+    assert!(!w.app.is_playing());
 }
 
 #[test]
@@ -1058,11 +1065,11 @@ fn mods_are_analysed_again_when_the_game_changes() {
 
 // ----- two installations
 
-const EPIC_PROFILE: &str = "docs/My Games/SnowRunner/base/storage/abc123/user_profile.dat";
+pub const EPIC_PROFILE: &str = "docs/My Games/SnowRunner/base/storage/abc123/user_profile.dat";
 
 /// Steam's game, which is active, and Epic's beside it. Both have the same content, and one mod in the
 /// paks as well as one in the shared folder is on.
-fn two_games() -> World {
+pub fn two_games() -> World {
     let mut w = world();
     let at = |p: &str| w.dir.path().join(p);
     for file in [
@@ -1111,7 +1118,7 @@ impl World {
         list.into_iter().find(|i| i.store == store).unwrap().id
     }
 
-    fn switch_to(&self, store: StoreId) -> AppState {
+    pub fn switch_to(&self, store: StoreId) -> AppState {
         self.app.select_installation(&self.id_of(store)).unwrap()
     }
 
@@ -1455,7 +1462,7 @@ fn the_own_game_is_restored_while_the_other_one_runs() {
         );
         assert_eq!(w.prints()[..2], before[..2]);
         assert_eq!(w.prints()[2], during[2]);
-        assert!(w.app.has_open_session(), "the window has to stay open");
+        assert!(w.app.is_playing(), "SnowMan has to stay open");
         assert_eq!(w.app.state().session.game, "Steam");
         assert!(!w.app.state().needs_restore);
         assert!(w.app.begin_session(false).is_err());
@@ -2113,7 +2120,7 @@ fn a_failed_start_with_the_own_game_running_is_followed() {
         let error = w.app.undo_failed_start("It failed.".into());
         assert!(error.contains("until the game is closed"), "{error}");
     }
-    assert!(w.app.has_open_session(), "the window has to stay open");
+    assert!(w.app.is_playing(), "SnowMan has to stay open");
     std::thread::scope(|scope| {
         let _end = EndOnPanic(&w.app);
         scope.spawn(|| w.app.finish_failed_start());

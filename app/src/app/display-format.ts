@@ -49,8 +49,8 @@ export function formatUnixDate(seconds: number): string {
   );
 }
 
-/** Describes how long ago something happened. Both arguments are Unix seconds. */
-export function formatTimeSince(seconds: number, now: number): string {
+/** Describes how long ago something happened, in Unix seconds. After 30 days it gives the date. */
+export function formatTimeSince(seconds: number, now: number, formatDate = formatUnixDate): string {
   if (seconds <= 0) {
     return 'never';
   }
@@ -68,7 +68,7 @@ export function formatTimeSince(seconds: number, now: number): string {
   if (elapsed < 30 * DAY) {
     return `${pluralise(Math.floor(elapsed / DAY), 'day')} ago`;
   }
-  return `on ${formatUnixDate(seconds)}`;
+  return `on ${formatDate(seconds)}`;
 }
 
 /** Authors can leave the version empty. */

@@ -18,6 +18,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 11 branch: feature/11-modio-catalog-browse-search
 - Iteration 12 branch: feature/12-modio-auth-install
 - Iteration 13 branch: feature/13-snowrunner-mod-manager
+- Iteration 14 branch: feature/14-save-manager (built; AC-13 with the real games is open)
 - Iteration 15 branch: feature/15-mod-versions (on top of 13)
 - Iteration 17 branch: feature/17-splash-screen
 - Iteration 16 branch: feature/16-two-installations (built; AC-14 with the real games is open)
@@ -49,6 +50,8 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 15: choosing the newest version in the picker ends a pin. Reason: "pinned at the newest" would silently go stale; whoever wants that can pin it with one more click.
 - Iteration 15: migration moves no files, and a version's folder is never replaced in place. Reason: nothing can then be interrupted halfway.
 - Iteration 15: a pinned mod whose copy in the game's own subscriptions is another version blocks the start. Reason: the game loads its own copy, so the pin would be broken silently.
+- Iteration 14: a save is only put back while the game is closed. Reason: tested in the real game, which reads its saves once at start-up and writes over anything swapped later.
+- Iteration 14: SnowMan runs without a window only while there is something to do; starting with Windows is an option, never the default. Reason: the owner's decision, players do not want another program that always runs.
 - Iteration 18: the UI may only read logs that the backend lists. Reason: a command that reads any path would hand every file of the player to a flaw in the UI.
 - Iteration 18: once a log has ten "not found" or "missing" lines that differ only in numbers, only the first is marked. Reason: CargoStrap writes about 200 of them in a quarter of an hour of normal play, which hid the one line that mattered.
 
@@ -60,5 +63,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - The first session with the real game worked (2026-12-27). A Steam update came in between; see the follow-up in spec 13.
 - Epic: every modded start seems to raise its "Cloud sync conflict" question (seen twice on 2026-12-28), because `user_profile.dat` is synced. Players have to choose the local saves. Spec 16 only explains it at the start; preventing it is open.
 - Iteration 16: `e2e/run.sh` in the planning repo's `feature/16-two-installations` plays every case of two games against the real SnowMan, with a stand-in game. Needs no store and takes about 5 minutes.
+- Iteration 14: `sandbox-background.sh` in the planning repo's `feature/14-save-manager` runs the real program without a window against a stand-in game: it waits, copies, refuses a cut-off save and quits.
+- Iteration 14: when the Steam launch option starts SnowMan, Steam may count it as part of the game and show the game as running until SnowMan is closed. Not checked yet. If so, SnowMan has to be started outside Steam's process tree.
 - mod.io lists only a mod's current file unless `platform_status=live_and_approved` is sent. Without the `X-Modio-Platform` header it lists console files too.
 - mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.

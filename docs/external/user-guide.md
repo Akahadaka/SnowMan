@@ -27,11 +27,40 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 | Keep mods up to date | **Installed mods** > **Update all**. SnowMan refreshes its list of online mods once a day |
 | Keep a mod at its version | Click the pin in its row. No update changes it in this profile, whichever profile you update from |
 | Go back to an older version | Open the mod's details with the arrow in its row, then **Other versions…**. This pins it, in this profile only |
+| Undo a disaster in the game | **Saves** > find the last good save > **Go back to this save**, then quit the game |
 | Play together with the same mods | **Manage profiles** > **Share**. Send the code or the file to the others |
 | Use a profile that you were sent | Open the `.snowman` file, or **Manage profiles** > **Import** and paste the code |
 
-Keep SnowMan open while you play. It restores the game when the game closes. If SnowMan or the PC
-stops in the middle, open SnowMan again and it finishes the job.
+You can close SnowMan's window while you play. SnowMan goes on without it, restores the game when the game closes,
+and then quits. Open SnowMan again to get the window back. If SnowMan or the PC stops in the middle, open SnowMan
+again and it finishes the job.
+
+## Going back to an earlier save
+
+The game keeps only the latest save of each slot. SnowMan copies every save the game makes while SnowMan runs, with or
+without mods, so you can go back to the one from before a bug threw your truck into the air.
+
+1. Open **Saves**. Each slot has its own list, with the time, map, rank and money of each save.
+2. Click **Go back to this save** at the last good one.
+3. If the game is running, quit it in any way you like. SnowMan waits until it has closed, and about half a minute more,
+   so that Steam or Epic can finish uploading. The game reads its saves only when it starts, so it cannot be done
+   while you play.
+4. Start the game again. If the save is still broken, go back to the next older one.
+
+What you undo is kept as a copy too, marked **Undone**, so you can change your mind. Good to know:
+
+- **Keep the last save** names a copy and keeps it for good. SnowMan thins out the others: it keeps the newest 100 of each
+  slot, then one per 10 minutes of a week of play, then one a day.
+- A line in the list shows where your mods changed. SnowMan warns you if a save used mods that are off now, because the
+  game can then remove their trucks. It does not switch mods for you.
+- If the store asks about cloud files at the next start, choose the ones on this PC.
+- Keep SnowMan open when you start the game after going back. Steam can bring back the newer state of a map that the older
+  save had not visited yet, and SnowMan removes it again.
+- This is about saves on this PC. What going back does for guests in co-op is unknown.
+
+If you start the game from Steam instead of from SnowMan, SnowMan can start along with it, without a window, and quit after
+the game. See **Copy saves whenever you play** on the Saves page: one line to paste into Steam, or a switch
+for starting with Windows. Both are off unless you choose them. Such a session has no mods.
 
 ## The game on both Steam and Epic
 
@@ -121,7 +150,7 @@ the profile.
 | Files still look wrong | Steam: Properties > Installed Files > Verify. Epic has a Verify button too, in the options of the game in your library. SnowMan notices the new files |
 | Asking for help | Include the log of the mod, or SnowMan's own. **Logs** > **Copy** or **Show in folder** |
 
-SnowMan copies your save games before every modded session, and keeps the last 10 copies for each account. They are
+Besides the copies on the **Saves** page, SnowMan puts all your saves into a zip file before every modded session, and keeps the last 10 copies for each account. They are
 in its data folder, under `backups/saves`. Copies made by an older SnowMan lie there without a folder of their own, and are
 not deleted any more.
 Mods that add content can leave traces in a save, so keep a copy before removing such a mod.

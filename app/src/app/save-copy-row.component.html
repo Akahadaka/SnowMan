@@ -1,0 +1,121 @@
+<div
+  class="flex flex-wrap items-center gap-x-4 gap-y-2 px-1 py-2.5"
+  [class.text-base-content/80]="copy().isUndone"
+>
+  <div class="w-24 shrink-0">
+    <p class="tabular-nums" [class.font-semibold]="!copy().isUndone">{{ time() }}</p>
+    <p class="text-xs text-base-content/80">{{ timeSince() }}</p>
+  </div>
+
+  <div class="min-w-0 flex-1 basis-56">
+    <p class="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <span class="min-w-0 break-words" [class.font-semibold]="copy().name && !copy().isUndone">{{
+        copy().name || facts()
+      }}</span>
+      @if (copy().isInFolder) {
+        <span class="badge badge-primary badge-outline h-auto gap-1 py-0.5">
+          <app-icon class="size-3" name="check" />
+          <span class="text-base-content">In the game’s folder now</span>
+        </span>
+      }
+      @if (copy().name) {
+        <span class="badge badge-outline badge-sm" title="SnowMan never deletes it by itself">
+          Kept
+        </span>
+      }
+      @if (copy().isUndone) {
+        <span
+          class="badge badge-outline badge-sm"
+          title="You went back to an earlier save after this one. You can still use it"
+        >
+          Undone
+        </span>
+      }
+      @if (otherDifficulty(); as difficulty) {
+        <span class="badge badge-outline badge-sm">{{ difficulty }}</span>
+      }
+    </p>
+    @if (copy().name) {
+      <p class="break-words text-sm">{{ facts() }}</p>
+    }
+    @if (progress(); as text) {
+      <p class="text-xs text-base-content/80">{{ text }}</p>
+    }
+    @if (reason(); as text) {
+      <p class="flex items-start gap-1 text-xs">
+        <app-icon
+          class="mt-px size-3.5"
+          [class.text-warning]="copy().reason === 'mixed'"
+          [name]="copy().reason === 'mixed' ? 'alert' : 'info'"
+        />
+        <span class="min-w-0">{{ text }}</span>
+      </p>
+    }
+    @if (copy().isNewGame) {
+      <p class="flex items-start gap-1 text-xs">
+        <app-icon class="mt-px size-3.5" name="info" /> New game started
+      </p>
+    }
+    @if (copy().isAfterGap) {
+      <p class="flex items-start gap-1 text-xs">
+        <app-icon class="mt-px size-3.5" name="info" />
+        <span class="min-w-0">Saves in between were not copied</span>
+      </p>
+    }
+  </div>
+
+  <div class="flex shrink-0 items-center gap-1">
+    @if (!copy().isInFolder) {
+      <!-- Not disabled, because that would drop the focus while SnowMan goes back. -->
+      <button
+        #goBackButton
+        type="button"
+        class="btn btn-outline btn-sm"
+        [class.cursor-not-allowed]="isBlocked()"
+        [class.opacity-60]="isBlocked()"
+        [attr.aria-disabled]="isBlocked()"
+        [attr.aria-describedby]="isBlocked() ? 'saves-blocked' : null"
+        [attr.aria-label]="'Go back to this save, ' + moment()"
+        (click)="goBack.emit()"
+      >
+        Go back to this save
+      </button>
+    }
+    <button
+      #menuButton
+      type="button"
+      class="btn btn-square btn-ghost btn-sm"
+      title="More"
+      [attr.aria-label]="'More for the save of ' + moment()"
+      [cdkMenuTriggerFor]="menu"
+    >
+      <app-icon name="more" />
+    </button>
+  </div>
+</div>
+
+<ng-template #menu>
+  <div
+    class="grid w-52 gap-0.5 rounded-lg border border-base-300 bg-base-100 p-1.5 text-sm shadow-lg"
+    cdkMenu
+  >
+    <button type="button" class="menu-action" cdkMenuItem (cdkMenuItemTriggered)="named.emit()">
+      <app-icon name="pencil" /> Name and keep…
+    </button>
+    @if (copy().name) {
+      <button
+        type="button"
+        class="menu-action"
+        cdkMenuItem
+        (cdkMenuItemTriggered)="nameRemoved.emit()"
+      >
+        <app-icon name="close" /> Remove the name
+      </button>
+    }
+    @if (!copy().isInFolder) {
+      <button type="button" class="menu-action" cdkMenuItem (cdkMenuItemTriggered)="deleted.emit()">
+        <app-icon name="trash" /> Delete…
+      </button>
+    }
+  </div>
+</ng-template>
