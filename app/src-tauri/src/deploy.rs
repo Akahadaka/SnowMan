@@ -551,6 +551,18 @@ pub fn kept_reshade_log(data: &Path, bin: &Path) -> PathBuf {
         .join("ReShade.log")
 }
 
+/// The names ReShade uses for one of its files. When a second program loads it, such as Epic's overlay, or
+/// a second window opens, the first name is taken and it adds a number: `ReShade.log1`, `ReShade2.ini`.
+fn names_reshade_takes(name: &str) -> Vec<String> {
+    let mut names = vec![name.to_string()];
+    match name {
+        "ReShade.log" => names.extend((1..=10).map(|n| format!("ReShade.log{n}"))),
+        "ReShade.ini" => names.extend((2..=9).map(|n| format!("ReShade{n}.ini"))),
+        _ => {}
+    }
+    names
+}
+
 /// A name for an installation's folder `bin` that can be used in SnowMan's data.
 fn name_of_place(bin: &Path) -> String {
     let place = game::resolve(bin).to_string_lossy().to_lowercase();
@@ -772,24 +784,28 @@ pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
     // ReShade makes these itself. The settings are kept for the next session, the log for the reader.
     if prepared.game_files.keys().any(|p| p.ends_with(".dll")) {
         for name in ["ReShade.log", "ReShade.ini", "ReShadePreset.ini"] {
-            let path = places.game.bin.join(name);
-            if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {
-                continue;
-            }
-            let kept = if name.ends_with(".log") {
-                kept_reshade_log(places.data, &places.game.bin)
-            } else {
-                let kept = places.data.join("reshade").join(name);
-                if kept.is_file() {
-                    writes.push((kept.clone(), path.clone()));
+            for name in names_reshade_takes(name) {
+                let path = places.game.bin.join(&name);
+                if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {
+                    continue;
                 }
-                kept
-            };
-            ops.push(Op::File {
-                path,
-                backup: None,
-                source: Some(kept),
-            });
+                let kept = if name == "ReShade.log" {
+                    Some(kept_reshade_log(places.data, &places.game.bin))
+                } else if name.ends_with(".ini") {
+                    let kept = places.data.join("reshade").join(&name);
+                    if kept.is_file() {
+                        writes.push((kept.clone(), path.clone()));
+                    }
+                    Some(kept)
+                } else {
+                    None
+                };
+                ops.push(Op::File {
+                    path,
+                    backup: None,
+                    source: kept,
+                });
+            }
         }
     }
 

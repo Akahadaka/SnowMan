@@ -549,6 +549,32 @@ fn settings_made_in_the_game_survive_the_session() {
 }
 
 #[test]
+fn the_files_of_a_second_reshade_leave_the_game_as_well() {
+    // Epic's overlay is a program of its own. ReShade loads there too, where the first names are taken.
+    let world = World::new();
+    let bin = &world.game.bin;
+    fs::write(bin.join("ReShade.log3"), "the player's").unwrap();
+    let before = world.state();
+    let mods = one_of_each(&world);
+    world.apply(&mods).unwrap();
+    for name in ["ReShade.log1", "ReShade.log3", "ReShade.log10"] {
+        fs::write(bin.join(name), "the player's").unwrap();
+    }
+    fs::write(bin.join("ReShade2.ini"), "of the overlay").unwrap();
+    assert_eq!(restore(&world.path("data")).unwrap(), Vec::<String>::new());
+    assert_eq!(world.state(), before);
+
+    world.apply(&mods).unwrap();
+    assert_eq!(
+        fs::read(bin.join("ReShade2.ini")).unwrap(),
+        b"of the overlay"
+    );
+    assert!(!bin.join("ReShade.log1").exists());
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+}
+
+#[test]
 fn an_unplugged_drive_keeps_the_journal() {
     let Some(free) = ('D'..='Z')
         .rev()
