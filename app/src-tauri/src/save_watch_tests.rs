@@ -28,9 +28,32 @@ impl World {
         }
     }
 
-    /// Long enough to copy what has changed.
+    /// Goes on until something has happened. The computer that runs the tests can be busy.
+    fn wait_for(&self, what: &str, has_happened: impl Fn() -> bool) {
+        let started = Instant::now();
+        loop {
+            self.app.look_after_saves();
+            if has_happened() {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Until every slot has been looked at that has changed.
     fn settle(&self) {
-        self.look_for(QUIET * 3);
+        // Notes what has changed since the last look.
+        self.app.look_after_saves();
+        self.wait_for("slots are done", || {
+            let work = lock(&self.app.saves.work);
+            let mut slots = work.folders.values().flat_map(|f| f.slots.values());
+            slots.all(|slot| slot.is_done)
+        });
+    }
+
+    fn wait_for_phase(&self, phase: Option<GoingBackPhase>) {
+        self.wait_for("the phase", || self.phase() == phase);
     }
 
     fn saves(&self) -> SaveList {
@@ -186,7 +209,7 @@ fn a_full_drive_stops_copying_and_says_so() {
     let w = world();
     lock(&w.pretend).free_space = Some(FREE_SPACE - 1);
     w.save(100);
-    w.look_for(PATIENCE + QUIET * 3);
+    w.wait_for("a problem", || !w.saves().problem.is_empty());
     let list = w.saves();
     assert!(list.copies.is_empty());
     assert!(list.problem.contains("500 MB"), "{}", list.problem);
@@ -239,20 +262,18 @@ fn waits_until_the_game_has_closed_and_the_store_is_done() {
     // The game saves once more while it quits.
     w.save(250);
     w.quit_games();
-    w.look_for(QUIET * 2);
-    assert_eq!(w.phase(), Some(GoingBackPhase::WaitingForStore));
+    w.wait_for_phase(Some(GoingBackPhase::WaitingForStore));
     assert_eq!(w.money(), 250);
     assert!(w.app.has_save_work());
     assert!(
         w.app.begin_session(false).is_err(),
         "not in the middle of it"
     );
-    w.look_for(after_the_cloud());
-    assert_eq!(w.phase(), None);
+    w.wait_for_phase(None);
     assert_eq!(w.money(), 100);
     assert!(w.copy_with(250).is_undone, "kept all the same");
     assert!(w.notice().can_start);
-    assert!(!w.app.has_save_work());
+    w.wait_for("SnowMan is done", || !w.app.has_save_work());
     w.app.begin_session(false).unwrap();
     assert_eq!(w.app.saves_status().notice, None);
 }
@@ -284,8 +305,7 @@ fn a_game_that_is_started_again_too_early_keeps_its_save() {
     w.settle();
     w.go_back_to(100);
     w.quit_games();
-    w.look_for(QUIET * 2);
-    assert_eq!(w.phase(), Some(GoingBackPhase::WaitingForStore));
+    w.wait_for_phase(Some(GoingBackPhase::WaitingForStore));
     w.start_game("game");
     w.app.look_after_saves();
     assert_eq!(w.phase(), None);
@@ -307,18 +327,20 @@ fn going_back_waits_for_the_session_and_leaves_the_profile_alone() {
     w.settle();
     w.go_back_to(100);
     // Starting: the game does not run yet, and its files hold the mods.
-    w.look_for(after_the_cloud());
+    w.look_for(QUIET * 3);
     assert_eq!(w.phase(), Some(GoingBackPhase::WaitingForGame));
     w.start_game("game");
     let profile = w.save_file("user_profile.cfg");
     fs::write(&profile, "{\"UserProfile\":{\"played\":1}}\0").unwrap();
     std::thread::scope(|scope| {
         scope.spawn(|| w.app.follow_game(&game, true, true));
-        w.look_for(QUIET * 2);
+        w.wait_for("the session runs", || {
+            w.app.session().phase == SessionPhase::Running
+        });
         w.quit_games();
     });
     assert_eq!(w.app.session().phase, SessionPhase::Idle);
-    w.look_for(after_the_cloud());
+    w.wait_for_phase(None);
     assert_eq!(w.money(), 100);
     let text = fs::read_to_string(&profile).unwrap();
     assert!(text.contains("\"played\":1"));
@@ -341,7 +363,7 @@ fn copies_know_the_mods_that_they_were_played_with() {
     w.settle();
     w.quit_games();
     w.app.follow_game(&game, false, true);
-    w.settle();
+    w.look_for(QUIET * 3);
 
     w.app.begin_session(true).unwrap();
     w.start_game("game");
@@ -363,7 +385,7 @@ fn copies_know_the_mods_that_they_were_played_with() {
     // Later the game is started without SnowMan.
     w.quit_games();
     w.app.restore("").unwrap();
-    w.settle();
+    w.look_for(QUIET * 3);
     let later = SystemTime::now() + Duration::from_secs(100);
     w.save(400);
     let file = File::options().write(true).open(w.save_file(SLOT)).unwrap();
@@ -396,7 +418,7 @@ fn removes_what_steam_brings_back_when_the_game_starts() {
     w.settle();
     // Steam downloads it, and the game's process appears.
     fs::write(&new_map, map_file(b"new")).unwrap();
-    w.settle();
+    w.look_for(QUIET * 3);
     assert!(new_map.exists(), "not while the game is closed");
     assert_eq!(w.saves().copies.len(), 2, "it is no new save");
     w.start_game("game");
@@ -451,13 +473,12 @@ fn an_interrupted_change_is_finished_before_anything_else() {
     // The game was started before SnowMan.
     w.start_game("game");
     w.app = w.restart();
-    w.settle();
+    w.look_for(QUIET * 3);
     assert_eq!(w.phase(), Some(GoingBackPhase::Recovering));
     assert!(w.app.go_back_to_save(&target).is_err());
     assert_eq!(w.saves().copies.len(), 2, "half a save is not copied");
     w.quit_games();
-    w.settle();
-    assert_eq!(w.phase(), None);
+    w.wait_for_phase(None);
     assert!(w.notice().is_error && w.notice().message.contains("as it was before"));
     assert_eq!(w.money(), 200);
 
@@ -528,8 +549,7 @@ fn snowman_stays_until_the_last_save_is_copied() {
     w.quit_games();
     w.app.look_after_saves();
     assert!(w.app.has_save_work());
-    w.look_for(QUIET * 8);
-    assert!(!w.app.has_save_work() && !w.app.is_needed());
+    w.wait_for("SnowMan is done", || !w.app.is_needed());
     assert_eq!(w.copy_with(300).reason, SaveReason::Saved);
 }
 

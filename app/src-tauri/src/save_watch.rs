@@ -28,14 +28,14 @@ const fn time(normal: u64, in_tests: u64) -> Duration {
 /// How long a slot has to stay the same before it is copied. The game writes a save in several steps.
 const QUIET: Duration = time(3_000, 40);
 /// How long the store gets to upload its files after the game has closed. Steam began after 11 seconds.
-const CLOUD_PAUSE: Duration = time(30_000, 150);
+const CLOUD_PAUSE: Duration = time(30_000, 700);
 /// The game reads its saves about 44 seconds after its start. Until then map files that Steam brought
 /// back can be removed.
-const BEFORE_READING: Duration = time(35_000, 300);
+const BEFORE_READING: Duration = time(35_000, 900);
 /// A slot that cannot be copied for longer than this is worth a message.
 const PATIENCE: Duration = time(20_000, 100);
 /// A slot that still cannot be copied then does not keep SnowMan from closing.
-const GIVE_UP: Duration = time(60_000, 400);
+const GIVE_UP: Duration = time(60_000, 1000);
 /// How often in a row the game has to be gone, or not known for sure, until that counts.
 const LASTING: u8 = 3;
 /// The game's last files can have a later date than the moment when it was seen to close.
