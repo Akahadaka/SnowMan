@@ -4,9 +4,10 @@ use crate::analyse::{ComponentKind, InstallPlan, Strategy};
 use crate::error::{Context, Result};
 use crate::installations::SavedInstallation;
 use crate::model::{LibraryMod, Profile, ProfileMod, Settings};
+use crate::nexus_page;
 use base64::Engine;
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
@@ -401,6 +402,17 @@ impl Library {
         Ok(())
     }
 
+    /// Sets or removes the page of an imported mod.
+    pub fn set_page(&mut self, key: &str, page: &str) -> Result<()> {
+        if self.newest(key).ok_or(NOT_INSTALLED)?.modio_id > 0 {
+            return Err("Mods from mod.io have a page there already.".into());
+        }
+        for item in self.mods.iter_mut().filter(|m| m.key == key) {
+            item.page = page.into();
+        }
+        Ok(())
+    }
+
     pub fn remove_from_profile(&mut self, id: &str, key: &str) -> Result<()> {
         self.profile_mut(id)?.mods.retain(|m| m.key != key);
         self.prune(key);
@@ -428,6 +440,7 @@ impl Library {
     pub fn add_shared(&mut self, id: &str, key: &str, shared: &SharedMod) -> Result<SharedOutcome> {
         let item = self.used_by(id, key).ok_or(NOT_INSTALLED)?;
         let file_id = item.file_id;
+        let can_pin = item.modio_id > 0;
         let enabled = shared.enabled && Self::starts_enabled(&item.plan);
         let selected = shared
             .selected
@@ -441,7 +454,7 @@ impl Library {
             key: key.into(),
             file_id,
             // Another version than the shared one is nobody's choice, so it is not kept on purpose.
-            pinned: shared.pinned && file_id == shared.file,
+            pinned: shared.pinned && can_pin && file_id == shared.file,
             enabled,
             selected,
         });
@@ -554,19 +567,25 @@ impl Library {
                         pinned: entry.pinned,
                         enabled: entry.enabled,
                         selected: spell_out_selection(&item.plan, entry.selected.as_deref()),
+                        page: item.page.clone(),
+                        sha256: item.sha256.clone(),
                     })
                 })
                 .collect(),
         };
         let json = serde_json::to_vec(&shared).context(|| "Cannot export the profile")?;
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-        let packed = encoder
-            .write_all(&json)
-            .and_then(|()| encoder.finish())
-            .context(|| "Cannot export the profile")?;
-        let code = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(packed);
-        Ok(format!("{CODE_PREFIX}{code}"))
+        write_profile_code(&json)
     }
+}
+
+fn write_profile_code(json: &[u8]) -> Result<String> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    let packed = encoder
+        .write_all(json)
+        .and_then(|()| encoder.finish())
+        .context(|| "Cannot export the profile")?;
+    let code = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(packed);
+    Ok(format!("{CODE_PREFIX}{code}"))
 }
 
 /// Keeps known ids and at most one choice per group. `None` means the mod's defaults.
@@ -689,6 +708,45 @@ pub struct SharedMod {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<Vec<String>>,
+    /// The page on Nexus Mods of a mod that is not from mod.io.
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "text_or_nothing"
+    )]
+    pub page: String,
+    /// The checksum of the file that the other player imported.
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "text_or_nothing"
+    )]
+    pub sha256: String,
+}
+
+/// These fields only help. Whatever else a code has in them, the rest of it still counts.
+fn text_or_nothing<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(value.as_str().unwrap_or_default().into())
+}
+
+impl SharedMod {
+    /// Codes come from strangers: the page becomes a button, and a pin on an imported mod could not be
+    /// removed.
+    fn clean(&mut self) {
+        let is_from_modio = self.id > 0;
+        self.pinned &= is_from_modio;
+        self.page = Some(&self.page)
+            .filter(|_| !is_from_modio)
+            .and_then(|page| nexus_page::read(page).ok())
+            .unwrap_or_default();
+        let is_checksum =
+            self.sha256.len() == 64 && self.sha256.chars().all(|c| c.is_ascii_hexdigit());
+        if is_from_modio || !is_checksum {
+            self.sha256.clear();
+        }
+        self.sha256.make_ascii_lowercase();
+    }
 }
 
 pub fn read_profile_code(code: &str) -> Result<SharedProfile> {
@@ -703,16 +761,23 @@ pub fn read_profile_code(code: &str) -> Result<SharedProfile> {
         .take(MAX_CODE)
         .read_to_end(&mut json)
         .map_err(|_| bad)?;
-    serde_json::from_slice(&json).map_err(|_| bad.into())
+    let mut shared: SharedProfile = serde_json::from_slice(&json).map_err(|_| bad)?;
+    shared.mods.iter_mut().for_each(SharedMod::clean);
+    Ok(shared)
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::analyse::Component;
     use crate::model::{DetectedGame, LaunchMode, StoreId};
 
-    fn item(key: &str, modio_id: i64, strategy: Strategy, options: &[(&str, &str)]) -> LibraryMod {
+    pub fn item(
+        key: &str,
+        modio_id: i64,
+        strategy: Strategy,
+        options: &[(&str, &str)],
+    ) -> LibraryMod {
         LibraryMod {
             key: key.into(),
             name: key.to_uppercase(),
@@ -729,6 +794,8 @@ mod tests {
             installed_at: String::new(),
             size_bytes: 0,
             update_available: false,
+            page: String::new(),
+            sha256: String::new(),
             plan: InstallPlan {
                 strategy,
                 confidence: 1.0,
@@ -811,6 +878,8 @@ mod tests {
             pinned: false,
             enabled: true,
             selected: Some(vec!["y".into()]),
+            page: String::new(),
+            sha256: String::new(),
         };
         l.add_to_profile(&new, "a").unwrap();
         l.add_to_profile(&new, "b").unwrap();
@@ -932,6 +1001,65 @@ mod tests {
         assert_eq!((old.name.as_str(), old.mods[0].file), ("", 0));
         assert!(read_profile_code("SNOWMAN1:!!!").is_err());
         assert!(read_profile_code("hello").is_err());
+    }
+
+    #[test]
+    fn a_shared_code_carries_the_pages_and_checksums_of_imported_mods() {
+        let page = "https://www.nexusmods.com/snowrunner/mods/53";
+        let sha256 = "0123456789abcdef".repeat(4);
+        let mut l = library();
+        for item in &mut l.mods {
+            item.page = page.into();
+            item.sha256.clone_from(&sha256);
+        }
+        let read = |code: &str| -> Vec<(String, String)> {
+            let mods = read_profile_code(code).unwrap().mods;
+            mods.into_iter().map(|m| (m.page, m.sha256)).collect()
+        };
+        let known = (page.to_string(), sha256.clone());
+        let none = (String::new(), String::new());
+        let code = l.export_profile(&l.active_profile_id).unwrap();
+        // "c" is the one that was imported.
+        assert_eq!(read(&code), [none.clone(), none.clone(), known.clone()]);
+
+        // Codes come from strangers.
+        let json = serde_json::json!({ "mods": [
+            { "id": 0, "name": "A", "enabled": true, "pinned": true,
+                "page": "https://nexusmods.com/games/snowrunner/mods/053?tab=files",
+                "sha256": sha256.to_uppercase() },
+            { "id": -5, "name": "B", "enabled": true, "pinned": true,
+                "page": "https://evil.com/snowrunner/mods/53", "sha256": "abc" },
+            { "id": 0, "name": "C", "enabled": true, "page": 53, "sha256": { "a": [] } },
+            { "id": 0, "name": "D", "enabled": true, "page": null, "sha256": "g".repeat(64) },
+            { "id": 7, "name": "E", "enabled": true, "pinned": true, "page": page, "sha256": sha256 },
+        ]});
+        let code = write_profile_code(json.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            read(&code),
+            [known, none.clone(), none.clone(), none.clone(), none]
+        );
+        let mods = read_profile_code(&code).unwrap().mods;
+        let pinned: Vec<bool> = mods.iter().map(|m| m.pinned).collect();
+        assert_eq!(pinned, [false, false, false, false, true]);
+    }
+
+    #[test]
+    fn an_imported_mod_is_never_pinned() {
+        let mut l = library();
+        let shared = SharedMod {
+            id: 0,
+            name: String::new(),
+            file: 1,
+            version: String::new(),
+            pinned: true,
+            enabled: true,
+            selected: None,
+            page: String::new(),
+            sha256: String::new(),
+        };
+        let id = l.active_profile_id.clone();
+        l.add_shared(&id, "c", &shared).unwrap();
+        assert!(!l.is_pinned(&id, "c"));
     }
 
     #[test]

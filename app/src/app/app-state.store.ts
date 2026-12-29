@@ -4,6 +4,7 @@ import type {
   AppState,
   Commands,
   DeployPreview,
+  ImportInspection,
   ImportResult,
   LibraryMod,
   ModVersion,
@@ -321,12 +322,24 @@ export class AppStateStore {
     return this.reportOn('Update all mods', 'update_all');
   }
 
-  findLocalMod(path: string): Promise<string | null> {
-    return this.ask('find_local_mod', 'find_local_mod', { path });
+  /** What importing a file would mean. `page` is its page on Nexus Mods, or empty. */
+  inspectImport(path: string, page: string): Promise<ImportInspection | null> {
+    return this.ask('inspect_import', 'inspect_import', { path, page });
   }
 
-  importLocalMod(path: string, replace: boolean): Promise<boolean> {
-    return this.change('import_local', 'import_local', { path, replace });
+  /** `replaces` is the key of the mod whose place the file takes, or `null` for a new mod. */
+  importLocalMod(path: string, replaces: string | null, page: string): Promise<boolean> {
+    return this.change('import_local', 'import_local', { path, replaces, page });
+  }
+
+  /** Resolves to a sentence if the page was refused, for the dialog that asked for it. */
+  async setModPage(key: string, page: string): Promise<string> {
+    try {
+      this.applyState(await this.backend.invokeCommand('set_mod_page', { key, page }));
+      return '';
+    } catch (error) {
+      return describeError(error);
+    }
   }
 
   importGameMods(): Promise<boolean> {

@@ -84,6 +84,31 @@ export interface LibraryMod {
   plan: InstallPlan;
   /** Set when there is a newer version. A profile that pinned this one does not want it. */
   updateAvailable: boolean;
+  /** Where the player got an imported mod: its page on Nexus Mods, if they said so. */
+  page?: string;
+}
+
+/** What importing a file would mean, before it is done. */
+export interface ImportInspection {
+  name: string;
+  /** Why the page cannot be used. */
+  pageError: string;
+  /** The keys of the imported mods with the same name. */
+  sameName: string[];
+  /** The keys of the imported mods from the same page. */
+  samePage: string[];
+}
+
+/** A mod of a shared profile that another player imported from a file. */
+export interface FileByHand {
+  /** What it is called there. */
+  name: string;
+  /** Its page on Nexus Mods. Without one, only the other player has the file. */
+  page: string;
+  /** It has no checksum, so it is only recognised if the player enters its page. */
+  needsPage: boolean;
+  /** The names of the mods here that come from the same page. */
+  here: string[];
 }
 
 export interface ProfileMod {
@@ -274,22 +299,35 @@ export interface ImportResult {
   failed: { name: string; error: string }[];
   /** Where the result differs from what was asked for. */
   notes: string[];
+  /** Mods of the shared profile that only the player can get. */
+  toFetch: FileByHand[];
+  /** Mods that are used because they come from the same page. They can be another file. */
+  toCompare: FileByHand[];
 }
 
-/** `installed`: in the same version. */
-export type SharedModStatus = 'installed' | 'download' | 'unavailable';
+/**
+ * `installed`: in the same version. `byHand`: another player imported it from a file, and it is not
+ * here. `samePage`: the same, but a mod from the same page is here.
+ */
+export type SharedModStatus = 'installed' | 'download' | 'byHand' | 'samePage';
+
+export interface SharedModPreview {
+  name: string;
+  version: string;
+  pinned: boolean;
+  enabled: boolean;
+  status: SharedModStatus;
+  /** Its page on Nexus Mods, if it has one. */
+  page: string;
+  /** It has no checksum, so it is only recognised if the player enters its page. */
+  needsPage: boolean;
+}
 
 /** What a profile code holds, before anything is downloaded. */
 export interface SharedProfilePreview {
   /** Empty in codes from older versions of SnowMan. */
   name: string;
-  mods: {
-    name: string;
-    version: string;
-    pinned: boolean;
-    enabled: boolean;
-    status: SharedModStatus;
-  }[];
+  mods: SharedModPreview[];
 }
 
 export type LogSource = 'snowman' | 'mod' | 'game';
@@ -496,10 +534,12 @@ export interface Commands {
   /** Changes the active profile to one version. Pins it, unless it is the newest. */
   install_version: [{ modioId: number; fileId: number; version: string }, AppState];
   update_all: [void, ImportResult];
-  /** Without `replace`, a mod of the same name is kept beside the new one. */
-  import_local: [{ path: string; replace: boolean }, AppState];
-  /** The name of the installed mod that importing this file would replace. */
-  find_local_mod: [{ path: string }, string | null];
+  /** `replaces` is the key of the imported mod whose place the file takes. `page` can be empty. */
+  import_local: [{ path: string; replaces: string | null; page: string }, AppState];
+  /** Imports nothing. */
+  inspect_import: [{ path: string; page: string }, ImportInspection];
+  /** An empty page removes it. Only imported mods can have one. */
+  set_mod_page: [{ key: string; page: string }, AppState];
   import_game_mods: [void, ImportResult];
   search_catalog: [{ query: CatalogQuery }, CatalogPage];
   catalog_status: [void, CatalogStatus];

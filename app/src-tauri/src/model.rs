@@ -98,6 +98,13 @@ pub struct LibraryMod {
     pub plan: InstallPlan,
     #[serde(default)]
     pub update_available: bool,
+    /// Where the player got an imported mod: its page on Nexus Mods, if they said so. Not the same as
+    /// `profile_url`, which the game gets to see.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page: String,
+    /// The checksum of the file that was imported. Folders have none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -378,6 +385,36 @@ pub struct ImportResult {
     pub failed: Vec<ImportFailure>,
     /// What differs from the profile that was shared.
     pub notes: Vec<String>,
+    /// Mods of the shared profile that only the player can get.
+    pub to_fetch: Vec<FileByHand>,
+    /// Mods that are used because they come from the same page. They can be another file.
+    pub to_compare: Vec<FileByHand>,
+}
+
+/// An imported mod of another player.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileByHand {
+    /// What it is called there.
+    pub name: String,
+    /// Its page on Nexus Mods. Without one, only the other player has the file.
+    pub page: String,
+    /// It has no checksum, so it is only recognised if the player enters its page.
+    pub needs_page: bool,
+    /// The names of the mods here that come from the same page.
+    pub here: Vec<String>,
+}
+
+/// What importing a file would mean, before it is done.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportInspection {
+    pub name: String,
+    pub page_error: String,
+    /// The keys of the imported mods with the same name.
+    pub same_name: Vec<String>,
+    /// The keys of the imported mods from the same page.
+    pub same_page: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -386,17 +423,24 @@ pub enum SharedModStatus {
     /// In the same version.
     Installed,
     Download,
-    /// Comes from the other player's computer, so it cannot be downloaded.
-    Unavailable,
+    /// Another player imported it, and it is not here.
+    ByHand,
+    /// The same, but there is a mod here from the same page.
+    SamePage,
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SharedModPreview {
     pub name: String,
     pub version: String,
     pub pinned: bool,
     pub enabled: bool,
     pub status: SharedModStatus,
+    /// Its page on Nexus Mods, if it has one.
+    pub page: String,
+    /// It has no checksum, so it is only recognised if the player enters its page.
+    pub needs_page: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -21,8 +21,7 @@ import { IconComponent } from './icon.component';
 import { InstalledModRowComponent } from './installed-mod-row.component';
 import { filterInstalledMods, type InstalledFilter } from './installed-mods';
 import { resolveLoadOrderIndex } from './load-order';
-import { NotificationStore } from './notification.store';
-import { PromptDialogService } from './prompt-dialog.service';
+import { ModImportDialogComponent } from './mod-import-dialog.component';
 
 @Component({
   selector: 'app-installed-mods-page',
@@ -37,6 +36,7 @@ import { PromptDialogService } from './prompt-dialog.service';
     DeployPreviewDialogComponent,
     IconComponent,
     InstalledModRowComponent,
+    ModImportDialogComponent,
     RouterLink,
   ],
   templateUrl: './installed-mods-page.component.html',
@@ -46,8 +46,6 @@ import { PromptDialogService } from './prompt-dialog.service';
 export class InstalledModsPageComponent {
   protected readonly store = inject(AppStateStore);
   private readonly dialogs = inject(DIALOGS);
-  private readonly notifications = inject(NotificationStore);
-  private readonly prompts = inject(PromptDialogService);
   private readonly injector = inject(Injector);
 
   protected readonly filterText = signal('');
@@ -55,6 +53,8 @@ export class InstalledModsPageComponent {
   /** An open mod fills most of the window, so opening one closes the other. */
   protected readonly expandedKey = signal<string | null>(null);
   protected readonly isPreviewOpen = signal(false);
+  /** The file or folder that the player is about to import. */
+  protected readonly importPath = signal<string | null>(null);
   protected readonly announcement = signal('');
 
   protected readonly visibleMods = computed(() =>
@@ -116,11 +116,11 @@ export class InstalledModsPageComponent {
   }
 
   protected async importFile(): Promise<void> {
-    await this.importFrom(await this.dialogs.pickModArchive());
+    this.importPath.set(await this.dialogs.pickModArchive());
   }
 
   protected async importFolder(): Promise<void> {
-    await this.importFrom(await this.dialogs.pickFolder('Choose a folder that holds a mod'));
+    this.importPath.set(await this.dialogs.pickFolder('Choose a folder that holds a mod'));
   }
 
   protected importFromGame(): void {
@@ -129,25 +129,5 @@ export class InstalledModsPageComponent {
 
   protected updateAll(): void {
     void this.store.updateAllMods();
-  }
-
-  private async importFrom(path: string | null): Promise<void> {
-    if (!path) {
-      return;
-    }
-    const existing = await this.store.findLocalMod(path);
-    const answer = existing ? await this.askToReplace(existing) : 'alternative';
-    if (answer && (await this.store.importLocalMod(path, answer === 'confirm'))) {
-      this.notifications.success('Mod imported.');
-    }
-  }
-
-  private askToReplace(name: string) {
-    return this.prompts.choose({
-      title: `You already have “${name}”`,
-      message: 'Is this a new version of it, or a different mod with the same name?',
-      confirmLabel: 'Replace the old version',
-      alternativeLabel: 'Keep both',
-    });
   }
 }

@@ -15,17 +15,20 @@ use crate::installations::{
 use crate::library::{read_profile_code, version_folder, Library, Reach, SharedMod, SharedOutcome};
 use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
-    AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, EpicStarter, GameUpdate,
-    ImportFailure, ImportResult, Installation, LaunchMode, LibraryMod, LogFile, LogText,
-    ModDetails, ModVersion, ModVersions, Profile, ReshadeProblem, ReshadeProblemKind, SavesStatus,
-    Session, SessionPhase, Settings, SharedModPreview, SharedModStatus, SharedProfilePreview,
-    StoreId, TaskPhase, TaskProgress,
+    AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, EpicStarter, FileByHand,
+    GameUpdate, ImportFailure, ImportInspection, ImportResult, Installation, LaunchMode,
+    LibraryMod, LogFile, LogText, ModDetails, ModVersion, ModVersions, Profile, ReshadeProblem,
+    ReshadeProblemKind, SavesStatus, Session, SessionPhase, Settings, SharedModPreview,
+    SharedModStatus, SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
+use crate::nexus_page;
 use crate::reshade::{self, Build};
 use crate::secrets::{self, Secret};
+use crate::shared_imports::{describe_file, find_matches, needs_page, Match};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -252,6 +255,9 @@ struct Origin {
     thumbnail_url: String,
     profile_url: String,
     tags: Vec<String>,
+    /// Page on Nexus Mods and checksum, for mods from this computer.
+    page: String,
+    sha256: String,
     /// The record mod.io returned, if any.
     record: Option<Value>,
 }
@@ -269,6 +275,8 @@ impl From<CatalogMod> for Origin {
             thumbnail_url: m.thumbnail_url,
             profile_url: m.profile_url,
             tags: m.tags,
+            page: String::new(),
+            sha256: String::new(),
             record: None,
         }
     }
@@ -1266,10 +1274,34 @@ impl App {
             size_bytes: archive::folder_size(files),
             plan: plan.plan.summary(),
             update_available: false,
+            page: origin.page.clone(),
+            sha256: origin.sha256.clone(),
         };
 
         let _files = lock(&self.files);
         self.require_idle()?;
+        let old = lock(&self.library)
+            .newest(&origin.key)
+            .filter(|m| m.modio_id <= 0 && origin.modio_id <= 0)
+            .cloned();
+        if let Some(old) = old {
+            let is_usable = |plan: &InstallPlan| plan.strategy != Strategy::Unsupported;
+            // The player may no longer have the file of the old one.
+            if is_usable(&old.plan) && !is_usable(&plan.plan) {
+                if !plan.is_complete() {
+                    return Err(CANNOT_TELL.into());
+                }
+                let reason = plan.plan.warnings.first().map_or("", String::as_str);
+                return Err(format!(
+                    "This file cannot be installed, so “{}” stays as it is. {reason}",
+                    old.name
+                ));
+            }
+            let folder = self.mod_folder(&old);
+            if let Some(old) = read_plan(&folder) {
+                keep_add_on_settings(&old.plan, &folder.join("files"), &plan.plan, files)?;
+            }
+        }
         // Never on top of an older copy: whatever happens here, the library names a complete folder.
         item.folder = self.unused_folder(&version_folder(&origin.key, origin.file_id));
         let place = self.mod_folder(&item);
@@ -1402,6 +1434,8 @@ impl App {
             pinned: false,
             enabled: true,
             selected: None,
+            page: String::new(),
+            sha256: String::new(),
         };
         let has_dependencies = self.install_one_modio(id, reach, Some(&wanted))?;
         if matches!(reach, Reach::Only(_, Some(false))) {
@@ -1807,25 +1841,51 @@ impl App {
         Ok(result)
     }
 
-    /// The installed mod that importing this file or folder would replace.
-    pub fn find_local_mod(&self, path: &str) -> Option<String> {
-        let key = local_key(&local_name(Path::new(path)).ok()?);
-        lock(&self.library).newest(&key).map(|m| m.name.clone())
+    /// What importing this file or folder would mean. `page` can be empty.
+    pub fn inspect_import(&self, path: &str, page: &str) -> Result<ImportInspection> {
+        let name = local_name(Path::new(path))?;
+        let (page, page_error) = match read_page(page) {
+            Ok(page) => (page, String::new()),
+            Err(error) => (String::new(), error),
+        };
+        let library = lock(&self.library);
+        let keys_of = |is_wanted: &dyn Fn(&LibraryMod) -> bool| -> Vec<String> {
+            let imported = library.mods.iter().filter(|m| m.modio_id <= 0);
+            let wanted = imported.filter(|m| is_wanted(m));
+            wanted.map(|m| m.key.clone()).collect()
+        };
+        Ok(ImportInspection {
+            same_name: keys_of(&|m| m.name == name),
+            same_page: keys_of(&|m| !page.is_empty() && m.page == page),
+            name,
+            page_error,
+        })
     }
 
-    /// Imports an archive or folder. Without `replace`, a mod of the same name is kept beside it.
-    pub fn import_local(&self, path: &str, replace: bool) -> Result<AppState> {
+    /// Changes the page of an imported mod. An empty one removes it.
+    pub fn set_page(&self, key: &str, page: &str) -> Result<AppState> {
+        let page = read_page(page)?;
+        self.edit(|l| l.set_page(key, &page))
+    }
+
+    /// Imports an archive or folder, as a new mod or in the place of the one that it `replaces`.
+    pub fn import_local(&self, path: &str, replaces: Option<&str>, page: &str) -> Result<AppState> {
         self.game()?;
         let source = Path::new(path);
-        let wanted = local_name(source)?;
-        let mut name = wanted.clone();
-        let mut number = 2;
-        while !replace && lock(&self.library).newest(&local_key(&name)).is_some() {
-            name = format!("{wanted} ({number})");
-            number += 1;
+        let page = read_page(page)?;
+        let old = replaces
+            .map(|key| {
+                let library = lock(&self.library);
+                let old = library.newest(key).cloned();
+                old.ok_or("The mod to replace is no longer installed.")
+            })
+            .transpose()?;
+        if old.as_ref().is_some_and(|m| m.modio_id > 0) {
+            return Err("Only a mod that was imported can be replaced by a file.".into());
         }
-        let origin = Origin {
-            key: local_key(&name),
+        let name = free_name(&lock(&self.library), &local_name(source)?, replaces);
+        let mut origin = Origin {
+            key: replaces.map_or_else(|| local_key(&name), Into::into),
             name,
             summary: "Imported from this computer.".into(),
             author: String::new(),
@@ -1835,13 +1895,26 @@ impl App {
             thumbnail_url: String::new(),
             profile_url: String::new(),
             tags: Vec::new(),
+            page: old
+                .as_ref()
+                .filter(|_| page.is_empty())
+                .map_or(page, |m| m.page.clone()),
+            sha256: String::new(),
             record: None,
         };
         let _busy = self.start(&origin.key, "This mod is already being installed.")?;
+        if old.is_none() && lock(&self.library).newest(&origin.key).is_some() {
+            return Err(
+                "This mod has just been installed. Import the file again to add it twice.".into(),
+            );
+        }
         self.progress(&origin.key, &origin.name, TaskPhase::Extracting, 0, 0);
         let profile = self.active_profile();
-        let result = self.install(&origin, Reach::Update(Some(&profile)), |_, files| {
-            archive::import(source, files)
+        let result = checksum(source).and_then(|sha256| {
+            origin.sha256 = sha256;
+            self.install(&origin, Reach::Update(Some(&profile)), |_, files| {
+                archive::import(source, files)
+            })
         });
         self.finish(&origin.key, &origin.name, &result);
         result?;
@@ -1930,9 +2003,14 @@ impl App {
     pub fn inspect_profile(&self, code: &str) -> Result<SharedProfilePreview> {
         let shared = read_profile_code(code)?;
         let library = lock(&self.library);
-        let status = |wanted: &SharedMod| {
+        let matches = find_matches(&shared.mods, &library.mods);
+        let status = |wanted: &SharedMod, found: &Option<Match>| {
             if wanted.id <= 0 {
-                return SharedModStatus::Unavailable;
+                return match found {
+                    Some(found) if found.is_same_file => SharedModStatus::Installed,
+                    Some(_) => SharedModStatus::SamePage,
+                    None => SharedModStatus::ByHand,
+                };
             }
             let key = modio_key(wanted.id);
             // A code from an older SnowMan does not say which version, so any will do.
@@ -1947,12 +2025,15 @@ impl App {
             mods: shared
                 .mods
                 .iter()
-                .map(|wanted| SharedModPreview {
-                    status: status(wanted),
+                .zip(&matches)
+                .map(|(wanted, found)| SharedModPreview {
+                    status: status(wanted, found),
                     name: wanted.name.clone(),
                     version: wanted.version.clone(),
                     pinned: wanted.pinned,
                     enabled: wanted.enabled,
+                    page: wanted.page.clone(),
+                    needs_page: needs_page(wanted),
                 })
                 .collect(),
             name: shared.name,
@@ -1970,19 +2051,49 @@ impl App {
             Ok(())
         })?;
         let mut result = ImportResult::default();
-        for wanted in shared.mods {
-            let error = match self.fetch_shared(&wanted, &profile) {
+        let matches = find_matches(&shared.mods, &lock(&self.library).mods);
+        for (wanted, found) in shared.mods.iter().zip(&matches) {
+            let is_from_modio = wanted.id > 0;
+            let fetched = match found {
+                _ if is_from_modio => self.fetch_shared(wanted, &profile),
+                Some(found) => self
+                    .edit(|l| l.add_to_profile(&profile, &found.key))
+                    .map(|_| None),
+                None => {
+                    let library = lock(&self.library);
+                    let file = describe_file(wanted, &matches, &library.mods);
+                    result.to_fetch.push(file);
+                    continue;
+                }
+            };
+            let error = match fetched {
                 Ok(note) => {
                     result.notes.extend(note);
                     None
                 }
                 Err(error) => Some(error),
             };
-            let key = modio_key(wanted.id);
+            if let Some(found) = found
+                .as_ref()
+                .filter(|m| !m.is_same_file && error.is_none())
+            {
+                let library = lock(&self.library);
+                result.to_compare.push(FileByHand {
+                    here: library
+                        .newest(&found.key)
+                        .map(|m| m.name.clone())
+                        .into_iter()
+                        .collect(),
+                    ..describe_file(wanted, &matches, &library.mods)
+                });
+            }
+            let key = found
+                .as_ref()
+                .map_or_else(|| modio_key(wanted.id), |m| m.key.clone());
             if lock(&self.library).is_in_profile(&profile, &key) {
                 let mut added = SharedOutcome::default();
                 self.edit(|l| {
-                    added = l.add_shared(&profile, &key, &wanted)?;
+                    added = l.add_shared(&profile, &key, wanted)?;
                     Ok(())
                 })?;
                 if added.options_differ {
@@ -1999,7 +2110,7 @@ impl App {
             }
             if let Some(error) = error {
                 result.failed.push(ImportFailure {
-                    name: wanted.name,
+                    name: wanted.name.clone(),
                     error,
                 });
             }
@@ -2007,14 +2118,9 @@ impl App {
         Ok(result)
     }
 
-    /// Adds a shared mod to a profile, in the same version if possible. Other profiles keep theirs.
-    /// Returns what is different, if anything.
+    /// Adds a shared mod from mod.io to a profile, in the same version if possible. Other profiles
+    /// keep theirs. Returns what is different, if anything.
     fn fetch_shared(&self, wanted: &SharedMod, profile: &str) -> Result<Option<String>> {
-        if wanted.id <= 0 {
-            return Err(
-                "This mod is not from mod.io. Ask for the file and import it yourself.".into(),
-            );
-        }
         if wanted.file == 0 {
             // A code from an older SnowMan, which does not say more.
             if !self.reuse(wanted.id, profile)?
@@ -2997,6 +3103,103 @@ fn local_name(source: &Path) -> Result<String> {
         }
     }
     Ok(name)
+}
+
+/// The stored form of a page that the player entered, or nothing if they left it out.
+fn read_page(page: &str) -> Result<String> {
+    if page.trim().is_empty() {
+        Ok(String::new())
+    } else {
+        nexus_page::read(page)
+    }
+}
+
+/// The name for an imported mod: that of its file, with a number if another imported mod has it.
+fn free_name(library: &Library, wanted: &str, replaces: Option<&str>) -> String {
+    let is_taken = |name: &str| {
+        let mut others = library
+            .mods
+            .iter()
+            .filter(|m| m.modio_id <= 0 && replaces != Some(&*m.key));
+        others.any(|m| {
+            // A mod keeps the key of its first name. A new one with that key would overwrite it.
+            m.name == name || (replaces.is_none() && m.key == local_key(name))
+        })
+    };
+    let mut name = wanted.to_string();
+    let mut number = 2;
+    while is_taken(&name) {
+        name = format!("{wanted} ({number})");
+        number += 1;
+    }
+    name
+}
+
+/// By which other players' SnowMan recognises a file. Empty for a folder.
+fn checksum(source: &Path) -> Result<String> {
+    if source.is_dir() {
+        return Ok(String::new());
+    }
+    let mut hash = Sha256::new();
+    fs::File::open(source)
+        .and_then(|mut file| std::io::copy(&mut file, &mut hash))
+        .context(|| format!("Cannot read {}", source.display()))?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Takes the settings of a ReShade add-on over to its new version. They are tuned in the game, and
+/// would be reset with every update otherwise. With shaders, such a file is a preset: the mod itself.
+fn keep_add_on_settings(
+    old: &InstallPlan,
+    old_files: &Path,
+    new: &InstallPlan,
+    new_files: &Path,
+) -> Result<()> {
+    let targets = |plan: &InstallPlan| -> Vec<(String, String, String)> {
+        let mut found = Vec::new();
+        for component in &plan.components {
+            for file in &component.files {
+                if let Target::Game { path } = &file.target {
+                    found.push((
+                        component.id.clone(),
+                        path.to_lowercase(),
+                        file.source.clone(),
+                    ));
+                }
+            }
+        }
+        found
+    };
+    let (old, new) = (targets(old), targets(new));
+    let is_add_on_alone = |files: &[(String, String, String)]| {
+        files.iter().any(|(_, path, _)| is_add_on(path))
+            && !files.iter().any(|(_, path, _)| {
+                archive::has_extension(Path::new(path), "fx")
+                    || archive::has_extension(Path::new(path), "fxh")
+            })
+    };
+    if !is_add_on_alone(&old) || !is_add_on_alone(&new) {
+        return Ok(());
+    }
+    let count = |files: &[(String, String, String)], wanted: &str| {
+        files.iter().filter(|(_, path, _)| path == wanted).count()
+    };
+    for (part, path, source) in new.iter().filter(|(_, path, _)| path.ends_with(".ini")) {
+        let is_only_one = count(&old, path) == 1 && count(&new, path) == 1;
+        let same = old
+            .iter()
+            .find(|(id, target, _)| target == path && (is_only_one || id == part));
+        if let Some((_, _, tuned)) = same {
+            let tuned = old_files.join(tuned);
+            // Whatever is wrong with the old file, the new one is complete.
+            if tuned.is_file() {
+                let place = new_files.join(source);
+                fs::copy(&tuned, &place)
+                    .context(|| format!("Cannot keep the settings in {}", tuned.display()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn local_key(name: &str) -> String {
