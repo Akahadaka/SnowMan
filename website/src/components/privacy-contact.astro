@@ -1,0 +1,15 @@
+---
+// Who is responsible, for the privacy page. Says so if the owner has not filled it in.
+import { PRIVACY_CONTACT, PRIVACY_NAME } from '../site-details.mjs';
+---
+
+{PRIVACY_NAME && PRIVACY_CONTACT ? (
+  <p>
+    {PRIVACY_NAME} makes SnowMan and this website, and is responsible for the data described here.
+    Write to <a href={`mailto:${PRIVACY_CONTACT}`}>{PRIVACY_CONTACT}</a>.
+  </p>
+) : (
+  <p>
+    <strong>The name and the contact address are not filled in yet.</strong>
+  </p>
+)}

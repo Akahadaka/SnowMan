@@ -1,0 +1,101 @@
+---
+title: Privacy
+description: What the SnowMan app and this website send, who receives it, and how to switch it off.
+---
+
+import PrivacyContact from '../../components/privacy-contact.astro';
+import PrivacyWebsiteCookies from '../../components/privacy-website-cookies.astro';
+
+- **The app** sends usage data to Google Analytics unless you turn it off.
+- **The website** uses Google Analytics only if you accept it.
+- We do not sell data, show no advertising, and do not try to find out who you are.
+
+Last changed: 28 December 2026.
+
+## Who is responsible
+
+<PrivacyContact />
+
+Please do not put your id in a GitHub issue. Everybody can read it there, next to your name.
+
+## The app
+
+### When it sends
+
+SnowMan shows a notice first. It sends nothing for as long as it runs the first time you see that notice. From the next
+start on, it sends usage data unless you have turned it off, also when it runs without a window. If we ever want to send
+something new, or to somebody new, the notice comes back first. If you turned usage data off, it stays off.
+
+### What it sends, and why
+
+| What happened                     | What is sent with it                                                                                            | What we want to know                        |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| SnowMan was opened                | With or without a window, whether your games are from Steam or Epic, and roughly how many mods your profile has | How many people use SnowMan, and how        |
+| A mod was installed or updated    | Whether it came from mod.io, a file or the game, and whether it worked                                          | Whether installing mods works               |
+| You started the game from SnowMan | From Steam, Epic or neither, with or without mods, and whether it worked                                        | Whether SnowMan starts the game             |
+| You went back to an earlier save  | Whether it worked                                                                                               | Whether the save manager is used, and works |
+| Something failed                  | Whether it was restoring the game, refreshing the list of online mods, or signing in to mod.io                  | What to repair first                        |
+
+Along with each of these go:
+
+- a random id for this copy of SnowMan, and a random number for each time it runs,
+- the version of SnowMan, and whether you have Windows 10 or 11,
+- the country that is set in Windows under Region, and nothing finer,
+- how much time has passed since the event before, up to 5 minutes. Google also notes when each event arrives.
+
+The id is not made from your hardware. We do not link it to your mod.io, Steam or Epic account, or to this website. But
+events with the same id show how one copy of SnowMan is used over time, and together with other information they could
+point to a person. If you write to us with your id, we know that it is yours.
+
+### What it never sends as usage data
+
+Your name or email address, the names of your PC and Windows user, hardware numbers, your Steam, Epic or mod.io id,
+folders, saves, profile names, searches, logs, error messages, and which mods you have.
+
+### Who receives it
+
+The events go to a small server of SnowMan, which checks them and passes them on to Google Analytics. Google runs both
+for us.
+
+That server receives your IP address, as any server does. It neither stores it nor passes it to Google Analytics, and we
+have switched off the log in which Google's platform would keep it. Google may still hold it for a short time to run its
+service.
+
+Google processes the data in the United States and other countries. We have switched off sharing it for Google's other
+products, Google signals and advertising. Google explains
+[how it uses such data](https://policies.google.com/technologies/partner-sites).
+
+### How long it is kept
+
+Google Analytics keeps data that belongs to an id for 2 months, and then deletes it in a monthly clean-up. Totals, such
+as the number of starts per country, stay.
+
+### Turn it off, or have it deleted
+
+Turn it off in the notice, or at any time under **Settings** > **Usage data**. SnowMan then starts no new message. One
+that is already on its way may still arrive. SnowMan also deletes your id from its files, and shows it to you until you
+close SnowMan.
+
+To have data deleted that was already sent, send that id to the address above. We cannot find your data without it. We
+delete what Google Analytics holds for the id, answer you, and delete your email. Google can take a while to finish, and
+totals stay. Depending on where you live, you may also have the right to a copy of your data, or to complain to your data
+protection authority.
+
+Uninstalling SnowMan stops the sending. The id stays on your PC, unless you choose to delete the application data while
+you uninstall. Data that was already sent is not deleted.
+
+### mod.io
+
+SnowMan also talks to [mod.io](https://mod.io), for the list of online mods, their pictures and downloads, and to sign
+you in if you want that. mod.io receives your IP address, and your email address if you sign in with it. The switch for
+usage data does not change this. See the [privacy policy of mod.io](https://mod.io/privacy).
+
+## The website
+
+Google hosts this website with Firebase Hosting, and receives your IP address with each page. If you choose a light or
+dark theme, your browser remembers it.
+
+<PrivacyWebsiteCookies />
+
+The website does not know the id of your SnowMan. Downloads come from GitHub, which has
+[its own privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).

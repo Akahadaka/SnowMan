@@ -1,6 +1,6 @@
 ---
 // At the bottom of every page, the landing page and the docs alike.
-import { REPOSITORY_URL } from '../site-details.mjs';
+import { GOOGLE_TAG_ID, REPOSITORY_URL } from '../site-details.mjs';
 ---
 
 <footer class="site-footer">
@@ -15,7 +15,16 @@ import { REPOSITORY_URL } from '../site-details.mjs';
       <li>
         <a href={`${REPOSITORY_URL}/issues`}>Report a problem</a>
       </li>
-      {/* The privacy page and the cookie settings (spec 26) belong here. */}
+      <li>
+        <a href="/privacy/">Privacy</a>
+      </li>
+      {GOOGLE_TAG_ID && (
+        <li>
+          <button type="button" data-cc="show-consentModal">
+            Cookie settings
+          </button>
+        </li>
+      )}
     </ul>
   </nav>
   <p>
@@ -44,11 +53,23 @@ import { REPOSITORY_URL } from '../site-details.mjs';
     list-style: none;
   }
 
-  a {
+  a,
+  button {
     color: var(--sl-color-gray-2);
   }
 
-  a:hover {
+  /* Looks like the links beside it. */
+  button {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  a:hover,
+  button:hover {
     color: var(--sl-color-white);
   }
 
