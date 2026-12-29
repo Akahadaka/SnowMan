@@ -62,7 +62,8 @@ so nobody has to reinstall anything.
    kept file is deleted only once the start is complete, so an interruption loses nothing. A file of a mod goes before one
    that was made. A folder with a `.dll`, `.asi` or `.exe` that is not SnowMan's is left as it is, as mods do not make
    those: an update or the player put it there. So is everything in a folder that was there before, and directly beside
-   `SnowRunner.exe`, where nobody can tell whose it is.
+   `SnowRunner.exe`, where nobody can tell whose it is. ReShade's own files are the exception: SnowMan knows their
+   names, also the numbered ones (`ReShade.log1`, `ReShade2.ini`) that it makes when Epic's overlay loads it as well.
 6. The journal is deleted last. If it exists at start-up, the session is restored first.
 
 ## Two installations

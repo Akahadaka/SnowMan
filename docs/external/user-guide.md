@@ -149,7 +149,7 @@ the profile.
 
 Some mods write settings, logs or compiled shaders into a folder of their own beside the game. SnowMan takes that folder
 out with the mod, keeps these files in its data folder under `made-by-mods`, and puts them back when you next play with
-the mod. Files that a mod writes directly beside `SnowRunner.exe` stay there.
+the mod. Files that a mod writes directly beside `SnowRunner.exe` stay there, except those of ReShade.
 
 ## Troubleshooting
 
