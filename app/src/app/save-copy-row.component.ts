@@ -11,7 +11,6 @@ import {
   viewChild,
 } from '@angular/core';
 import type { SaveCopy, SaveSlot } from './backend.types';
-import { formatTimeSince } from './display-format';
 import { rescueFocusOnChange } from './focus-rescue';
 import { IconComponent } from './icon.component';
 import {
@@ -19,6 +18,7 @@ import {
   describeOtherDifficulty,
   describeProgress,
   describeReason,
+  formatAge,
   formatMoment,
   formatTime,
 } from './save-copies';
@@ -55,7 +55,7 @@ export class SaveCopyRowComponent {
   protected readonly moment = computed(() =>
     formatMoment(this.copy().madeAt, this.now(), this.needsSeconds()),
   );
-  protected readonly timeSince = computed(() => formatTimeSince(this.copy().madeAt, this.now()));
+  protected readonly timeSince = computed(() => formatAge(this.copy().madeAt, this.now()));
   protected readonly facts = computed(() => describeCopy(this.copy()));
   protected readonly progress = computed(() => describeProgress(this.copy()));
   protected readonly reason = computed(() => describeReason(this.copy().reason));

@@ -57,6 +57,14 @@ fn every_file_goes_to_its_slot() {
 }
 
 #[test]
+fn every_map_file_belongs_to_a_save() {
+    let save = |map: &str| save_of_map(map).unwrap();
+    assert_eq!(save("sts_level_us_01_01.cfg"), "CompleteSave.cfg");
+    assert_eq!(save("1_fog_level_ru_02_01_crop.dat"), "CompleteSave1.dat");
+    assert!(save_of_map("user_profile.cfg").is_none());
+}
+
+#[test]
 fn a_save_folder_is_known_by_its_account() {
     let id = |path: &str| folder_id(Path::new(path));
     let steam = id("C:\\Steam\\userdata\\79561\\1465360\\remote");

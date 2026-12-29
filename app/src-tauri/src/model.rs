@@ -433,7 +433,7 @@ pub enum SaveReason {
     Found,
     /// The slot as it was when the player went back to another copy.
     BeforeGoingBack,
-    /// Something wrote to the slot while it was being replaced.
+    /// Something wrote to the slot while it was being replaced, or the player gave up an interrupted change.
     Mixed,
 }
 
@@ -532,7 +532,7 @@ pub struct GoingBack {
 pub struct SaveNotice {
     pub is_error: bool,
     pub message: String,
-    /// The save belongs to the active installation.
+    /// The save belongs to the installation that is active now.
     pub can_start: bool,
 }
 

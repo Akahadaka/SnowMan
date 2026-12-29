@@ -12,10 +12,10 @@ use crate::model::{
 };
 use crate::save_folder::{self, MapNames, Stamps};
 use crate::save_list::{describe, SlotNow};
-use crate::save_manager::{self, Failure, Recovered, Request};
+use crate::save_manager::{self, Failure, Journal, Recovered, Request};
 use crate::save_store::{hashes, Draft, PlayedMod, SaveStore, StoredCopy};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -36,6 +36,8 @@ const BEFORE_READING: Duration = time(35_000, 900);
 const PATIENCE: Duration = time(20_000, 100);
 /// A slot that still cannot be copied then does not keep SnowMan from closing.
 const GIVE_UP: Duration = time(60_000, 1000);
+/// A game that saves for longer than this is not waited for when the player asks for a copy.
+const SAVING_LIMIT: Duration = time(15_000, 5_000);
 /// How often in a row the game has to be gone, or not known for sure, until that counts.
 const LASTING: u8 = 3;
 /// The game's last files can have a later date than the moment when it was seen to close.
@@ -45,8 +47,10 @@ const FREE_SPACE: u64 = 500 << 20;
 
 const FOLDER_GONE: &str =
     "The save folder of this copy is not there. Is the game still in SnowMan's list?";
+const FINISH_FIRST: &str = "SnowMan first has to finish going back to another save.";
 
-/// What the save manager remembers. `work` is taken after `files`, never before it, and `board` last.
+/// What the save manager remembers. `work` is taken after `files`, never before it, and `board` last, so
+/// not even the library may be locked while it is held.
 pub struct Saves {
     root: PathBuf,
     /// Held for a whole copy, clean-up or going back.
@@ -62,6 +66,8 @@ pub(super) struct Work {
     is_tidied: bool,
     /// The setting at the last look.
     may_copy: bool,
+    /// Since when an interrupted change cannot be undone although the game is closed.
+    failing_since: Option<Instant>,
 }
 
 /// What every page shows, and what decides whether SnowMan can be closed.
@@ -71,9 +77,30 @@ struct Board {
     wish: Option<Wish>,
     /// Why an interrupted change is not undone yet.
     recovering: Option<GoingBack>,
-    notice: Option<SaveNotice>,
+    notice: Option<Notice>,
+    /// What the UI was told last about the notice.
+    can_start: bool,
     is_busy: bool,
     is_game_running: bool,
+}
+
+/// How going back ended. Kept on disk, as SnowMan can quit before anybody has read it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Notice {
+    /// Save folder. Empty if nobody knows which.
+    folder: String,
+    is_error: bool,
+    message: String,
+    /// The copy that SnowMan went back to. Once the slot holds something else, the notice is wrong.
+    copy: Option<String>,
+}
+
+impl Notice {
+    /// Whether it is about a save that the active installation can be started with.
+    fn can_start(&self, active: Option<&str>) -> bool {
+        !self.is_error && active == Some(&*self.folder)
+    }
 }
 
 /// A copy that the player wants to go back to.
@@ -153,18 +180,26 @@ enum NotCopied {
     Broken(String),
 }
 
+const NOTICE: &str = "notice.json";
+
 impl Saves {
     pub fn open(data: &Path) -> Self {
         let root = data.join("saves");
         let playing = fs::read(root.join("playing.json")).ok();
+        let notice = fs::read(root.join(NOTICE)).ok();
+        let board = Board {
+            notice: notice.and_then(|b| serde_json::from_slice(&b).ok()),
+            ..Board::default()
+        };
         Self {
             work: Mutex::new(Work {
                 store: SaveStore::open(&root),
                 folders: HashMap::new(),
                 is_tidied: false,
                 may_copy: false,
+                failing_since: None,
             }),
-            board: Mutex::default(),
+            board: Mutex::new(board),
             playing: Mutex::new(playing.and_then(|b| serde_json::from_slice(&b).ok())),
             maps: Mutex::default(),
             root,
@@ -190,23 +225,24 @@ impl Saves {
         is_in.then_some(playing.mods)
     }
 
-    fn status(&self) -> SavesStatus {
-        let mut board = lock(&self.board);
-        board.revision += 1;
-        let wish = board.wish.as_ref().map(|w| w.shown.clone());
-        SavesStatus {
-            revision: board.revision,
-            going_back: board.recovering.clone().or(wish),
-            notice: board.notice.clone(),
+    /// Changes the notice, here and on disk.
+    fn set_notice(&self, board: &mut Board, notice: Option<Notice>) -> Result<()> {
+        if board.notice == notice {
+            return Ok(());
         }
-    }
-
-    fn tell(&self, is_error: bool, can_start: bool, message: &str) {
-        lock(&self.board).notice = Some(SaveNotice {
-            is_error,
-            can_start,
-            message: message.into(),
-        });
+        board.notice = notice;
+        let path = self.root.join(NOTICE);
+        let Some(notice) = &board.notice else {
+            return match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    Err(e).context(|| "The message about going back cannot be removed")
+                }
+                _ => Ok(()),
+            };
+        };
+        fs::create_dir_all(&self.root).context(|| "Cannot create the folder for saves")?;
+        let bytes = serde_json::to_vec(notice).context(|| "Cannot save the message")?;
+        deploy::write_atomic(&path, &bytes)
     }
 
     fn wished(&self) -> Option<(String, String)> {
@@ -260,6 +296,12 @@ impl Watched {
         self.closed.is_some_and(|at| at.elapsed() < CLOUD_PAUSE)
     }
 
+    /// Whether the game can have written what a slot holds now. It does not before it has read its saves.
+    fn may_have_saved(&self) -> bool {
+        let is_starting = self.opened.is_some_and(|at| at.elapsed() < BEFORE_READING);
+        (self.game == Game::Runs && !is_starting) || self.is_cloud_busy()
+    }
+
     /// Whether SnowMan has to stay open for this folder.
     fn is_busy(&self) -> bool {
         let is_pending = |s: &WatchedSlot| !s.is_done && s.since.elapsed() < GIVE_UP;
@@ -280,8 +322,13 @@ impl App {
     /// One round: finishes what was interrupted, copies what is new, and goes back if it is time to.
     pub(super) fn look_after_saves(&self) {
         let places = self.save_places();
-        let running = (self.computer.running)();
         let mut work = lock(&self.saves.work);
+        // Not before: going back to a save can take a while, and a game can start meanwhile.
+        let running = (self.computer.running)();
+        // Nobody would ever notice that the game of a folder without an installation has closed. A folder on
+        // a network drive can be away for a moment, though, while its game runs.
+        let listed = self.listed_folders();
+        work.folders.retain(|id, _| listed.contains(id));
         let mut has_changed = self.recover_save(&mut work, &places, &running);
         if !work.is_tidied && !save_manager::has_journal(&self.saves.root) {
             work.is_tidied = true;
@@ -297,15 +344,22 @@ impl App {
         for place in &places {
             has_changed |= self.look_after_folder(&mut work, place, &running);
         }
+        for (id, watched) in &mut work.folders {
+            if !places.iter().any(|p| p.id == *id) {
+                has_changed |= self.note_game_of(watched, id, &running);
+            }
+        }
         has_changed |= self.follow_wish(&mut work, &places);
-        self.note_end_of_playing(&work, &places);
+        self.note_end_of_playing(&work);
         {
             let mut board = lock(&self.saves.board);
             let is_running = |f: &Watched| f.game == Game::Runs;
             board.is_game_running = may_copy && work.folders.values().any(is_running);
             board.is_busy = (may_copy && work.folders.values().any(Watched::is_busy))
                 || board.wish.is_some()
-                || board.recovering.is_some();
+                // The next start tries again, so SnowMan does not have to stay for good.
+                || (board.recovering.is_some()
+                    && work.failing_since.is_none_or(|at| at.elapsed() < GIVE_UP));
         }
         drop(work);
         if has_changed {
@@ -332,20 +386,97 @@ impl App {
     }
 
     fn saves_changed(&self) -> SavesStatus {
-        let status = self.saves.status();
+        let status = self.saves_status();
         (self.emit)(Event::Saves(status.clone()));
         status
     }
 
     pub fn saves_status(&self) -> SavesStatus {
-        self.saves.status()
+        let library = lock(&self.library);
+        let active = folder_of(&library.settings.profile_config_path);
+        let mut board = lock(&self.saves.board);
+        board.revision += 1;
+        let notice = board.notice.clone().map(|notice| SaveNotice {
+            can_start: notice.can_start(active.as_deref()),
+            is_error: notice.is_error,
+            message: notice.message,
+        });
+        board.can_start = notice.as_ref().is_some_and(|n| n.can_start);
+        let wish = board.wish.as_ref().map(|w| w.shown.clone());
+        SavesStatus {
+            revision: board.revision,
+            going_back: board.recovering.clone().or(wish),
+            notice,
+        }
+    }
+
+    /// The notice offers to start the game only while that is the active one. Called when that can have
+    /// changed.
+    pub(super) fn renew_notice(&self) {
+        let active = folder_of(&self.settings().profile_config_path);
+        let is_old = {
+            let board = lock(&self.saves.board);
+            let notice = board.notice.as_ref();
+            notice.is_some_and(|n| n.can_start(active.as_deref()) != board.can_start)
+        };
+        if is_old {
+            self.saves_changed();
+        }
+    }
+
+    /// Says that SnowMan went back to a copy.
+    fn tell_done(&self, folder: &str, store: &SaveStore, id: &str) {
+        let message = store.get(id).map_or("Done.".into(), describe_done);
+        self.log(&message);
+        self.show(Notice {
+            folder: folder.into(),
+            is_error: false,
+            message,
+            copy: Some(id.into()),
+        });
+    }
+
+    /// Says why SnowMan did not go back. `folder` is empty if nobody knows which one it is about.
+    fn tell_error(&self, folder: &str, message: &str) {
+        self.show(Notice {
+            folder: folder.into(),
+            is_error: true,
+            message: message.into(),
+            copy: None,
+        });
+    }
+
+    fn show(&self, notice: Notice) {
+        let result = {
+            let mut board = lock(&self.saves.board);
+            self.saves.set_notice(&mut board, Some(notice))
+        };
+        if let Err(error) = result {
+            self.log(&error);
+        }
+    }
+
+    /// Takes the notice away if it is one of those. Returns whether it was.
+    fn clear_notice(&self, is_over: impl Fn(&Notice) -> bool) -> bool {
+        let result = {
+            let mut board = lock(&self.saves.board);
+            if !board.notice.as_ref().is_some_and(is_over) {
+                return false;
+            }
+            self.saves.set_notice(&mut board, None)
+        };
+        if let Err(error) = result {
+            self.log(&error);
+        }
+        true
     }
 
     /// The save folders of all installations, each once.
     fn save_places(&self) -> Vec<Place> {
-        let library = lock(&self.library);
+        // Not under the lock: a network drive that is gone can take seconds to say so.
+        let list = lock(&self.library).installations.clone();
         let mut places: Vec<Place> = Vec::new();
-        for item in &library.installations {
+        for item in &list {
             let config = Path::new(&item.profile_config_path);
             let Some(saves) = config.parent().filter(|p| p.is_absolute() && p.is_dir()) else {
                 continue;
@@ -363,15 +494,18 @@ impl App {
         places
     }
 
+    /// The save folders of all installations, whether or not they can be reached.
+    fn listed_folders(&self) -> BTreeSet<String> {
+        let library = lock(&self.library);
+        let list = library.installations.iter();
+        list.filter_map(|item| folder_of(&item.profile_config_path))
+            .collect()
+    }
+
     /// Whether a game that uses this save folder is among the running ones. If in doubt, perhaps.
     fn runs_for(&self, folder: &str, running: &[Option<PathBuf>]) -> Runs {
         let list = lock(&self.library).installations.clone();
-        let folder_of = |item: &SavedInstallation| {
-            let saves = Path::new(&item.profile_config_path).parent();
-            saves
-                .filter(|p| p.is_absolute())
-                .map(save_folder::folder_id)
-        };
+        let folder_of = |item: &SavedInstallation| folder_of(&item.profile_config_path);
         let users: Vec<StoreId> = list
             .iter()
             .filter(|item| folder_of(item).as_deref() == Some(folder))
@@ -405,6 +539,21 @@ impl App {
         result
     }
 
+    /// The same for the folder of an interrupted change. One that is no longer in the list can belong to any
+    /// game.
+    fn runs_for_journal(
+        &self,
+        journal: &Journal,
+        places: &[Place],
+        running: &[Option<PathBuf>],
+    ) -> Runs {
+        if running.is_empty() || places.iter().any(|p| p.id == journal.folder) {
+            self.runs_for(&journal.folder, running)
+        } else {
+            Runs::Perhaps
+        }
+    }
+
     /// Whether SnowMan is starting the game of this folder, follows it or puts its files back.
     fn has_session_for(&self, folder: &str) -> bool {
         use SessionPhase::{Deploying, Restoring, Running, Starting};
@@ -432,19 +581,16 @@ impl App {
         place: &Place,
         running: &[Option<PathBuf>],
     ) -> bool {
-        let runs = self.runs_for(&place.id, running);
         let watched = work.folders.entry(place.id.clone()).or_default();
-        let before = (watched.game, watched.problems.clone());
-        let is_first = watched.game == Game::Unknown;
-        let has_just_started = watched.note_game(runs);
-        let mut has_changed = has_just_started && self.drop_wish_of(&place.id);
-        self.handle_returned_files(watched, place, is_first);
+        let before = watched.problems.clone();
+        let mut has_changed = self.note_game_of(watched, &place.id, running);
+        self.handle_returned_files(watched, place);
 
         let looked = match save_folder::look(&place.saves) {
             Ok(looked) => looked,
             Err(error) => {
                 watched.problems.insert(0, error);
-                return before.1 != watched.problems;
+                return has_changed || before != watched.problems;
             }
         };
         watched.problems.remove(&0);
@@ -452,12 +598,6 @@ impl App {
         watched.problems.retain(|slot, _| looked.contains_key(slot));
         let is_found = !std::mem::replace(&mut watched.has_looked, true);
         let journal = save_manager::journal(&self.saves.root);
-        let is_replaced = |slot| match &journal {
-            Ok(journal) => journal
-                .as_ref()
-                .is_some_and(|j| (&j.folder, j.slot) == (&place.id, slot)),
-            Err(_) => true,
-        };
         let mut due = Vec::new();
         for (slot, stamps) in looked {
             let known = watched.slots.entry(slot).or_insert_with(|| WatchedSlot {
@@ -472,7 +612,10 @@ impl App {
                 known.since = Instant::now();
                 known.is_done = false;
             }
-            if !known.is_done && known.since.elapsed() >= QUIET && !is_replaced(slot) {
+            if !known.is_done
+                && known.since.elapsed() >= QUIET
+                && !is_replaced(&journal, &place.id, slot)
+            {
                 due.push(slot);
             }
         }
@@ -480,7 +623,42 @@ impl App {
             has_changed |= self.copy_when_due(work, place, slot);
         }
         let watched = work.folders.entry(place.id.clone()).or_default();
-        has_changed || before != (watched.game, watched.problems.clone())
+        has_changed || before != watched.problems
+    }
+
+    /// Notes whether the game of a folder runs. Returns whether the player can see a difference.
+    fn note_game_of(
+        &self,
+        watched: &mut Watched,
+        folder: &str,
+        running: &[Option<PathBuf>],
+    ) -> bool {
+        let before = watched.game;
+        let has_just_started = watched.note_game(self.runs_for(folder, running));
+        let mut has_changed = before != watched.game;
+        if has_changed && watched.game == Game::Runs {
+            if before == Game::Unknown {
+                // Steam's launch option starts the game and SnowMan at the same moment.
+                let age = self.age_of_game(folder, running);
+                watched.opened = age.and_then(|age| Instant::now().checked_sub(age));
+            }
+            // What it says is no longer true as soon as the game saves.
+            self.clear_notice(|n| !n.is_error && n.folder == folder);
+        }
+        has_changed |= has_just_started && self.drop_wish_of(folder);
+        has_changed
+    }
+
+    /// How long the game of a folder has been running, if Windows tells.
+    fn age_of_game(&self, folder: &str, running: &[Option<PathBuf>]) -> Option<Duration> {
+        let mut users = lock(&self.library).installations.clone();
+        users.retain(|item| folder_of(&item.profile_config_path).as_deref() == Some(folder));
+        let is_own = |program: &&PathBuf| {
+            let mut users = users.iter();
+            users.any(|user| is_inside(program, &user.install_path))
+        };
+        let program = running.iter().flatten().find(is_own)?;
+        (self.computer.age)(program)
     }
 
     /// Copies a slot that has not changed for a while, and notes how that went.
@@ -498,6 +676,9 @@ impl App {
                 if outcome.is_equal {
                     // Whatever comes next was made by the game.
                     known.is_found = false;
+                } else if outcome.is_switched_off {
+                    // Once copying is on again, the save itself knows best when it was made.
+                    known.is_found = true;
                 }
                 watched.problems.remove(&slot);
                 outcome.is_new || was_equal != outcome.is_equal
@@ -514,6 +695,7 @@ impl App {
             Err(NotCopied::Yet(error)) => {
                 known.is_equal = false;
                 if known.since.elapsed() > PATIENCE {
+                    known.is_found = true;
                     let message = format!("Slot {slot} is not copied: {error}.");
                     if watched.problems.insert(slot, message.clone()) != Some(message.clone()) {
                         self.log(&message);
@@ -544,12 +726,29 @@ impl App {
         let returned = save_manager::returned_files(&self.saves.root, &place.id, &place.saves);
         files.retain(|name, _| !returned.contains_key(&name.to_lowercase()));
 
+        let hashes = hashes(&files);
+        let watched = work.folders.get(&place.id);
+        if watched.is_some_and(Watched::may_have_saved) {
+            let root = &self.saves.root;
+            let noted = save_manager::note_played_on(root, &place.id, &place.saves, slot, &hashes);
+            if let Err(error) = noted {
+                self.log(&error);
+            }
+        }
+        // The slot was played on while SnowMan was closed, for example.
+        let is_outdated = |notice: &Notice| {
+            let copy = notice.copy.as_ref().and_then(|id| work.store.get(id));
+            copy.is_some_and(|c| c.folder == place.id && c.slot == slot && c.files != hashes)
+        };
+        if self.clear_notice(is_outdated) {
+            self.saves_changed();
+        }
+
         let info = save_folder::read_info(slot, &files).map_err(NotCopied::Broken)?;
         let Some(info) = info else {
             // Nobody uses the slot.
             return Ok(Outcome::default());
         };
-        let hashes = hashes(&files);
         let store = &mut work.store;
         if let Some(id) = store
             .find_same(&place.id, slot, &hashes)
@@ -562,10 +761,14 @@ impl App {
             return Ok(Outcome {
                 is_equal: true,
                 is_new,
+                ..Outcome::default()
             });
         }
         if !self.settings().copy_saves {
-            return Ok(Outcome::default());
+            return Ok(Outcome {
+                is_switched_off: true,
+                ..Outcome::default()
+            });
         }
         for (name, bytes) in &files {
             if !store.has_file(&hashes[name]) {
@@ -607,11 +810,12 @@ impl App {
         Ok(Outcome {
             is_equal: true,
             is_new: true,
+            ..Outcome::default()
         })
     }
 
     /// Steam downloads map files again that going back had removed, just before the game starts.
-    fn handle_returned_files(&self, watched: &mut Watched, place: &Place, is_first: bool) {
+    fn handle_returned_files(&self, watched: &Watched, place: &Place) {
         let root = &self.saves.root;
         let result = match (watched.game, watched.opened) {
             (Game::Runs, Some(at)) if at.elapsed() < BEFORE_READING => {
@@ -622,11 +826,8 @@ impl App {
                     }
                 })
             }
-            // The game may have read them already, so now they are part of the save.
-            (Game::Runs, opened) if opened.is_some() || is_first => {
-                watched.opened = None;
-                save_manager::accept_returned_files(root, &place.id, &place.saves)
-            }
+            // The game may have read them already, or has written them itself, so they are part of the save.
+            (Game::Runs, _) => save_manager::accept_returned_files(root, &place.id, &place.saves),
             _ => Ok(()),
         };
         if let Err(error) = result {
@@ -645,10 +846,18 @@ impl App {
     ) -> Result<(MutexGuard<'_, Work>, Vec<String>)> {
         let mut work = lock(&self.saves.work);
         let places = self.save_places();
-        let place = self.place_of(&places, settings).cloned();
+        let folder = folder_of(&settings.profile_config_path);
+        let place = places.iter().find(|p| Some(&p.id) == folder.as_ref());
+        let mut has_news = false;
         if save_manager::has_journal(&self.saves.root) {
-            self.recover_save(&mut work, &places, &(self.computer.running)());
-            if save_manager::has_journal(&self.saves.root) {
+            has_news = self.recover_save(&mut work, &places, &(self.computer.running)());
+            // Another game does not touch that slot.
+            let is_own = match save_manager::journal(&self.saves.root) {
+                Ok(None) => false,
+                Ok(Some(journal)) => folder.as_ref().is_none_or(|f| *f == journal.folder),
+                Err(_) => true,
+            };
+            if is_own {
                 return Err("SnowMan was interrupted while it went back to an earlier save, and has to finish that first. See the Saves page.".into());
             }
         }
@@ -658,7 +867,9 @@ impl App {
         if self.saves.wished().is_some_and(|(_, f)| f == place.id) {
             return Err("SnowMan is about to go back to an earlier save. Wait until that is done, or cancel it.".into());
         }
-        lock(&self.saves.board).notice = None;
+        if !has_news {
+            self.clear_notice(|n| n.folder.is_empty() || n.folder == place.id);
+        }
         let mut problems = Vec::new();
         if settings.copy_saves {
             let looked = save_folder::look(&place.saves).unwrap_or_default();
@@ -668,7 +879,7 @@ impl App {
                     continue;
                 }
                 if let Err(NotCopied::Yet(error) | NotCopied::Broken(error)) =
-                    self.copy_slot(&mut work, &place, slot)
+                    self.copy_slot(&mut work, place, slot)
                 {
                     let problem = format!("Slot {slot} is not copied: {error}.");
                     self.log(&problem);
@@ -681,11 +892,11 @@ impl App {
 
     /// Notes with which mods the game is started, so that its saves can be told apart later.
     pub(super) fn note_playing(&self, settings: &Settings, modded: bool) {
-        let Some(saves) = Path::new(&settings.profile_config_path).parent() else {
+        let Some(folder) = folder_of(&settings.profile_config_path) else {
             return;
         };
         let playing = Playing {
-            folder: save_folder::folder_id(saves),
+            folder,
             started: chrono::Utc::now().timestamp(),
             ended: None,
             mods: if modded {
@@ -699,18 +910,17 @@ impl App {
         }
     }
 
-    fn note_end_of_playing(&self, work: &Work, places: &[Place]) {
+    fn note_end_of_playing(&self, work: &Work) {
         let Some(playing) = lock(&self.saves.playing).clone() else {
             return;
         };
-        let is_known = places.iter().any(|p| p.id == playing.folder);
-        let game = work.folders.get(&playing.folder).map(|f| f.game);
         let is_over = match self.session().phase {
             SessionPhase::Waiting => true,
             SessionPhase::Idle => !deploy::has_journal(&self.data),
             _ => false,
         };
-        let is_closed = !is_known || game == Some(Game::Closed);
+        let watched = work.folders.get(&playing.folder);
+        let is_closed = watched.is_none_or(|f| f.game == Game::Closed);
         if playing.ended.is_none() && is_over && is_closed {
             let ended = Some(chrono::Utc::now().timestamp());
             if let Err(error) = self.saves.save_playing(Playing { ended, ..playing }) {
@@ -720,8 +930,7 @@ impl App {
     }
 
     fn place_of<'a>(&self, places: &'a [Place], settings: &Settings) -> Option<&'a Place> {
-        let saves = Path::new(&settings.profile_config_path).parent()?;
-        let id = save_folder::folder_id(saves);
+        let id = folder_of(&settings.profile_config_path)?;
         places.iter().find(|p| p.id == id)
     }
 
@@ -731,8 +940,9 @@ impl App {
     pub fn go_back_to_save(&self, id: &str) -> Result<SavesStatus> {
         let places = self.save_places();
         let mut work = lock(&self.saves.work);
+        // For any game, as there is only one record of what is being replaced.
         if save_manager::has_journal(&self.saves.root) {
-            return Err("SnowMan first has to finish going back to another save.".into());
+            return Err(FINISH_FIRST.into());
         }
         let copy = work.store.get(id).ok_or("This copy no longer exists.")?;
         if !places.iter().any(|p| p.id == copy.folder) {
@@ -754,10 +964,10 @@ impl App {
         {
             let mut board = lock(&self.saves.board);
             board.wish = Some(wish);
-            board.notice = None;
             // The window can be closed before the next round.
             board.is_busy = true;
         }
+        self.clear_notice(|_| true);
         self.follow_wish(&mut work, &places);
         drop(work);
         Ok(self.saves_changed())
@@ -773,24 +983,53 @@ impl App {
     }
 
     pub fn dismiss_save_notice(&self) -> SavesStatus {
-        lock(&self.saves.board).notice = None;
+        self.clear_notice(|_| true);
         self.saves_changed()
+    }
+
+    /// Leaves a slot as it is whose change was interrupted and cannot be finished.
+    pub fn give_up_going_back(&self) -> Result<()> {
+        let places = self.save_places();
+        let mut work = lock(&self.saves.work);
+        let root = &self.saves.root;
+        let Some(journal) = save_manager::journal(root)? else {
+            return Err("There is nothing to give up.".into());
+        };
+        let runs = self.runs_for_journal(&journal, &places, &(self.computer.running)());
+        if runs != Runs::No || self.has_session_for(&journal.folder) {
+            return Err("Close the game first.".into());
+        }
+        let Some(given_up) = save_manager::give_up(&mut work.store, root)? else {
+            return Err("There is nothing to give up.".into());
+        };
+        let Journal { folder, slot, .. } = given_up.journal;
+        self.log(&format!(
+            "Going back was given up, slot {slot} stays as it is"
+        ));
+        if let Some(problem) = given_up.problem {
+            self.log(&format!("Slot {slot} was not copied: {problem}"));
+        }
+        work.failing_since = None;
+        lock(&self.saves.board).recovering = None;
+        self.tell_error(
+            &folder,
+            &format!(
+                "Slot {slot} may hold parts of two saves. Go back to a good save before you play."
+            ),
+        );
+        drop(work);
+        self.saves_changed();
+        Ok(())
     }
 
     /// Gives up on going back because the game was started again.
     fn drop_wish_of(&self, folder: &str) -> bool {
-        let mut board = lock(&self.saves.board);
         let is_due =
-            |w: &Wish| w.folder == folder && w.shown.phase == GoingBackPhase::WaitingForStore;
-        if !board.wish.as_ref().is_some_and(is_due) {
+            |w: &mut Wish| w.folder == folder && w.shown.phase == GoingBackPhase::WaitingForStore;
+        if lock(&self.saves.board).wish.take_if(is_due).is_none() {
             return false;
         }
-        board.wish = None;
-        board.notice = Some(SaveNotice {
-            is_error: true,
-            can_start: false,
-            message: "The game was started again, so SnowMan has not gone back to the earlier save. Choose it again if you still want it.".into(),
-        });
+        self.tell_error(folder, "The game was started again, so SnowMan has not gone back to the earlier save. Choose it again if you still want it.");
         true
     }
 
@@ -801,7 +1040,7 @@ impl App {
         };
         let Some(place) = places.iter().find(|p| p.id == folder) else {
             lock(&self.saves.board).wish = None;
-            self.saves.tell(true, false, FOLDER_GONE);
+            self.tell_error(&folder, FOLDER_GONE);
             return true;
         };
         let watched = work.folders.entry(folder.clone()).or_default();
@@ -847,7 +1086,6 @@ impl App {
     }
 
     fn go_back_now(&self, work: &mut Work, place: &Place, id: &str) {
-        let copy = work.store.get(id).cloned();
         let request = Request {
             saves: &place.saves,
             target: id,
@@ -858,14 +1096,10 @@ impl App {
         let result = save_manager::go_back(&mut work.store, root, &request, &mut |_| true);
         lock(&self.saves.board).wish = None;
         match result {
-            Ok(()) => {
-                let message = copy.map_or("Done.".into(), |c| describe_done(&c));
-                self.log(&message);
-                self.saves.tell(false, self.is_active(&place.id), &message);
-            }
+            Ok(()) => self.tell_done(&place.id, &work.store, id),
             Err(failure) => {
                 self.log(failure.message());
-                self.saves.tell(true, false, failure.message());
+                self.tell_error(&place.id, failure.message());
                 if let Failure::Unfinished(_) = failure {
                     self.note_recovering(failure.message());
                 }
@@ -891,12 +1125,6 @@ impl App {
         }
     }
 
-    fn is_active(&self, folder: &str) -> bool {
-        let config = self.settings().profile_config_path;
-        let saves = Path::new(&config).parent();
-        saves.is_some_and(|p| save_folder::folder_id(p) == folder)
-    }
-
     fn note_recovering(&self, message: &str) {
         let journal = save_manager::journal(&self.saves.root).ok().flatten();
         lock(&self.saves.board).recovering = Some(GoingBack {
@@ -913,45 +1141,51 @@ impl App {
     /// Finishes going back if SnowMan was stopped in the middle. Returns whether something has changed.
     fn recover_save(&self, work: &mut Work, places: &[Place], running: &[Option<PathBuf>]) -> bool {
         let root = &self.saves.root;
-        let journal = match save_manager::journal(root) {
-            Ok(None) => return lock(&self.saves.board).recovering.take().is_some(),
+        let set_aside = save_manager::set_aside_damaged_journal(root);
+        if set_aside == Ok(true) {
+            self.log("going-back.json was damaged, and is called going-back.damaged.json now");
+            work.failing_since = None;
+            lock(&self.saves.board).recovering = None;
+            self.tell_error("", "SnowMan was interrupted while it went back to an earlier save, and its record of that is damaged. A slot may hold parts of two saves. Look at your saves before you play, and go back to a good one if something is wrong.");
+            return true;
+        }
+        let journal = match set_aside.and_then(|_| save_manager::journal(root)) {
+            Ok(None) => {
+                work.failing_since = None;
+                return lock(&self.saves.board).recovering.take().is_some();
+            }
             Ok(Some(journal)) => journal,
             Err(error) => {
+                work.failing_since.get_or_insert_with(Instant::now);
                 return self.tell_recovering(&format!("{error}. SnowMan tries again."));
             }
         };
-        let is_known = places.iter().any(|p| p.id == journal.folder);
-        // A folder that is no longer in the list can belong to any game.
-        let runs = if is_known || running.is_empty() {
-            self.runs_for(&journal.folder, running)
-        } else {
-            Runs::Perhaps
-        };
-        if runs != Runs::No {
+        if self.runs_for_journal(&journal, places, running) != Runs::No {
+            work.failing_since = None;
             return self.tell_recovering("Close the game without saving. SnowMan was interrupted while it went back to an earlier save, and has to finish that.");
         }
         let slot = journal.slot;
-        let (is_error, message) = match save_manager::recover(&mut work.store, root) {
+        let result: Result<()> = match save_manager::recover(&mut work.store, root) {
             Ok(None) => return false,
-            Ok(Some(Recovered::New)) => {
-                let copy = work.store.get(&journal.target);
-                (false, copy.map_or("Done.".into(), describe_done))
-            }
-            Ok(Some(Recovered::Old)) => (
-                true,
-                format!("SnowMan was interrupted while it went back to an earlier save. Slot {slot} is as it was before."),
-            ),
+            Ok(Some(Recovered::New)) => Ok(()),
+            Ok(Some(Recovered::Old)) => Err(format!("SnowMan was interrupted while it went back to an earlier save. Slot {slot} is as it was before.")),
             Err(Failure::Unfinished(error)) => {
+                work.failing_since.get_or_insert_with(Instant::now);
                 return self.tell_recovering(&format!(
                     "Do not start the game yet. SnowMan was interrupted while it went back to an earlier save, and cannot put slot {slot} back yet: {error}"
                 ));
             }
-            Err(failure) => (true, failure.message().into()),
+            Err(failure) => Err(failure.message().into()),
         };
+        work.failing_since = None;
         lock(&self.saves.board).recovering = None;
-        self.log(&message);
-        let can_start = !is_error && self.is_active(&journal.folder);
-        self.saves.tell(is_error, can_start, &message);
+        match result {
+            Ok(()) => self.tell_done(&journal.folder, &work.store, &journal.target),
+            Err(message) => {
+                self.log(&message);
+                self.tell_error(&journal.folder, &message);
+            }
+        }
         true
     }
 
@@ -974,8 +1208,8 @@ impl App {
     fn map_names(&self) -> MapNames {
         let mut maps = lock(&self.saves.maps);
         if maps.is_none() {
-            let folders = lock(&self.library)
-                .installations
+            let list = lock(&self.library).installations.clone();
+            let folders = list
                 .iter()
                 .filter_map(|i| crate::game::folders(&i.install_path).ok())
                 .collect::<Vec<_>>();
@@ -1072,25 +1306,23 @@ impl App {
                 })
                 .collect(),
             last_slot: last_slot.unwrap_or(0),
-            last_copy_at: copies.last().map_or(0, |c| c.made_at),
+            // Those that were found are stored in the order of their slots.
+            last_copy_at: copies.iter().map(|c| c.made_at).max().unwrap_or(0),
             copies: describe(&copies, &now, &active, &maps),
         }
     }
 
-    /// Copies a slot as it is now, and names the copy so that it stays.
-    pub fn keep_last_save(&self, folder_id: &str, slot: u8, name: &str) -> Result<()> {
-        if name.trim().is_empty() {
-            return Err("Give the save a name.".into());
-        }
+    /// Copies a slot as it is now, unless that is stored already. Returns the id of the copy.
+    pub fn copy_last_save(&self, folder_id: &str, slot: u8) -> Result<String> {
         let places = self.save_places();
         let place = places
             .iter()
             .find(|p| p.id == folder_id)
             .ok_or(FOLDER_GONE)?;
-        let mut work = lock(&self.saves.work);
-        let journal = save_manager::has_journal(&self.saves.root);
-        if journal {
-            return Err("SnowMan first has to finish going back to another save.".into());
+        let mut work = self.lock_when_saved(place, slot)?;
+        let journal = save_manager::journal(&self.saves.root);
+        if is_replaced(&journal, folder_id, slot) {
+            return Err(FINISH_FIRST.into());
         }
         match self.copy_slot(&mut work, place, slot) {
             Ok(outcome) if outcome.is_equal => {}
@@ -1105,10 +1337,41 @@ impl App {
             }
         }
         let id = work.store.now(folder_id, slot).map(String::from);
-        work.store.rename(&id.ok_or("The copy is gone.")?, name)?;
         drop(work);
         self.saves_changed();
-        Ok(())
+        id.ok_or("The copy is gone.".into())
+    }
+
+    /// Waits until the game has written the whole save, and only then keeps others from the saves.
+    fn lock_when_saved(&self, place: &Place, slot: u8) -> Result<MutexGuard<'_, Work>> {
+        let look = || {
+            let slots = save_folder::look(&place.saves)?.remove(&slot);
+            slots.ok_or(format!("There is no save in slot {slot}."))
+        };
+        let started = Instant::now();
+        let mut seen = look()?;
+        let mut since = {
+            let work = lock(&self.saves.work);
+            let known = work.folders.get(&place.id).and_then(|f| f.slots.get(&slot));
+            let known = known.filter(|k| k.seen == seen);
+            known.map_or(started, |k| k.since)
+        };
+        loop {
+            if since.elapsed() >= QUIET {
+                let work = lock(&self.saves.work);
+                if look()? == seen {
+                    return Ok(work);
+                }
+            }
+            if started.elapsed() > SAVING_LIMIT {
+                return Err("The game is saving. Try again.".into());
+            }
+            std::thread::sleep(QUIET / 30);
+            let now = look()?;
+            if now != seen {
+                (seen, since) = (now, Instant::now());
+            }
+        }
     }
 
     pub fn name_save_copy(&self, id: &str, name: &str) -> Result<()> {
@@ -1137,6 +1400,25 @@ struct Outcome {
     is_equal: bool,
     /// The list looks different.
     is_new: bool,
+    /// It was left alone because copying is switched off.
+    is_switched_off: bool,
+}
+
+/// Names the save folder of an installation by the path of its profile file.
+fn folder_of(profile_config_path: &str) -> Option<String> {
+    let saves = Path::new(profile_config_path).parent();
+    saves
+        .filter(|p| p.is_absolute())
+        .map(save_folder::folder_id)
+}
+
+/// Whether the files of a slot are just being replaced. If nobody can tell, any can be.
+fn is_replaced(journal: &Result<Option<Journal>>, folder: &str, slot: u8) -> bool {
+    match journal {
+        Ok(Some(journal)) => journal.folder == folder && journal.slot == slot,
+        Ok(None) => false,
+        Err(_) => true,
+    }
 }
 
 /// The slots that have a career, with when each was saved last. Without more if a save is damaged.
@@ -1177,9 +1459,8 @@ fn describe_done(copy: &StoredCopy) -> String {
     use chrono::{Local, TimeZone};
     let time = Local.timestamp_opt(copy.made_at, 0).earliest();
     let time = time.map_or(String::new(), |time| {
-        let is_today = time.date_naive() == Local::now().date_naive();
-        let format = if is_today { "%H:%M" } else { "%-d %B, %H:%M" };
-        format!(" from {}", time.format(format))
+        // Always with the date, as the message can be read days later.
+        format!(" from {}", time.format("%-d %B, %H:%M"))
     });
     format!("Done. Slot {} holds the save{time} again.", copy.slot)
 }

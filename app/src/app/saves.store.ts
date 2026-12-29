@@ -93,8 +93,14 @@ export class SavesStore {
     return this.pending().has(name);
   }
 
-  keepLast(folderId: string, slot: number, name: string): Promise<boolean> {
-    return this.change('keep_last_save', { folderId, slot, name });
+  /** Resolves to the id of the copy, or to null if there is none. */
+  async copyLast(folderId: string, slot: number): Promise<string | null> {
+    const id = await this.run('copy_last_save', { folderId, slot });
+    if (id === undefined) {
+      return null;
+    }
+    await this.load();
+    return id;
   }
 
   nameCopy(id: string, name: string): Promise<boolean> {
@@ -111,6 +117,11 @@ export class SavesStore {
 
   cancelGoingBack(): Promise<boolean> {
     return this.follow('cancel_going_back');
+  }
+
+  /** The new status comes with `saves-changed`. */
+  async giveUpGoingBack(): Promise<boolean> {
+    return (await this.run('give_up_going_back')) !== undefined;
   }
 
   dismissNotice(): Promise<boolean> {
@@ -199,7 +210,7 @@ export class SavesStore {
     }
   }
 
-  private async change<N extends 'keep_last_save' | 'name_save_copy' | 'delete_save_copy'>(
+  private async change<N extends 'name_save_copy' | 'delete_save_copy'>(
     name: N,
     ...params: CommandParams<N>
   ): Promise<boolean> {

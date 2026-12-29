@@ -424,3 +424,279 @@ fn a_copy_that_has_a_removed_map_brings_it_back_for_good() {
         .unwrap()
         .is_empty());
 }
+
+const NEW_MAP: &str = "1_sts_level_us_02_01.cfg";
+
+#[test]
+fn a_whole_save_that_comes_back_keeps_its_maps() {
+    // Back to an earlier copy, and back to an empty slot.
+    for is_empty in [false, true] {
+        let mut s = saves();
+        let good = s.slot();
+        if is_empty {
+            for name in good.keys() {
+                std::fs::remove_file(s.folder().join(name)).unwrap();
+            }
+        }
+        let id = s.copy();
+        for (name, bytes) in &good {
+            s.write(name, bytes);
+        }
+        s.play_on();
+        let later = s.slot();
+        let (folder, root) = (s.folder(), s.root());
+        s.go_back(&id).unwrap();
+        // The player chose the files of the cloud, or unpacked a zip.
+        for (name, bytes) in &later {
+            s.write(name, bytes);
+        }
+        assert!(returned_files(&root, FOLDER, &folder).is_empty());
+        let gone = remove_returned_files(&root, FOLDER, &folder).unwrap();
+        assert!(gone.is_empty(), "{gone:?}");
+        assert!(folder.join(NEW_MAP).exists());
+        // The game saves, and the map is still a part of that save.
+        s.write("CompleteSave1.cfg", &save_text(2, 5, 950));
+        let gone = remove_returned_files(&root, FOLDER, &folder).unwrap();
+        assert!(gone.is_empty(), "{gone:?}");
+    }
+}
+
+#[test]
+fn a_removed_map_stays_with_the_save_that_had_it_first() {
+    let mut s = saves();
+    let one = s.copy();
+    s.play_on();
+    let later = s.slot();
+    let (folder, root) = (s.folder(), s.root());
+    s.go_back(&one).unwrap();
+    // Steam brings back the map alone, and the player goes back once more after that.
+    s.write(NEW_MAP, &map_file(b"new map"));
+    s.write("CompleteSave1.cfg", &save_text(2, 5, 210));
+    s.go_back(&one).unwrap();
+    for (name, bytes) in &later {
+        s.write(name, bytes);
+    }
+    let gone = remove_returned_files(&root, FOLDER, &folder).unwrap();
+    assert!(gone.is_empty(), "{gone:?}");
+}
+
+#[test]
+fn a_whole_save_keeps_its_maps_though_another_copy_was_tried_first() {
+    let mut s = saves();
+    let one = s.copy();
+    s.write("CompleteSave1.cfg", &save_text(2, 5, 300));
+    s.write(NEW_MAP, &map_file(b"new map"));
+    let two = s.copy();
+    s.play_on();
+    let later = s.slot();
+    let (folder, root) = (s.folder(), s.root());
+    // The second one has the same map file, the first one has none.
+    s.go_back(&two).unwrap();
+    s.go_back(&one).unwrap();
+    for (name, bytes) in &later {
+        s.write(name, bytes);
+    }
+    assert!(returned_files(&root, FOLDER, &folder).is_empty());
+    let gone = remove_returned_files(&root, FOLDER, &folder).unwrap();
+    assert!(gone.is_empty(), "{gone:?}");
+    assert!(folder.join(NEW_MAP).exists());
+}
+
+#[test]
+fn a_save_that_was_played_on_elsewhere_keeps_its_maps() {
+    let mut s = saves();
+    let one = s.copy();
+    s.play_on();
+    let later = s.slot();
+    let (folder, root) = (s.folder(), s.root());
+    s.go_back(&one).unwrap();
+    // The files of the cloud were chosen and played on without SnowMan.
+    for (name, bytes) in &later {
+        s.write(name, bytes);
+    }
+    s.write("CompleteSave1.cfg", &save_text(2, 5, 990));
+    assert!(returned_files(&root, FOLDER, &folder).is_empty());
+    let gone = remove_returned_files(&root, FOLDER, &folder).unwrap();
+    assert!(gone.is_empty(), "{gone:?}");
+    assert!(folder.join(NEW_MAP).exists());
+}
+
+#[test]
+fn a_map_is_removed_again_if_both_copies_have_the_same_progress() {
+    let mut s = saves();
+    let one = s.copy();
+    s.write(NEW_MAP, &map_file(b"new map"));
+    let (folder, root) = (s.folder(), s.root());
+    s.go_back(&one).unwrap();
+    s.write(NEW_MAP, &map_file(b"new map"));
+    let gone = remove_returned_files(&root, FOLDER, &folder).unwrap();
+    assert_eq!(gone, [NEW_MAP]);
+}
+
+#[test]
+fn an_older_list_of_removed_maps_still_works() {
+    let s = saves();
+    let (folder, root) = (s.folder(), s.root());
+    let hash = save_folder::hash(&map_file(b"new map"));
+    std::fs::create_dir_all(&root).unwrap();
+    let list = format!(r#"{{"{FOLDER}":{{"{NEW_MAP}":"{hash}"}}}}"#);
+    std::fs::write(root.join(REMOVED), list).unwrap();
+    s.write(NEW_MAP, &map_file(b"new map"));
+    let gone = remove_returned_files(&root, FOLDER, &folder).unwrap();
+    assert_eq!(gone, [NEW_MAP]);
+}
+
+#[test]
+fn a_map_that_the_game_wrote_itself_is_not_removed_later() {
+    let mut s = saves();
+    let id = s.copy();
+    s.play_on();
+    let (folder, root) = (s.folder(), s.root());
+    s.go_back(&id).unwrap();
+    // Not there yet, so the entry stays.
+    accept_returned_files(&root, FOLDER, &folder).unwrap();
+    s.write(NEW_MAP, &map_file(b"new map"));
+    assert_eq!(returned_files(&root, FOLDER, &folder).len(), 1);
+    s.write(NEW_MAP, &map_file(b"visited again"));
+    accept_returned_files(&root, FOLDER, &folder).unwrap();
+    s.write(NEW_MAP, &map_file(b"new map"));
+    assert!(returned_files(&root, FOLDER, &folder).is_empty());
+}
+
+#[test]
+fn a_file_written_while_everything_is_put_back_is_not_lost() {
+    let mut s = saves();
+    let id = s.copy();
+    s.play_on();
+    // The second file to be changed, so its old contents have to be put back.
+    let name = "1_sts_level_us_01_01.cfg";
+    let mut changes = 0;
+    s.go_back_with(&id, &mut |step| {
+        changes += usize::from(step == Step::Changed);
+        changes < 2
+    })
+    .unwrap_err();
+    let path = s.folder().join(name);
+    let newer = map_file(b"written meanwhile");
+    let root = s.root();
+    let result = recover_with(&mut s.store, &root, &mut |step| {
+        if step == Step::Staged {
+            std::fs::write(&path, &newer).unwrap();
+        }
+        true
+    });
+    assert!(matches!(result, Err(Failure::Unfinished(_))), "{result:?}");
+    assert_eq!(s.slot()[name], newer);
+    // The next round sees that it is no part of either save.
+    let result = recover(&mut s.store, &root);
+    assert!(matches!(result, Err(Failure::Mixed(_))), "{result:?}");
+    let newest = s.store.copies().last().unwrap().id.clone();
+    let files = s.store.read(&newest).unwrap();
+    assert_eq!(files[name], newer);
+    assert!(s.is_tidy());
+}
+
+#[test]
+fn the_record_stays_until_the_files_are_on_the_disk() {
+    let mut s = saves();
+    let good = s.slot();
+    let id = s.copy();
+    s.play_on();
+    let (stage, root) = (stage_of(&s.folder()), s.root());
+    // Nothing can be written to that drive any more.
+    let mut block = |step| {
+        if step == Step::Filled {
+            std::fs::remove_dir_all(&stage).unwrap();
+            std::fs::write(&stage, "in the way").unwrap();
+        }
+        true
+    };
+    let result = s.go_back_with(&id, &mut block);
+    assert!(matches!(result, Err(Failure::Unfinished(_))), "{result:?}");
+    assert!(has_journal(&root));
+    std::fs::remove_file(&stage).unwrap();
+    let recovered = recover(&mut s.store, &root).unwrap();
+    assert_eq!(recovered, Some(Recovered::New));
+    assert_eq!(s.slot(), good);
+    assert!(s.is_tidy());
+}
+
+#[test]
+fn the_state_before_going_back_is_kept_though_it_was_copied_already() {
+    let mut s = saves();
+    let one = s.copy();
+    s.play_on();
+    let two = s.copy();
+    s.go_back(&one).unwrap();
+    // All from the same ten minutes, so that nothing else protects the second.
+    for money in 0..120 {
+        s.write("CompleteSave1.cfg", &save_text(2, 5, 1000 + money));
+        s.copy();
+    }
+    s.restart();
+    s.store.tidy(u64::MAX, &[]);
+    assert!(s.store.get(&one).is_none(), "older than the newest hundred");
+    assert!(s.store.get(&two).is_some());
+}
+
+#[test]
+fn a_damaged_record_is_set_aside() {
+    let mut s = saves();
+    let id = s.copy();
+    s.play_on();
+    let root = s.root();
+    assert!(!set_aside_damaged_journal(&root).unwrap());
+    s.go_back_with(&id, &mut |step| step != Step::Begun)
+        .unwrap_err();
+    assert!(!set_aside_damaged_journal(&root).unwrap());
+    // One that cannot be read now may be fine the next time.
+    let path = root.join(JOURNAL);
+    let held = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    assert!(set_aside_damaged_journal(&root).is_err());
+    drop(held);
+    std::fs::write(&path, "{\"folder\":").unwrap();
+    assert!(set_aside_damaged_journal(&root).unwrap());
+    assert!(!has_journal(&root) && root.join(DAMAGED).exists());
+    assert_eq!(recover(&mut s.store, &root).unwrap(), None);
+    s.go_back(&id).unwrap();
+}
+
+#[test]
+fn giving_up_leaves_the_slot_as_it_is_and_copies_it() {
+    let mut s = saves();
+    let id = s.copy();
+    s.play_on();
+    let root = s.root();
+    assert!(give_up(&mut s.store, &root).unwrap().is_none());
+    s.go_back_with(&id, &mut |step| step != Step::Changed)
+        .unwrap_err();
+    let half = s.slot();
+    let given_up = give_up(&mut s.store, &root).unwrap().unwrap();
+    assert_eq!((given_up.journal.slot, given_up.problem), (2, None));
+    assert_eq!(s.slot(), half);
+    assert!(s.is_tidy());
+    let newest = s.store.copies().last().unwrap().clone();
+    assert_eq!(newest.reason, SaveReason::Mixed);
+    assert_eq!(s.store.read(&newest.id).unwrap(), half);
+    s.go_back(&id).unwrap();
+}
+
+#[test]
+fn giving_up_works_without_the_save_folder() {
+    let mut s = saves();
+    let id = s.copy();
+    s.play_on();
+    let root = s.root();
+    s.go_back_with(&id, &mut |step| step != Step::Changed)
+        .unwrap_err();
+    std::fs::remove_dir_all(s.folder()).unwrap();
+    let result = recover(&mut s.store, &root);
+    assert!(matches!(result, Err(Failure::Unfinished(_))), "{result:?}");
+    let given_up = give_up(&mut s.store, &root).unwrap().unwrap();
+    assert!(given_up.problem.is_some());
+    assert!(!has_journal(&root));
+}

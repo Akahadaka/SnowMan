@@ -5,7 +5,7 @@ use crate::model::{DetectedGame, GameUpdate, LaunchMode, Settings, StoreId};
 use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub const STEAM_APP_ID: &str = "1465360";
 pub const PROCESS_NAME: &str = "SnowRunner.exe";
@@ -15,6 +15,7 @@ const LAYOUTS: [&str; 2] = ["", "en_us"];
 
 type Detect = dyn Fn(&Path) -> Vec<DetectedGame> + Send + Sync;
 type Running = dyn Fn() -> Vec<Option<PathBuf>> + Send + Sync;
+type Age = dyn Fn(&Path) -> Option<Duration> + Send + Sync;
 type FreeSpace = dyn Fn(&Path) -> Option<u64> + Send + Sync;
 
 /// What SnowMan asks the computer. Tests answer for it.
@@ -23,6 +24,8 @@ pub struct Computer {
     pub detect: Box<Detect>,
     /// Path of every SnowRunner that runs; `None` if Windows does not tell.
     pub running: Box<Running>,
+    /// How long the game with this program has been running; `None` if Windows does not tell.
+    pub age: Box<Age>,
     /// Bytes that SnowMan can still write to the drive of a folder; `None` if Windows does not tell.
     pub free_space: Box<FreeSpace>,
 }
@@ -32,6 +35,7 @@ impl Default for Computer {
         Self {
             detect: Box::new(detect),
             running: Box::new(running_games),
+            age: Box::new(age_of_game),
             free_space: Box::new(free_space),
         }
     }
@@ -462,6 +466,22 @@ pub fn update_state(settings: &Settings) -> GameUpdate {
 
 /// The path of every SnowRunner that runs, or `None` where it cannot be read.
 pub fn running_games() -> Vec<Option<PathBuf>> {
+    let ids = game_processes().into_iter();
+    ids.map(|id| process(id).path).collect()
+}
+
+/// Of two processes with the same program the older one counts, as it has read its files first.
+fn age_of_game(program: &Path) -> Option<Duration> {
+    game_processes()
+        .into_iter()
+        .map(process)
+        .filter(|process| process.path.as_deref() == Some(program))
+        .filter_map(|process| process.started?.elapsed().ok())
+        .max()
+}
+
+/// The ids of every SnowRunner that runs.
+fn game_processes() -> Vec<u32> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
@@ -469,28 +489,38 @@ pub fn running_games() -> Vec<Option<PathBuf>> {
         .processes()
         .iter()
         .filter(|(_, process)| process.name().eq_ignore_ascii_case(PROCESS_NAME))
-        .map(|(id, _)| process_path(id.as_u32()))
+        .map(|(id, _)| id.as_u32())
         .collect()
+}
+
+/// What Windows tells about a process.
+#[derive(Debug, Default, PartialEq)]
+struct Process {
+    path: Option<PathBuf>,
+    started: Option<SystemTime>,
 }
 
 /// Asks for no more rights than Windows gives for a program that runs as administrator, which the
 /// game does if Steam does. `sysinfo` asks for more and then has no path.
 #[cfg(windows)]
-fn process_path(id: u32) -> Option<PathBuf> {
+fn process(id: u32) -> Process {
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     // The longest path that Windows knows.
     let mut buffer = vec![0u16; 32768];
     let mut length = buffer.len() as u32;
-    // SAFETY: `length` is the size of `buffer`, and the handle is valid until it is closed here.
-    let is_read = unsafe {
+    let mut started = FILETIME::default();
+    let [mut ended, mut kernel, mut user] = [FILETIME::default(); 3];
+    // SAFETY: `length` is the size of `buffer`, the times outlive the call, and the handle is valid until
+    // it is closed here.
+    let (is_read, is_timed) = unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
         if process.is_null() {
-            return None;
+            return Process::default();
         }
         let is_read = QueryFullProcessImageNameW(
             process,
@@ -498,16 +528,24 @@ fn process_path(id: u32) -> Option<PathBuf> {
             buffer.as_mut_ptr(),
             &mut length,
         );
+        let is_timed = GetProcessTimes(process, &mut started, &mut ended, &mut kernel, &mut user);
         CloseHandle(process);
-        is_read != 0
+        (is_read != 0, is_timed != 0)
     };
-    let path = std::ffi::OsString::from_wide(buffer.get(..length as usize)?);
-    (is_read && !path.is_empty()).then(|| PathBuf::from(path))
+    let path = buffer.get(..length as usize).filter(|_| is_read);
+    let path = path.map(|text| PathBuf::from(std::ffi::OsString::from_wide(text)));
+    // Windows counts in steps of 100 nanoseconds from the year 1601.
+    let steps = (u64::from(started.dwHighDateTime) << 32) | u64::from(started.dwLowDateTime);
+    let since_1970 = Duration::from_secs((steps / 10_000_000).saturating_sub(11_644_473_600));
+    Process {
+        path: path.filter(|p| !p.as_os_str().is_empty()),
+        started: is_timed.then(|| SystemTime::UNIX_EPOCH + since_1970),
+    }
 }
 
 #[cfg(not(windows))]
-fn process_path(_id: u32) -> Option<PathBuf> {
-    None
+fn process(_id: u32) -> Process {
+    Process::default()
 }
 
 #[cfg(windows)]
@@ -831,13 +869,17 @@ pub mod tests {
     }
 
     #[test]
-    fn reads_the_path_of_a_program() {
-        let own = process_path(std::process::id()).unwrap();
+    fn reads_the_path_and_the_age_of_a_program() {
+        let own = process(std::process::id());
+        let age = own.started.unwrap().elapsed().unwrap();
+        assert!(age < Duration::from_secs(3600), "{age:?}");
+        let own = own.path.unwrap();
         assert!(is_same_folder(
             &own.to_string_lossy(),
             &std::env::current_exe().unwrap().to_string_lossy()
         ));
-        assert_eq!(process_path(0), None);
+        assert_eq!(process(0), Process::default());
+        assert_eq!(age_of_game(&own), None, "no game");
     }
 
     #[test]

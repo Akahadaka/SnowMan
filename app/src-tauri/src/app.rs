@@ -518,6 +518,7 @@ impl App {
     fn changed(&self) -> AppState {
         let state = self.state();
         (self.emit)(Event::State(Box::new(state.clone())));
+        self.renew_notice();
         state
     }
 

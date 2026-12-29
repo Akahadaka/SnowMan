@@ -130,6 +130,8 @@ them again at the next start, with trucks in them that the older save does not k
   appears, any of them that is back with exactly the removed contents is removed again. In the test there
   were 44 seconds between Steam's download and the game reading its saves.
 - An entry is dropped once the game has written that file itself, or when you go back to a copy that has it.
+  The same if the slot holds a save that SnowMan has neither put there nor seen the game make, for
+  example after choosing the files of the cloud: the map can belong to that save.
 - This works only while SnowMan runs when the game starts. Otherwise the page says that the map may show
   its newer state.
 - Files that Steam no longer lists (a deleted slot, mud tracks) are put back like any other. Whether the
@@ -179,7 +181,8 @@ A new page **Saves** in the sidebar, usable during a session.
   still be used.
 - At the top: "Copying is on. Last copy: 16:47" and **Keep the last save**, which names and keeps it. While
   the game runs it adds: "To keep this exact moment, go to the main menu first, so that the game saves."
-- Where SnowMan was closed while you played, the list says that saves in between were not copied.
+- Where SnowMan was closed or copying was off while you played, the list says that saves in between were
+  not copied.
 - The question before going back: "Slot 2 goes back to 16:44 (Black River, $2,750). The last 3 minutes are
   undone. They are kept as a copy, so you can change your mind."
 - While the game runs it adds: "Quit the game now, in any way you like." The waiting is shown in the

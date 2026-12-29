@@ -95,7 +95,8 @@ The design and its reasons are in [spec 14](../../plan/spec-14-save-manager.md).
 - `going-back.json` is the journal of a swap. If it exists, nothing is started and that slot is not copied until `recover`
   has finished. At start-up it comes before the mod session is recovered.
 - `removed.json` lists the map files that a swap removed. Steam downloads those again right before the game starts, so
-  they are removed once more when the game appears, if their contents are the same.
+  they are removed once more when the game appears, if their contents are the same. Each entry holds the hash of the
+  `CompleteSave` that lacks the file. Beside any other one, the file came with its own save and stays.
 - Locks are taken in the order `files`, `saves.work`, `board`. `board` is what the UI is shown, and is only held briefly.
 - `user_profile` is never written by the save manager: the session owns it.
 

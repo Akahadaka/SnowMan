@@ -5,6 +5,7 @@ import type {
   SaveReason,
   SaveSlot,
 } from './backend.types';
+import { formatTimeSince } from './display-format';
 import { decodeHtmlEntities } from './html-entities';
 
 const MAX_NAME_LENGTH = 60;
@@ -19,7 +20,7 @@ const REASON_LABELS: Readonly<Record<SaveReason, string>> = {
   saved: '',
   found: '',
   beforeGoingBack: 'Before going back',
-  mixed: 'Possibly mixed: the game or Steam wrote to it while SnowMan went back',
+  mixed: 'Possibly mixed: it may hold parts of two saves',
 };
 
 const TIME = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -70,6 +71,11 @@ export function formatMoment(seconds: number, now: number, withSeconds = false):
   }
   const label = labelDay(day, today);
   return label === 'Yesterday' ? `${time} yesterday` : `${time} on ${label}`;
+}
+
+/** How long ago it was. The date of an old save is that of its heading, so not the one in UTC. */
+export function formatAge(seconds: number, now: number): string {
+  return formatTimeSince(seconds, now, (day) => SHORT_DAY.format(day * 1000));
 }
 
 export function formatMoney(dollars: number): string {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createTestCopy, localTime } from './backend.test-saves';
 import type { SaveCopy } from './backend.types';
 import {
@@ -6,6 +6,7 @@ import {
   describeModChange,
   describeProgress,
   describeReason,
+  formatAge,
   formatMoment,
   groupByDay,
   labelSlot,
@@ -13,6 +14,9 @@ import {
   startOfDay,
   suggestName,
 } from './save-copies';
+
+// Far from UTC, so that a day in the wrong time zone shows, also on a computer in Britain.
+vi.hoisted(() => vi.stubEnv('TZ', 'America/New_York'));
 
 const now = localTime(28, 17, 0);
 const added = (...names: string[]) => ({ added: names, removed: [], updated: [] });
@@ -22,6 +26,14 @@ describe('times of saves', () => {
     expect(formatMoment(localTime(28, 16, 44), now)).toBe('16:44');
     expect(formatMoment(localTime(27, 21, 8), now)).toBe('21:08 yesterday');
     expect(formatMoment(localTime(20, 9, 5), now)).toMatch(/^09:05 on .*20 December$/);
+  });
+
+  it('says how old a save is, and gives the same day for an old one as its heading', () => {
+    expect(formatAge(localTime(26, 17, 0), now)).toBe('2 days ago');
+    const evening = new Date(2026, 5, 2, 23, 30).getTime() / 1000;
+    expect(formatAge(evening, now)).toBe('on 2 Jun 2026');
+    const [day] = groupByDay([createTestCopy('a', { madeAt: evening })], startOfDay(now));
+    expect(day.label).toContain('2 June');
   });
 
   it('shows the seconds of saves from the same minute', () => {

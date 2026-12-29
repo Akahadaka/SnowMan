@@ -122,12 +122,17 @@ export class SavesPageComponent implements OnInit, OnDestroy {
       : '';
   });
 
+  /** SnowMan waits until the game has finished its save, which can take seconds. */
+  protected readonly isKeeping = computed(() => this.saves.isPending('copy_last_save'));
+  private isClosed = false;
+
   ngOnInit(): void {
     this.clock = setInterval(() => this.now.set(unixNow()), CLOCK_MS);
     void this.saves.open();
   }
 
   ngOnDestroy(): void {
+    this.isClosed = true;
     clearInterval(this.clock);
     this.saves.close();
   }
@@ -174,18 +179,31 @@ export class SavesPageComponent implements OnInit, OnDestroy {
 
   protected async keepLast(): Promise<void> {
     const folderId = this.saves.list()?.folderId;
-    if (!folderId || this.saves.isPending('keep_last_save')) {
+    if (!folderId || this.isKeeping()) {
       return;
     }
     // Another game or slot can be shown by the time the player answers.
     const slot = this.slotNumber();
-    const last = this.copies().find((copy) => copy.isInFolder);
-    if (!last && !this.isCopying()) {
+    if (!this.isCopying() && !this.copies().some((copy) => copy.isInFolder)) {
       this.notifications.info(
         `SnowMan has no copy of the last save, because copying is off. ${this.copyingLock() || 'Switch it on first.'}`,
       );
       return;
     }
+    // The game can save again while the player types, so the copy comes before the question.
+    const id = await this.saves.copyLast(folderId, slot);
+    if (!id) {
+      return;
+    }
+    // A late question must not close another one, or stand on another page.
+    const isElsewhere = this.isClosed || this.saves.list()?.folderId !== folderId;
+    if (isElsewhere || this.prompts.request()) {
+      this.notifications.info(
+        `SnowMan has a copy of the last save of slot ${slot}. You can name it on the Saves page.`,
+      );
+      return;
+    }
+    const last = this.saves.list()?.copies.find((copy) => copy.id === id);
     const name = await this.prompts.askText({
       title: `Keep the last save of slot ${slot}`,
       message: 'SnowMan never deletes a save with a name by itself.',
@@ -193,7 +211,7 @@ export class SavesPageComponent implements OnInit, OnDestroy {
       value: last?.name || suggestName(last, slot),
       confirmLabel: 'Keep',
     });
-    if (name && (await this.saves.keepLast(folderId, slot, name))) {
+    if (name && (await this.saves.nameCopy(id, name))) {
       this.notifications.success(`Kept as “${name}”.`);
     }
   }

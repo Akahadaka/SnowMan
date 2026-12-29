@@ -17,8 +17,20 @@
         </button>
       }
       @if (slot()?.isInUse) {
-        <button type="button" class="btn btn-outline btn-sm" (click)="keepLast()">
-          <app-icon name="pin" /> Keep the last save
+        <!-- Not disabled, because that would drop the focus while the game finishes its save. -->
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          [class.cursor-not-allowed]="isKeeping()"
+          [class.opacity-60]="isKeeping()"
+          [attr.aria-disabled]="isKeeping()"
+          (click)="keepLast()"
+        >
+          @if (isKeeping()) {
+            <span class="loading loading-spinner loading-xs" aria-hidden="true"></span> Copying…
+          } @else {
+            <app-icon name="pin" /> Keep the last save
+          }
         </button>
       }
     </div>

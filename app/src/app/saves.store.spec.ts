@@ -220,27 +220,37 @@ describe('SavesStore', () => {
     expect(store.notice()).toBeNull();
   });
 
-  it('keeps, names and deletes copies, and shows the result', async () => {
+  it('copies, names and deletes copies, and shows the result', async () => {
     const { backend, store } = setUp();
-    for (const name of ['keep_last_save', 'name_save_copy', 'delete_save_copy'] as const) {
-      backend.on(name, () => null);
-    }
+    backend
+      .on('copy_last_save', () => 'last')
+      .on('name_save_copy', () => null)
+      .on('delete_save_copy', () => null);
     await store.open();
-    expect(await store.keepLast('steam-7', 2, 'Before the bridge')).toBe(true);
-    expect(backend.callsTo('keep_last_save')).toEqual([
-      { folderId: 'steam-7', slot: 2, name: 'Before the bridge' },
-    ]);
+    expect(await store.copyLast('steam-7', 2)).toBe('last');
+    expect(backend.callsTo('copy_last_save')).toEqual([{ folderId: 'steam-7', slot: 2 }]);
+    expect(backend.callsTo('list_saves')).toHaveLength(2);
     expect(await store.nameCopy('a', '')).toBe(true);
     expect(backend.callsTo('name_save_copy')).toEqual([{ id: 'a', name: '' }]);
     expect(await store.deleteCopy('a')).toBe(true);
     expect(backend.callsTo('list_saves')).toHaveLength(4);
   });
 
+  it('gives up going back', async () => {
+    const { backend, store } = setUp();
+    backend.on('give_up_going_back', () => null);
+    expect(await store.giveUpGoingBack()).toBe(true);
+    expect(backend.callsTo('give_up_going_back')).toHaveLength(1);
+  });
+
   it('turns every failure into a notice', async () => {
     const { store, notifications } = setUp();
     expect(await store.goBack('a')).toBe(false);
     expect(await store.deleteCopy('a')).toBe(false);
-    expect(notifications.notifications().map((entry) => entry.kind)).toEqual(['error', 'error']);
+    expect(await store.copyLast('steam-7', 2)).toBeNull();
+    expect(await store.giveUpGoingBack()).toBe(false);
+    const kinds = notifications.notifications().map((entry) => entry.kind);
+    expect(kinds).toEqual(['error', 'error', 'error', 'error']);
     expect(store.isPending('go_back_to_save')).toBe(false);
   });
 

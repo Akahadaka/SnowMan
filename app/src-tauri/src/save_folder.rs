@@ -63,6 +63,21 @@ pub fn is_map_file(name: &str) -> bool {
     slot_of(name).is_some() && !name.to_lowercase().starts_with("completesave")
 }
 
+/// What the game calls the save of a slot, without the ending.
+fn save_name(slot: u8) -> String {
+    match slot {
+        1 => "CompleteSave".into(),
+        n => format!("CompleteSave{}", n - 1),
+    }
+}
+
+/// The name of the `CompleteSave` that a map file belongs to.
+pub fn save_of_map(map_file: &str) -> Option<String> {
+    let slot = slot_of(map_file)?;
+    let (_, ending) = map_file.rsplit_once('.')?;
+    Some(format!("{}.{ending}", save_name(slot)))
+}
+
 /// Names the account that a save folder belongs to, wherever its store is installed.
 pub fn folder_id(saves: &Path) -> String {
     let path = game::text(Some(saves.into())).to_lowercase();
@@ -128,11 +143,7 @@ pub fn read_info(slot: u8, files: &Files) -> Result<Option<SaveInfo>> {
     let end = bytes.iter().rposition(|b| *b != 0).map_or(0, |at| at + 1);
     let json: Value = serde_json::from_slice(&bytes[..end])
         .map_err(|_| format!("{name} is damaged or not completely written"))?;
-    let root = match slot {
-        1 => "CompleteSave".to_string(),
-        n => format!("CompleteSave{}", n - 1),
-    };
-    let save = json[&root]["SslValue"]
+    let save = json[&save_name(slot)]["SslValue"]
         .as_object()
         .ok_or_else(|| format!("{name} does not hold the save of slot {slot}"))?;
     let field = |name: &str| save.get(name).unwrap_or(&Value::Null);

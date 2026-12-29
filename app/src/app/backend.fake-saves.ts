@@ -201,6 +201,8 @@ function createShortHistory(folderId: string, now: number): FakeHistory {
 export class FakeSaves {
   private status: SavesStatus = { revision: 1, goingBack: null, notice: null };
   private readonly histories = new Map<string, FakeHistory>();
+  /** The one that the last save was put back in. */
+  private doneFolder: SaveFolder | null = null;
   private isStartedWithWindows = false;
   private wasIdle = true;
   private growth: ReturnType<typeof setInterval> | undefined;
@@ -210,7 +212,7 @@ export class FakeSaves {
     private readonly getState: () => AppState,
     private readonly emit: (status: SavesStatus) => void,
   ) {
-    if (scenario === 'recovering') {
+    if (scenario === 'recovering' || scenario === 'stuck') {
       void this.recover();
     }
   }
@@ -247,12 +249,13 @@ export class FakeSaves {
     return this.status;
   }
 
-  keepLast(folderId: string, slot: number, name: string): null {
+  /** Here every save is stored already. */
+  copyLast(folderId: string, slot: number): string {
     const id = this.historyOf(folderId).current.get(slot);
     if (!id) {
       throw `Slot ${slot} has no save in it.`;
     }
-    return this.name(id, name);
+    return id;
   }
 
   name(id: string, name: string): null {
@@ -305,6 +308,28 @@ export class FakeSaves {
     return this.change({ goingBack: null });
   }
 
+  giveUp(): null {
+    const { goingBack } = this.status;
+    if (goingBack?.phase !== 'recovering') {
+      throw 'There is nothing to give up.';
+    }
+    const folder = this.listFolders()[0];
+    if (this.isRunning(folder)) {
+      throw 'Close the game first.';
+    }
+    const { slot } = goingBack;
+    this.historyOf(folder.id).add(slot, unixNow(), { reason: 'mixed' });
+    this.change({
+      goingBack: null,
+      notice: {
+        isError: true,
+        message: `Slot ${slot} may hold parts of two saves. Go back to a good save before you play.`,
+        canStart: false,
+      },
+    });
+    return null;
+  }
+
   dismiss(): SavesStatus {
     return this.change({ notice: null });
   }
@@ -337,6 +362,11 @@ export class FakeSaves {
       }
     } else if (notice && isStarted) {
       this.change({ notice: null });
+    } else if (notice && !notice.isError && this.doneFolder) {
+      const canStart = this.isActive(this.doneFolder);
+      if (canStart !== notice.canStart) {
+        this.change({ notice: { ...notice, canStart } });
+      }
     }
   }
 
@@ -370,6 +400,7 @@ export class FakeSaves {
       history.add(save.slot, unixNow(), { reason: 'beforeGoingBack' });
     }
     history.current.set(save.slot, id);
+    this.doneFolder = folder;
     this.change({
       goingBack: null,
       notice: {
@@ -381,6 +412,7 @@ export class FakeSaves {
   }
 
   private async recover(): Promise<void> {
+    const isStuck = this.scenario === 'stuck';
     this.status = {
       ...this.status,
       goingBack: {
@@ -389,11 +421,19 @@ export class FakeSaves {
         slot: 2,
         madeAt: unixNow() - 9 * MINUTE,
         map: 'Black River',
-        message: 'SnowMan was interrupted while it went back. It puts the slot back as it was.',
+        message: isStuck
+          ? 'Do not start the game yet. SnowMan was interrupted while it went back, and cannot put slot 2 back yet: a file is in use.'
+          : 'SnowMan was interrupted while it went back. It puts the slot back as it was.',
         canCancel: false,
       },
     };
+    if (isStuck) {
+      return;
+    }
     await wait(2 * STORE_MS);
+    if (this.status.goingBack?.phase !== 'recovering') {
+      return;
+    }
     this.change({
       goingBack: null,
       notice: {

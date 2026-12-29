@@ -4,6 +4,7 @@ mod analyse;
 mod app;
 mod archive;
 mod catalog;
+mod data_lock;
 mod deploy;
 mod error;
 mod game;
@@ -27,6 +28,7 @@ mod secrets;
 mod unattended;
 
 use app::{App, Event, SessionGame};
+use data_lock::DataLock;
 use error::{Context, Result};
 use game::{Computer, Start};
 use model::{
@@ -39,7 +41,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::window::Color;
 use tauri::{Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
-use unattended::{Arguments, Need, Unattended};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use unattended::{Arguments, Need, Unattended, WindowsStart};
 
 /// `base-100` of the app's themes in `tailwind.config.js`.
 const DARK_BACKGROUND: Color = Color(0x1d, 0x23, 0x2a, 0xff);
@@ -416,8 +419,8 @@ async fn saves_status(app: Shared<'_>) -> Result<SavesStatus> {
 }
 
 #[tauri::command]
-async fn keep_last_save(app: Shared<'_>, folder_id: String, slot: u8, name: String) -> Result<()> {
-    background(&app, move |a| a.keep_last_save(&folder_id, slot, &name)).await
+async fn copy_last_save(app: Shared<'_>, folder_id: String, slot: u8) -> Result<String> {
+    background(&app, move |a| a.copy_last_save(&folder_id, slot)).await
 }
 
 #[tauri::command]
@@ -428,6 +431,11 @@ async fn go_back_to_save(app: Shared<'_>, id: String) -> Result<SavesStatus> {
 #[tauri::command]
 async fn cancel_going_back(app: Shared<'_>) -> Result<SavesStatus> {
     background(&app, |a| Ok(a.cancel_going_back())).await
+}
+
+#[tauri::command]
+async fn give_up_going_back(app: Shared<'_>) -> Result<()> {
+    background(&app, App::give_up_going_back).await
 }
 
 #[tauri::command]
@@ -456,7 +464,7 @@ fn describe_auto_start(app: &App) -> Result<AutoStart> {
         } else {
             String::new()
         },
-        is_started_with_windows: unattended::is_started_with_windows(),
+        is_started_with_windows: WindowsStart::new(&app.data).is_on(),
     })
 }
 
@@ -466,12 +474,20 @@ async fn auto_start(app: Shared<'_>) -> Result<AutoStart> {
 }
 
 #[tauri::command]
-async fn start_with_windows(app: Shared<'_>, enabled: bool) -> Result<AutoStart> {
-    background(&app, move |a| {
-        unattended::start_with_windows(&own_program()?, enabled)?;
+async fn start_with_windows(
+    app: Shared<'_>,
+    watchman: State<'_, Watchman>,
+    enabled: bool,
+) -> Result<AutoStart> {
+    let described = background(&app, move |a| {
+        WindowsStart::new(&a.data).set(&own_program()?, enabled)?;
         describe_auto_start(a)
     })
-    .await
+    .await?;
+    // Otherwise the one that already waits without a window would do so until the player signs out.
+    let mut watchman = watchman.lock().unwrap_or_else(PoisonError::into_inner);
+    watchman.set_stay(enabled);
+    Ok(described)
 }
 
 /// Brings the window to the front, or makes one if SnowMan runs without.
@@ -546,19 +562,39 @@ fn prefers_light_theme() -> bool {
     false
 }
 
-fn create_app(handle: &tauri::AppHandle) -> Result<Arc<App>> {
-    // Lets a developer try things without touching their own mods.
-    let sandbox = std::env::var_os("SNOWMAN_DATA_DIR").map(PathBuf::from);
-    let service = match &sandbox {
+/// Lets a developer try things without touching their own mods.
+fn sandbox() -> Option<PathBuf> {
+    std::env::var_os("SNOWMAN_DATA_DIR").map(PathBuf::from)
+}
+
+fn data_folder(handle: &tauri::AppHandle) -> Result<PathBuf> {
+    sandbox().map_or_else(
+        || {
+            let folder = handle.path().app_data_dir();
+            folder.context(|| "Windows has no application data folder")
+        },
+        Ok,
+    )
+}
+
+/// How long a SnowMan that is quitting gets before the next one gives up.
+const QUITTING: Duration = Duration::from_secs(5);
+
+/// Says why nothing opens, and quits.
+fn say_that_snowman_runs(handle: &tauri::AppHandle) {
+    let owner = handle.clone();
+    handle
+        .dialog()
+        .message("SnowMan is already running, perhaps as administrator. Close it first, or sign out of Windows if you cannot find it.")
+        .title("SnowMan")
+        .kind(MessageDialogKind::Warning)
+        .show(move |_| owner.exit(0));
+}
+
+fn create_app(handle: &tauri::AppHandle, data: PathBuf) -> Result<Arc<App>> {
+    let service = match sandbox() {
         Some(folder) => format!("SnowMan ({})", folder.display()),
         None => "SnowMan".into(),
-    };
-    let data = match sandbox {
-        Some(folder) => folder,
-        None => handle
-            .path()
-            .app_data_dir()
-            .context(|| "Windows has no application data folder")?,
     };
     let documents = handle.path().document_dir().unwrap_or_default();
     let events = handle.clone();
@@ -605,10 +641,21 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|tauri| {
             let arguments = Arguments::read(std::env::args_os().skip(1).map(PathBuf::from));
+            let data = data_folder(tauri.handle())?;
+            // Usually another SnowMan was found before this. It cannot be if it runs as administrator.
+            let Some(lock) = DataLock::take(&data, QUITTING)? else {
+                if arguments.is_background {
+                    tauri.handle().exit(0);
+                } else {
+                    say_that_snowman_runs(tauri.handle());
+                }
+                return Ok(());
+            };
+            tauri.manage(lock);
             if !arguments.is_background {
                 create_main_window(tauri.handle())?;
             }
-            let app = create_app(tauri.handle())?;
+            let app = create_app(tauri.handle(), data)?;
             tauri.manage(Arc::clone(&app));
             tauri.manage(Mutex::new(Unattended::new(&arguments, Instant::now())));
             app.open_profile_file(arguments.files.into_iter());
@@ -621,6 +668,12 @@ pub fn run() {
             let catalog = Arc::clone(&app);
             std::thread::spawn(move || catalog.refresh_old_catalog());
             std::thread::spawn(move || {
+                // Installing a new version removes the entry.
+                let renewed =
+                    own_program().and_then(|program| WindowsStart::new(&app.data).renew(&program));
+                if let Err(error) = renewed {
+                    app.log(&error);
+                }
                 app.finish_interrupted_session();
                 app.clean_up();
                 app.renew_old_plans();
@@ -679,9 +732,10 @@ pub fn run() {
             show_log,
             list_saves,
             saves_status,
-            keep_last_save,
+            copy_last_save,
             go_back_to_save,
             cancel_going_back,
+            give_up_going_back,
             name_save_copy,
             delete_save_copy,
             dismiss_save_notice,

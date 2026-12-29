@@ -50,8 +50,9 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * session's files could not be put back), `update` or `updating` (Steam has or installs an update of
  * the game), `shared` (started by opening a shared profile), `two` (Steam and Epic, Steam in use),
  * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
- * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored), or
- * `recovering` (SnowMan was interrupted while it went back to a save).
+ * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored),
+ * `recovering` (SnowMan was interrupted while it went back to a save), or `stuck` (the same, but it
+ * cannot finish that).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -483,9 +484,10 @@ class FakeBackend implements BackendBridge {
 
     list_saves: ({ folderId }) => this.saves.list(folderId),
     saves_status: () => this.saves.getStatus(),
-    keep_last_save: ({ folderId, slot, name }) => this.saves.keepLast(folderId, slot, name),
+    copy_last_save: ({ folderId, slot }) => this.saves.copyLast(folderId, slot),
     go_back_to_save: ({ id }) => this.saves.goBack(id),
     cancel_going_back: () => this.saves.cancel(),
+    give_up_going_back: () => this.saves.giveUp(),
     name_save_copy: ({ id, name }) => this.saves.name(id, name),
     delete_save_copy: ({ id }) => this.saves.delete(id),
     dismiss_save_notice: () => this.saves.dismiss(),

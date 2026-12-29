@@ -8,8 +8,9 @@ import {
 } from '@angular/core';
 import { AppStateStore } from './app-state.store';
 import { rescueFocusOnChange } from './focus-rescue';
-import { describeGoingBack } from './going-back-question';
+import { askGivingUp, describeGoingBack } from './going-back-question';
 import { IconComponent } from './icon.component';
+import { PromptDialogService } from './prompt-dialog.service';
 import { SavesStore } from './saves.store';
 
 /** Says on every page that SnowMan is going back to a save, and afterwards how that ended. */
@@ -39,6 +40,11 @@ import { SavesStore } from './saves.store';
             (click)="saves.cancelGoingBack()"
           >
             Cancel
+          </button>
+        }
+        @if (goingBack.phase === 'recovering') {
+          <button type="button" class="btn btn-outline btn-sm" (click)="giveUp(goingBack.slot)">
+            Leave it as it is…
           </button>
         }
       </section>
@@ -102,6 +108,7 @@ import { SavesStore } from './saves.store';
 export class GoingBackPanelComponent implements OnInit {
   protected readonly saves = inject(SavesStore);
   protected readonly app = inject(AppStateStore);
+  private readonly prompts = inject(PromptDialogService);
 
   protected readonly title = computed(() => {
     const goingBack = this.saves.goingBack();
@@ -123,5 +130,16 @@ export class GoingBackPanelComponent implements OnInit {
 
   ngOnInit(): void {
     void this.saves.start();
+  }
+
+  protected async giveUp(slot: number): Promise<void> {
+    if (this.saves.isPending('give_up_going_back')) {
+      return;
+    }
+    const isConfirmed = await this.prompts.confirm(askGivingUp(slot));
+    // SnowMan may have finished while the question was open.
+    if (isConfirmed && this.saves.goingBack()?.phase === 'recovering') {
+      await this.saves.giveUpGoingBack();
+    }
   }
 }

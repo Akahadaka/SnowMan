@@ -6,7 +6,7 @@
 use crate::deploy::{clear_read_only, write_atomic};
 use crate::error::{Context, Result};
 use crate::model::SaveReason;
-use crate::save_folder::{self, is_map_file, read_slot, Files};
+use crate::save_folder::{self, is_map_file, read_slot, save_of_map, slot_of, Files};
 use crate::save_store::{hashes, Draft, Hashes, SaveStore};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const JOURNAL: &str = "going-back.json";
+const DAMAGED: &str = "going-back.damaged.json";
 const REMOVED: &str = "removed.json";
 /// Beside the save folder, so on the same drive, but not where Steam looks for saves.
 const STAGE: &str = ".snowman-going-back";
@@ -136,6 +137,9 @@ pub fn go_back(
         if !(request.is_closed)() {
             return Err(unchanged("The game was started again.".into()));
         }
+        store
+            .mark_left(&before, request.made_at)
+            .map_err(unchanged)?;
         let journal = Journal {
             folder: copy.folder.clone(),
             saves: saves.into(),
@@ -233,10 +237,35 @@ pub fn journal(root: &Path) -> Result<Option<Journal>> {
         .context(|| "going-back.json is damaged")
 }
 
+/// Renames a record that was read but makes no sense, as it would be in the way for good. Returns whether
+/// there was one. A slot may then hold parts of two saves, and nobody knows which. One that cannot be read
+/// at the moment is an error, and is left alone.
+pub fn set_aside_damaged_journal(root: &Path) -> Result<bool> {
+    let path = root.join(JOURNAL);
+    if !path.exists() {
+        return Ok(false);
+    }
+    let bytes = fs::read(&path).context(|| "Cannot read going-back.json")?;
+    if serde_json::from_slice::<Journal>(&bytes).is_ok() {
+        return Ok(false);
+    }
+    patiently(|| fs::rename(&path, root.join(DAMAGED)))
+        .context(|| "The damaged going-back.json cannot be renamed")?;
+    Ok(true)
+}
+
 /// Brings an interrupted change to an end. Does nothing if there is none.
 pub fn recover(
     store: &mut SaveStore,
     root: &Path,
+) -> std::result::Result<Option<Recovered>, Failure> {
+    recover_with(store, root, &mut |_| true)
+}
+
+fn recover_with(
+    store: &mut SaveStore,
+    root: &Path,
+    probe: Probe,
 ) -> std::result::Result<Option<Recovered>, Failure> {
     let unfinished = Failure::Unfinished;
     let Some(journal) = journal(root).map_err(unfinished)? else {
@@ -249,7 +278,7 @@ pub fn recover(
             finish(store, root, &journal, &mut |_| true).map_err(unfinished)?;
             return Ok(Some(Recovered::New));
         }
-        State::Foreign => return Err(give_up(store, root, &journal)),
+        State::Foreign => return Err(leave_mixed(store, root, &journal)),
         State::Known => {}
     }
     let mut files = Files::new();
@@ -258,6 +287,13 @@ pub fn recover(
     }
     let current = current_hashes(&journal).map_err(unfinished)?;
     prepare(&stage, &journal.saves, &current, &files, &journal.from).map_err(unfinished)?;
+    if !probe(Step::Staged) {
+        return Err(stopped());
+    }
+    // Something may have been written meanwhile. The next try sees what that is, and copies it.
+    if current_hashes(&journal).map_err(unfinished)? != current {
+        return Err(unfinished("Something is writing to the save.".into()));
+    }
     match fill(&journal, &journal.from, &stage, &mut |_| true) {
         Ok(()) => {}
         Err(Halt::Failed(error)) => return Err(unfinished(error)),
@@ -265,32 +301,21 @@ pub fn recover(
     }
     if current_hashes(&journal).map_err(unfinished)? != lower(&journal.from) {
         return Err(match state_of(&journal).map_err(unfinished)? {
-            State::Foreign => give_up(store, root, &journal),
+            State::Foreign => leave_mixed(store, root, &journal),
             _ => unfinished("The save could not be put back yet.".into()),
         });
     }
     if store.get(&journal.before).is_some() {
         let _ = store.set_now(&journal.folder, journal.slot, &journal.before);
     }
+    flush(&journal.saves).map_err(unfinished)?;
     remove_journal(root).map_err(unfinished)?;
     Ok(Some(Recovered::Old))
 }
 
 /// Something else has written to the slot, probably the game. Its files win.
-fn give_up(store: &mut SaveStore, root: &Path, journal: &Journal) -> Failure {
-    let copied = read_slot(&journal.saves, journal.slot).and_then(|files| {
-        let draft = Draft {
-            folder: journal.folder.clone(),
-            slot: journal.slot,
-            made_at: chrono::Utc::now().timestamp(),
-            reason: SaveReason::Mixed,
-            info: save_folder::read_info(journal.slot, &files).unwrap_or_default(),
-            is_after_gap: false,
-            mods: None,
-        };
-        store.add(draft, &files)
-    });
-    let is_done = copied.and_then(|_| remove_journal(root));
+fn leave_mixed(store: &mut SaveStore, root: &Path, journal: &Journal) -> Failure {
+    let is_done = keep_mixed(store, journal).and_then(|()| remove_journal(root));
     match is_done {
         Ok(()) => Failure::Mixed(format!(
             "Something else wrote to slot {} while SnowMan was going back, so it may hold parts of two saves. Close the game and go back once more.",
@@ -298,6 +323,43 @@ fn give_up(store: &mut SaveStore, root: &Path, journal: &Journal) -> Failure {
         )),
         Err(error) => Failure::Unfinished(error),
     }
+}
+
+/// Stores what the slot holds now, half done as it is.
+fn keep_mixed(store: &mut SaveStore, journal: &Journal) -> Result<()> {
+    let files = read_slot(&journal.saves, journal.slot)?;
+    let draft = Draft {
+        folder: journal.folder.clone(),
+        slot: journal.slot,
+        made_at: chrono::Utc::now().timestamp(),
+        reason: SaveReason::Mixed,
+        info: save_folder::read_info(journal.slot, &files).unwrap_or_default(),
+        is_after_gap: false,
+        mods: None,
+    };
+    keep(store, draft, &files).map(drop)
+}
+
+/// A change that the player no longer waits for.
+#[derive(Debug)]
+pub struct GivenUp {
+    pub journal: Journal,
+    /// Why the slot was not copied, for the log. A lost folder or a full drive must not keep the player
+    /// from giving up.
+    pub problem: Option<String>,
+}
+
+/// Ends a change that [`recover`] cannot finish, and leaves the slot as it is. Returns `None` if there is
+/// none. Whoever calls this makes sure that the game is closed.
+pub fn give_up(store: &mut SaveStore, root: &Path) -> Result<Option<GivenUp>> {
+    let Some(journal) = journal(root)? else {
+        return Ok(None);
+    };
+    let stage = stage_of(&journal.saves);
+    let _tidy = Stage(&stage);
+    let problem = keep_mixed(store, &journal).err();
+    remove_journal(root)?;
+    Ok(Some(GivenUp { journal, problem }))
 }
 
 /// What the files of a slot are, seen from a journal.
@@ -344,6 +406,17 @@ impl Drop for Stage<'_> {
 
 fn stage_of(saves: &Path) -> PathBuf {
     saves.parent().unwrap_or(saves).join(STAGE)
+}
+
+/// Waits until the files that were moved and removed are on the disk. The save folder can be on another
+/// drive than the journal, so a power cut could otherwise undo them after the journal is gone.
+fn flush(saves: &Path) -> Result<()> {
+    let stage = stage_of(saves);
+    // Writing a new file through also writes what the drive noted before it.
+    fs::create_dir_all(&stage)
+        .and_then(|()| fs::File::create(stage.join("flush")))
+        .and_then(|file| file.sync_all())
+        .context(|| "The files of the save cannot be written to the disk")
 }
 
 /// Lays the files that differ ready, and makes sure that every file can be replaced.
@@ -456,13 +529,18 @@ fn fill(
 fn finish(store: &mut SaveStore, root: &Path, journal: &Journal, probe: Probe) -> Result<bool> {
     let mut all = read_removed(root);
     let removed = all.entry(journal.folder.clone()).or_default();
-    for (name, hash) in &journal.from {
-        if is_map_file(name) {
-            removed.insert(name.to_lowercase(), hash.clone());
-        }
+    for (name, hash) in journal.from.iter().filter(|(name, _)| is_map_file(name)) {
+        let hash = hash.clone();
+        removed.insert(name.to_lowercase(), RemovedFile { hash, save: None });
     }
     for name in journal.to.keys() {
         removed.remove(&name.to_lowercase());
+    }
+    for (_, file) in removed
+        .iter_mut()
+        .filter(|(name, _)| slot_of(name) == Some(journal.slot))
+    {
+        file.save = Some(save_hash(&journal.to));
     }
     write_removed(root, &all)?;
     if store.get(&journal.target).is_some() {
@@ -471,6 +549,7 @@ fn finish(store: &mut SaveStore, root: &Path, journal: &Journal, probe: Probe) -
     if !probe(Step::Remembered) {
         return Ok(false);
     }
+    flush(&journal.saves)?;
     remove_journal(root)?;
     Ok(true)
 }
@@ -493,9 +572,51 @@ fn write_json(root: &Path, name: &str, value: &impl Serialize) -> Result<()> {
         .context(|| "Cannot save the record")
 }
 
-/// Map files that were removed by going back, with their contents, by save folder. Steam downloads them
-/// again at the next start of the game.
-type Removed = BTreeMap<String, Hashes>;
+/// Stands for the hash of a `CompleteSave` that is not there.
+const NO_SAVE: &str = "none";
+
+/// The hash of the `CompleteSave` among the files of a slot.
+fn save_hash(files: &Hashes) -> String {
+    let save = files.iter().find(|(name, _)| !is_map_file(name));
+    save.map_or(NO_SAVE.into(), |(_, hash)| hash.clone())
+}
+
+/// A map file that was removed by going back.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(from = "RemovedEntry")]
+struct RemovedFile {
+    hash: String,
+    /// Hash of the `CompleteSave` that lacks this file. Beside any other one it is no leftover. `None` if
+    /// that was not noted.
+    save: Option<String>,
+}
+
+/// As it is written in `removed.json`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RemovedEntry {
+    /// Before the saves were noted.
+    Hash(String),
+    File {
+        hash: String,
+        save: Option<String>,
+    },
+}
+
+impl From<RemovedEntry> for RemovedFile {
+    fn from(entry: RemovedEntry) -> Self {
+        let (hash, save) = match entry {
+            RemovedEntry::Hash(hash) => (hash, None),
+            RemovedEntry::File { hash, save } => (hash, save),
+        };
+        Self { hash, save }
+    }
+}
+
+type RemovedFiles = BTreeMap<String, RemovedFile>;
+
+/// The removed files by save folder. Steam downloads them again at the next start of the game.
+type Removed = BTreeMap<String, RemovedFiles>;
 
 fn read_removed(root: &Path) -> Removed {
     let bytes = fs::read(root.join(REMOVED)).unwrap_or_default();
@@ -514,34 +635,97 @@ fn write_removed(root: &Path, all: &Removed) -> Result<()> {
     write_json(root, REMOVED, &all)
 }
 
-/// The removed files of a folder that are there again with the same contents.
-pub fn returned_files(root: &Path, folder: &str, saves: &Path) -> Hashes {
-    let removed = read_removed(root).remove(folder).unwrap_or_default();
-    let is_back = |name: &str, hash: &str| {
-        fs::read(saves.join(name)).is_ok_and(|bytes| save_folder::hash(&bytes) == hash)
+/// Slots that hold another save than the one that is known to lack the removed files. The player has chosen
+/// the files of the cloud, unpacked a zip, or played without SnowMan. The maps can belong to that save.
+fn slots_with_another_save(removed: &RemovedFiles, saves: &Path) -> Result<BTreeSet<u8>> {
+    let mut current: BTreeMap<String, String> = BTreeMap::new();
+    let mut slots = BTreeSet::new();
+    for (map, file) in removed {
+        let (Some(save), Some(slot), Some(name)) = (&file.save, slot_of(map), save_of_map(map))
+        else {
+            continue;
+        };
+        if !current.contains_key(&name) {
+            let hash = match fs::read(saves.join(&name)) {
+                Ok(bytes) => save_folder::hash(&bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => NO_SAVE.into(),
+                Err(error) => return Err(format!("{name} cannot be read: {error}")),
+            };
+            current.insert(name.clone(), hash);
+        }
+        if current[&name] != *save {
+            slots.insert(slot);
+        }
+    }
+    Ok(slots)
+}
+
+/// Notes that the game has saved a slot again without the removed files. Steam can bring them back at
+/// every start, and they do not belong to this save either.
+pub fn note_played_on(
+    root: &Path,
+    folder: &str,
+    saves: &Path,
+    slot: u8,
+    files: &Hashes,
+) -> Result<()> {
+    let mut all = read_removed(root);
+    let Some(removed) = all.get_mut(folder) else {
+        return Ok(());
     };
+    let save = save_hash(files);
+    let mut has_changed = false;
+    for (name, file) in removed.iter_mut() {
+        let is_missing = slot_of(name) == Some(slot) && !saves.join(name).exists();
+        if is_missing && file.save.as_ref() != Some(&save) {
+            file.save = Some(save.clone());
+            has_changed = true;
+        }
+    }
+    if has_changed {
+        write_removed(root, &all)?;
+    }
+    Ok(())
+}
+
+/// The removed files of a folder that are there again with the same contents, although the save beside
+/// them does not have them.
+pub fn returned_files(root: &Path, folder: &str, saves: &Path) -> Hashes {
+    let mut removed = read_removed(root).remove(folder).unwrap_or_default();
+    removed.retain(|name, file| {
+        fs::read(saves.join(name)).is_ok_and(|bytes| save_folder::hash(&bytes) == file.hash)
+    });
+    // If in doubt, nothing is left out of a copy.
+    let Ok(others) = slots_with_another_save(&removed, saves) else {
+        return Hashes::new();
+    };
+    let is_leftover = |name: &str| slot_of(name).is_none_or(|slot| !others.contains(&slot));
     removed
         .into_iter()
-        .filter(|(name, hash)| is_back(name, hash))
+        .filter(|(name, _)| is_leftover(name))
+        .map(|(name, file)| (name, file.hash))
         .collect()
 }
 
 /// Removes the files that Steam brought back. Those with other contents were written by the game, and are
-/// never touched again. Returns the names of the removed ones.
+/// never touched again, and neither are those of a slot that holds another save now. Returns the names of
+/// the removed ones.
 pub fn remove_returned_files(root: &Path, folder: &str, saves: &Path) -> Result<Vec<String>> {
     let mut all = read_removed(root);
     let Some(removed) = all.get_mut(folder) else {
         return Ok(Vec::new());
     };
     let before = removed.len();
+    let others = slots_with_another_save(removed, saves)?;
+    removed.retain(|name, _| slot_of(name).is_none_or(|slot| !others.contains(&slot)));
     let mut gone = Vec::new();
     let mut error = None;
-    removed.retain(|name, hash| {
+    removed.retain(|name, file| {
         let path = saves.join(name);
         let Ok(bytes) = fs::read(&path) else {
             return true;
         };
-        if save_folder::hash(&bytes) != *hash {
+        if save_folder::hash(&bytes) != file.hash {
             return false;
         }
         clear_read_only(&path);
@@ -557,12 +741,16 @@ pub fn remove_returned_files(root: &Path, folder: &str, saves: &Path) -> Result<
     error.map_or(Ok(gone), Err)
 }
 
-/// Accepts what is there now, because it is too late to remove anything.
+/// Accepts what is there now, because it is too late to remove anything: the game has read or written it.
+/// Cheap enough to be called again and again while the game runs.
 pub fn accept_returned_files(root: &Path, folder: &str, saves: &Path) -> Result<()> {
-    let returned = returned_files(root, folder, saves);
     let mut all = read_removed(root);
-    if let Some(removed) = all.get_mut(folder).filter(|_| !returned.is_empty()) {
-        removed.retain(|name, _| !returned.contains_key(name));
+    let Some(removed) = all.get_mut(folder) else {
+        return Ok(());
+    };
+    let before = removed.len();
+    removed.retain(|name, _| !saves.join(name).exists());
+    if removed.len() != before {
         write_removed(root, &all)?;
     }
     Ok(())

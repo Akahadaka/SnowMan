@@ -64,10 +64,11 @@ async function setUp(
     .on('get_state', () => state)
     .on('list_saves', () => list)
     .on('saves_status', () => createTestStatus(1))
-    .on('go_back_to_save', () => createTestStatus(2));
-  for (const name of ['keep_last_save', 'name_save_copy', 'delete_save_copy'] as const) {
-    backend.on(name, () => null);
-  }
+    .on('go_back_to_save', () => createTestStatus(2))
+    .on('give_up_going_back', () => null)
+    .on('copy_last_save', () => 'newest')
+    .on('name_save_copy', () => null)
+    .on('delete_save_copy', () => null);
   const app = createStore(AppStateStore, backend).store;
   await app.load();
   const { store: saves } = createStore(SavesStore, backend, [
@@ -288,23 +289,98 @@ describe('the Saves page', () => {
   it('keeps the last save of the slot that is shown', async () => {
     const { backend, page, prompts } = await setUp();
     const kept = page['keepLast']();
+    await settle();
+    expect(backend.callsTo('copy_last_save')).toEqual([{ folderId: 'steam-7', slot: 2 }]);
     expect(prompts.request()?.title).toContain('slot 2');
     expect(prompts.request()?.input?.value).toMatch(/^Black River, .*16:47$/);
     prompts.request()?.answer('Mine');
     await kept;
-    expect(backend.callsTo('keep_last_save')).toEqual([
-      { folderId: 'steam-7', slot: 2, name: 'Mine' },
-    ]);
+    expect(backend.callsTo('name_save_copy')).toEqual([{ id: 'newest', name: 'Mine' }]);
   });
 
-  it('keeps the save that it asked about, also if another game is shown meanwhile', async () => {
+  it('names the save that it copied, not one that the game makes later', async () => {
     const { backend, page, prompts, saves } = await setUp();
+    const copied = { ...newest, id: 'copied', madeAt: localTime(28, 16, 48) };
+    backend
+      .on('copy_last_save', () => 'copied')
+      .on('list_saves', () => createTestSaves([copied, { ...newest, isInFolder: false }]));
     const kept = page['keepLast']();
+    await settle();
+    expect(prompts.request()?.input?.value).toMatch(/16:48$/);
+    // Another game can be shown too by the time the player answers.
     backend.on('list_saves', () => createTestSaves([], { folderId: epicSaves.id }));
     await saves.refresh();
     prompts.request()?.answer('Mine');
     await kept;
-    expect(backend.callsTo('keep_last_save')).toMatchObject([{ folderId: steamSaves.id }]);
+    expect(backend.callsTo('name_save_copy')).toEqual([{ id: 'copied', name: 'Mine' }]);
+  });
+
+  it('suggests the name that the last save has already', async () => {
+    const { page, prompts } = await setUp(createTestSaves([{ ...newest, name: 'Bridge' }]));
+    void page['keepLast']();
+    await settle();
+    expect(prompts.request()?.input?.value).toBe('Bridge');
+  });
+
+  it('names nothing if the player backs out or the save cannot be copied', async () => {
+    const { backend, page, prompts } = await setUp();
+    const kept = page['keepLast']();
+    await settle();
+    prompts.request()?.answer(null);
+    await kept;
+    backend.on('copy_last_save', () => Promise.reject('No.'));
+    await page['keepLast']();
+    expect(prompts.request()).toBeNull();
+    expect(backend.callsTo('name_save_copy')).toEqual([]);
+  });
+
+  it('shows that it waits until the game has saved', async () => {
+    const { backend, page, prompts } = await setUp();
+    const copied = deferred<string>();
+    backend.on('copy_last_save', () => copied.promise);
+    const kept = page['keepLast']();
+    expect(page['isKeeping']()).toBe(true);
+    expect(pageHtml).toMatch(
+      /\[attr\.aria-disabled\]="isKeeping\(\)"[^>]*\(click\)="keepLast\(\)"/,
+    );
+    expect(pageHtml).toContain('Copying…');
+    copied.resolve('newest');
+    await settle();
+    expect(page['isKeeping']()).toBe(false);
+    prompts.request()?.answer(null);
+    await kept;
+  });
+
+  it.each([
+    ['another question is open', (page: SavesPageComponent) => void page['nameCopy'](older)],
+    ['the page is closed', (page: SavesPageComponent) => page.ngOnDestroy()],
+    [
+      'another game is shown',
+      (page: SavesPageComponent, backend: TestBridge) => {
+        backend.on('list_saves', () => createTestSaves([], { folderId: epicSaves.id }));
+        void page['selectFolder']({ value: epicSaves.id } as HTMLSelectElement);
+      },
+    ],
+  ])('does not ask for a name late if %s', async (_, happen) => {
+    const { backend, page, prompts } = await setUp();
+    const notify = vi.spyOn(page['notifications'], 'info');
+    const copied = deferred<string>();
+    backend.on('copy_last_save', () => copied.promise);
+    const kept = page['keepLast']();
+    happen(page, backend);
+    const open = prompts.request();
+    copied.resolve('newest');
+    await settle();
+    expect(prompts.request()).toBe(open);
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('slot 2'));
+    open?.answer(null);
+    await kept;
+    expect(backend.callsTo('name_save_copy')).toEqual([]);
+  });
+
+  it('does not say why saves in between are missing, as it cannot know', () => {
+    expect(rowHtml).toContain('Saves in between were not copied');
+    expect(rowHtml).not.toContain('SnowMan was closed');
   });
 
   it('does not ask for a name while copying is off, unless the last save is stored', async () => {
@@ -312,9 +388,11 @@ describe('the Saves page', () => {
     const off = createTestState([], { settings: { ...settings, copySaves: false } });
     const missing = await setUp(createTestSaves([older]), off);
     await missing.page['keepLast']();
+    expect(missing.backend.callsTo('copy_last_save')).toEqual([]);
     expect(missing.prompts.request()).toBeNull();
     const stored = await setUp(undefined, off);
     void stored.page['keepLast']();
+    await settle();
     expect(stored.prompts.request()?.title).toContain('slot 2');
   });
 
@@ -369,6 +447,34 @@ describe('going back in the sidebar', () => {
     expect(panelSource).toContain('(click)="saves.dismissNotice()"');
   });
 
+  it('leaves a slot as it is only while that is repaired, and after a yes', async () => {
+    const { backend, prompts, providers } = await setUp();
+    const panel = createStore(GoingBackPanelComponent, backend, providers).store;
+    expect(panelSource).toMatch(
+      /@if \(goingBack\.phase === 'recovering'\)[^}]*\(click\)="giveUp\(goingBack\.slot\)"[^}]*Leave it as it is…/,
+    );
+    const recovering = createTestStatus(5, { goingBack: { ...working, phase: 'recovering' } });
+    backend.emit('saves-changed', recovering);
+
+    const refused = panel['giveUp'](2);
+    expect(prompts.request()?.message).toContain('parts of two saves');
+    prompts.request()?.answer(null);
+    await refused;
+    expect(backend.callsTo('give_up_going_back')).toHaveLength(0);
+
+    const accepted = panel['giveUp'](2);
+    prompts.request()?.answer('');
+    await accepted;
+    expect(backend.callsTo('give_up_going_back')).toHaveLength(1);
+
+    // SnowMan finished the repair while the question was open.
+    const late = panel['giveUp'](2);
+    backend.emit('saves-changed', createTestStatus(6));
+    prompts.request()?.answer('');
+    await late;
+    expect(backend.callsTo('give_up_going_back')).toHaveLength(1);
+  });
+
   it('says that SnowMan has to run when the game starts', () => {
     expect(panelSource).toContain('Keep SnowMan open when you start the game.');
     expect(helpHtml).toContain('keep SnowMan open when you start the game');
@@ -388,6 +494,10 @@ describe('going back in the sidebar', () => {
       canStartVanilla: false,
       message: 'SnowMan is going back to a save. Wait until that is done.',
     });
+    // It can be about the saves of a game that is no longer in the list. The backend knows.
+    const recovering = { ...working, phase: 'recovering' } as const;
+    backend.emit('saves-changed', createTestStatus(7, { goingBack: recovering }));
+    expect(sidebar['readiness']()?.canStartModded).toBe(true);
   });
 
   it('does not block a game that may be another one', async () => {
@@ -440,5 +550,15 @@ describe('Settings and Help', () => {
   it('explain how to go back', () => {
     expect(helpHtml).toContain('Going back to an earlier save');
     expect(helpHtml).toContain('close the window');
+    expect(helpHtml).toContain('Leave it as it is');
+  });
+
+  it('do not promise that every save is kept for ever', () => {
+    for (const html of [settingsHtml, helpHtml]) {
+      expect(html.replace(/\s+/g, ' ')).toContain(
+        'Of older saves only some are kept; a save that you name always stays.',
+      );
+    }
+    expect(settingsHtml).not.toMatch(/go back to each of\s+them/);
   });
 });

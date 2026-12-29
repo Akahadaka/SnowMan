@@ -35,6 +35,21 @@ export function askGoingBack(
   };
 }
 
+/** The question before leaving a slot as it is that SnowMan has not finished changing. */
+export function askGivingUp(slot: number): ConfirmOptions {
+  const name = slot ? `slot ${slot}` : 'the save';
+  return {
+    title: `Leave ${name} as it is?`,
+    message: [
+      `SnowMan was interrupted while it changed ${name}. If you leave it as it is, it may hold parts of two saves. The game may then not load it, or show trucks and cargo in the wrong place.`,
+      'If SnowMan can still finish by itself, it is better to wait.',
+      'Afterwards, go back to a good save on the Saves page before you play.',
+    ].join('\n\n'),
+    confirmLabel: 'Leave it as it is',
+    isDangerous: true,
+  };
+}
+
 export function describeGoingBack({ phase, slot, madeAt }: GoingBack, now: number): string {
   return phase === 'recovering'
     ? `Repairing ${nameRepaired(slot)}`
@@ -44,17 +59,10 @@ export function describeGoingBack({ phase, slot, madeAt }: GoingBack, now: numbe
 /** Why no other save can be chosen meanwhile. */
 export function describeBlocked(goingBack: GoingBack, now: number): string {
   if (goingBack.phase === 'recovering') {
-    return `SnowMan is repairing ${nameRepaired(goingBack.slot)}. You can go back to a save when that is done.`;
+    return `SnowMan is repairing ${nameRepaired(goingBack.slot)}. You can go back to a save when that is done. If it cannot be done, choose “Leave it as it is…” in the sidebar.`;
   }
   const way = goingBack.canCancel ? ', or cancel it in the sidebar' : '';
   return `${describeGoingBack(goingBack, now)}. To choose another save, wait until that is done${way}.`;
-}
-
-/** Why the game cannot be started meanwhile. */
-export function describeLaunchBlock({ phase, slot }: GoingBack): string {
-  return phase === 'recovering'
-    ? `SnowMan is repairing ${nameRepaired(slot)}. Wait until that is done.`
-    : 'SnowMan is going back to a save. Wait until that is done.';
 }
 
 /** The slot is 0 if SnowMan cannot tell which one it was. */

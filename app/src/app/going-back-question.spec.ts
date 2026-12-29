@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { createTestCopy, createTestSaves, epicSaves, localTime } from './backend.test-saves';
 import type { SaveCopy, SaveList } from './backend.types';
 import {
+  askGivingUp,
   askGoingBack,
   describeBlocked,
   describeGoingBack,
-  describeLaunchBlock,
 } from './going-back-question';
 
 const now = localTime(28, 16, 50);
@@ -128,9 +128,18 @@ describe('while it goes back', () => {
     const recovering = { ...goingBack, phase: 'recovering', canCancel: false } as const;
     expect(describeGoingBack(recovering, now)).toBe('Repairing slot 2');
     expect(describeBlocked(recovering, now)).toContain('repairing slot 2');
-    expect(describeLaunchBlock(recovering)).toContain('repairing slot 2');
+    expect(describeBlocked(recovering, now)).toContain('“Leave it as it is…” in the sidebar');
     const unknown = { ...recovering, slot: 0 };
     expect(describeGoingBack(unknown, now)).toBe('Repairing a save');
     expect(describeBlocked(unknown, now)).toContain('SnowMan is repairing a save.');
+  });
+
+  it('warns before it leaves a slot half changed', () => {
+    const question = askGivingUp(2);
+    expect(question.title).toBe('Leave slot 2 as it is?');
+    expect(question.message).toContain('may hold parts of two saves');
+    expect(question.message).toContain('go back to a good save');
+    expect(question.isDangerous).toBe(true);
+    expect(askGivingUp(0).title).toBe('Leave the save as it is?');
   });
 });

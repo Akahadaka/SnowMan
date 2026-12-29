@@ -82,6 +82,22 @@ fn a_damaged_stored_file_is_replaced_by_a_good_one() {
 }
 
 #[test]
+fn a_new_copy_repairs_a_stored_file_that_was_damaged_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SaveStore::open(dir.path());
+    let id = store
+        .add(draft(START), &files(&[("sts_level_x.cfg", "map")]))
+        .unwrap();
+    let path = crate::archive::walk(&dir.path().join("files")).unwrap();
+    std::fs::write(&path[0], "damaged").unwrap();
+    let mut store = SaveStore::open(dir.path());
+    let next = files(&[("CompleteSave.cfg", "b"), ("sts_level_x.cfg", "map")]);
+    let next_id = store.add(draft(START), &next).unwrap();
+    assert_eq!(store.read(&next_id).unwrap(), next);
+    assert!(store.read(&id).is_ok());
+}
+
+#[test]
 fn deleting_leaves_what_others_need() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = SaveStore::open(dir.path());
@@ -226,6 +242,36 @@ fn keeps_the_last_save_before_mods_changed_and_before_going_back() {
     assert!(store.get(&undo).is_some());
     assert!(store.get(&before[5]).is_none());
     assert!(store.get(&after[5]).is_none());
+}
+
+#[test]
+fn keeps_what_the_player_went_back_from_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SaveStore::open(dir.path());
+    let old = play(&mut store, START, 20, 10, &[]);
+    // The one that was left last is the older copy.
+    store.mark_left(&old[7], START + 300).unwrap();
+    store.mark_left(&old[3], START + 400).unwrap();
+    play(&mut store, START + 1000, 150, 10, &[]);
+    let mut store = SaveStore::open(dir.path());
+    store.tidy(u64::MAX, &[]);
+    assert!(store.get(&old[3]).is_some());
+    assert!(store.get(&old[7]).is_none());
+}
+
+#[test]
+fn a_list_from_before_the_mark_can_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SaveStore::open(dir.path());
+    let id = store
+        .add(draft(START), &files(&[("CompleteSave.cfg", "a")]))
+        .unwrap();
+    let path = store.list(&id);
+    let bytes = std::fs::read(&path).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("leftAt").is_some());
+    std::fs::write(&path, json.to_string()).unwrap();
+    assert!(SaveStore::open(dir.path()).get(&id).is_some());
 }
 
 #[test]

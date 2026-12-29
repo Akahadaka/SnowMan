@@ -70,6 +70,11 @@ impl Unattended {
         self.waits_until = new.waits_until.or(self.waits_until);
     }
 
+    /// The player has switched starting with Windows on or off.
+    pub fn set_stay(&mut self, must_stay: bool) {
+        self.must_stay = must_stay;
+    }
+
     /// Asked every few seconds.
     pub fn may_quit(&mut self, need: Need, now: Instant) -> bool {
         // Not for saves: those that are not stored yet are copied right after the start.
@@ -89,51 +94,116 @@ pub fn steam_launch_option(program: &Path) -> String {
     format!("cmd /c (if exist \"{program}\" start \"\" \"{program}\" {BACKGROUND}) & %command%")
 }
 
-#[cfg(windows)]
-const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-/// The uninstaller removes it by this name too, see `installer-hooks.nsh`.
+/// Under this name in the registry. The uninstaller knows it too, see `installer-hooks.nsh`.
 const RUN_NAME: &str = "SnowMan";
+/// Exists for as long as the player wants SnowMan to start with Windows. The uninstaller knows the name.
+const WISH: &str = "start-with-windows";
 
 fn run_command(program: &Path) -> String {
     format!("\"{}\" {BACKGROUND} {STAY}", program.display())
 }
 
-#[cfg(windows)]
-pub fn is_started_with_windows() -> bool {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(RUN)
-        .and_then(|key| key.get_value::<String, _>(RUN_NAME))
-        .is_ok()
+/// Has Windows start SnowMan when the player signs in.
+pub struct WindowsStart {
+    /// Keys of the current user in the registry.
+    run: String,
+    /// Where Windows notes what the player has switched off in Task Manager or in Settings.
+    approved: String,
+    wish: PathBuf,
 }
 
-#[cfg(windows)]
-pub fn start_with_windows(program: &Path, is_wanted: bool) -> Result<()> {
-    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(RUN)
-        .context(|| "Windows does not allow the change")?;
-    if is_wanted {
-        return key
-            .set_value(RUN_NAME, &run_command(program))
-            .context(|| "Windows does not allow the change");
+impl WindowsStart {
+    pub fn new(data: &Path) -> Self {
+        let key = |name: &str| format!("Software\\Microsoft\\Windows\\CurrentVersion\\{name}");
+        Self {
+            run: key("Run"),
+            approved: key("Explorer\\StartupApproved\\Run"),
+            wish: data.join(WISH),
+        }
     }
-    match key.delete_value(RUN_NAME) {
+}
+
+const NOT_ALLOWED: &str = "Windows does not allow the change";
+
+/// That there is nothing to remove is fine.
+fn unless_missing(result: std::io::Result<()>) -> Result<()> {
+    match result {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error).context(|| "Windows does not allow the change")
+            Err(error).context(|| NOT_ALLOWED)
         }
         _ => Ok(()),
     }
 }
 
-#[cfg(not(windows))]
-pub fn is_started_with_windows() -> bool {
-    false
+#[cfg(windows)]
+impl WindowsStart {
+    fn open(&self, key: &str) -> std::io::Result<winreg::RegKey> {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+        winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(key, KEY_READ | KEY_WRITE)
+    }
+
+    fn has_entry(&self) -> bool {
+        let command = self.open(&self.run);
+        command.and_then(|key| key.get_raw_value(RUN_NAME)).is_ok()
+    }
+
+    /// Whether Windows will do it: there is an entry, and the player has not switched that off in Windows.
+    pub fn is_on(&self) -> bool {
+        let mark = self.open(&self.approved);
+        let mark = mark.and_then(|key| key.get_raw_value(RUN_NAME));
+        // Windows writes an even first byte for on, and an odd one for off.
+        let is_off = mark.is_ok_and(|mark| mark.bytes.first().is_some_and(|byte| byte % 2 == 1));
+        self.has_entry() && !is_off
+    }
+
+    pub fn set(&self, program: &Path, is_wanted: bool) -> Result<()> {
+        if is_wanted {
+            self.write_entry(program)?;
+            // What the player chooses here replaces an earlier choice in Windows.
+            unless_missing(
+                self.open(&self.approved)
+                    .and_then(|key| key.delete_value(RUN_NAME)),
+            )?;
+            return std::fs::write(&self.wish, "").context(|| "The setting cannot be saved");
+        }
+        // First, so that the entry cannot come back.
+        unless_missing(std::fs::remove_file(&self.wish))?;
+        unless_missing(
+            self.open(&self.run)
+                .and_then(|key| key.delete_value(RUN_NAME)),
+        )
+    }
+
+    /// Writes the entry again if it is wanted but gone: the setup of a new version uninstalls the old one
+    /// first. A choice that the player has made in Windows is stored apart from it, and still counts.
+    pub fn renew(&self, program: &Path) -> Result<()> {
+        if !self.wish.exists() || self.has_entry() {
+            return Ok(());
+        }
+        self.write_entry(program)
+    }
+
+    fn write_entry(&self, program: &Path) -> Result<()> {
+        winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .create_subkey(&self.run)
+            .and_then(|(key, _)| key.set_value(RUN_NAME, &run_command(program)))
+            .context(|| NOT_ALLOWED)
+    }
 }
 
 #[cfg(not(windows))]
-pub fn start_with_windows(_program: &Path, _is_wanted: bool) -> Result<()> {
-    Err("Only Windows can do this.".into())
+impl WindowsStart {
+    pub fn is_on(&self) -> bool {
+        false
+    }
+
+    pub fn set(&self, _program: &Path, _is_wanted: bool) -> Result<()> {
+        Err("Only Windows can do this.".into())
+    }
+
+    pub fn renew(&self, _program: &Path) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -216,6 +286,112 @@ mod tests {
         let mut stays = Unattended::new(&read(&[BACKGROUND, STAY]), now);
         assert!(!stays.may_quit(GAME, now));
         assert!(!stays.may_quit(NOTHING, now + WAIT_FOR_GAME * 100));
+    }
+
+    #[test]
+    fn switching_the_start_with_windows_off_counts_at_once() {
+        let now = Instant::now();
+        let mut stays = Unattended::new(&read(&[BACKGROUND, STAY]), now);
+        stays.set_stay(false);
+        assert!(!stays.may_quit(GAME, now), "not in the middle of a game");
+        assert!(stays.may_quit(NOTHING, now));
+        stays.set_stay(true);
+        assert!(!stays.may_quit(NOTHING, now));
+    }
+
+    /// Keys of the test's own, never those that Windows reads.
+    struct TestKeys {
+        root: String,
+        dir: tempfile::TempDir,
+    }
+
+    impl TestKeys {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let name = dir.path().file_name().unwrap().to_string_lossy();
+            let root = format!("Software\\SnowMan test {name}");
+            Self { root, dir }
+        }
+
+        fn start(&self) -> WindowsStart {
+            WindowsStart {
+                run: format!("{}\\Run", self.root),
+                approved: format!("{}\\Approved", self.root),
+                wish: self.dir.path().join(WISH),
+            }
+        }
+
+        fn key(&self, name: &str) -> winreg::RegKey {
+            let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+            let path = format!("{}\\{name}", self.root);
+            user.create_subkey(path).unwrap().0
+        }
+
+        /// What Task Manager does.
+        fn approve(&self, first_byte: u8) {
+            let mut bytes = vec![0; 12];
+            bytes[0] = first_byte;
+            let vtype = winreg::enums::REG_BINARY;
+            let value = winreg::RegValue { bytes, vtype };
+            self.key("Approved")
+                .set_raw_value(RUN_NAME, &value)
+                .unwrap();
+        }
+
+        fn command(&self) -> Option<String> {
+            self.key("Run").get_value(RUN_NAME).ok()
+        }
+
+        /// What the uninstaller does, also when it only makes room for a new version.
+        fn uninstall(&self) {
+            self.key("Run").delete_value(RUN_NAME).unwrap();
+        }
+    }
+
+    impl Drop for TestKeys {
+        fn drop(&mut self) {
+            let user = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+            let _ = user.delete_subkey_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn the_start_with_windows_outlives_an_update() {
+        let keys = TestKeys::new();
+        let start = keys.start();
+        let program = Path::new("C:\\SnowMan.exe");
+        start.renew(program).unwrap();
+        assert!(!start.is_on(), "nobody has asked for it");
+        start.set(program, true).unwrap();
+        assert!(start.is_on());
+        keys.uninstall();
+        assert!(!start.is_on());
+        // It can be installed somewhere else.
+        let program = Path::new("D:\\SnowMan.exe");
+        start.renew(program).unwrap();
+        assert_eq!(keys.command(), Some(run_command(program)));
+        start.set(program, false).unwrap();
+        start.set(program, false).unwrap();
+        start.renew(program).unwrap();
+        assert!(!start.is_on() && keys.command().is_none());
+    }
+
+    #[test]
+    fn a_start_that_was_switched_off_in_windows_stays_off() {
+        let keys = TestKeys::new();
+        let start = keys.start();
+        let program = Path::new("C:\\SnowMan.exe");
+        start.set(program, true).unwrap();
+        keys.approve(2);
+        assert!(start.is_on());
+        keys.approve(3);
+        assert!(!start.is_on());
+        keys.uninstall();
+        start.renew(program).unwrap();
+        assert!(!start.is_on(), "the player's choice in Windows counts");
+        // Until the player chooses again, in SnowMan.
+        start.set(program, true).unwrap();
+        assert!(start.is_on());
     }
 
     #[test]

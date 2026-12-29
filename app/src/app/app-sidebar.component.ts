@@ -2,7 +2,6 @@ import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/c
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import { AppStateStore } from './app-state.store';
 import { capitalise } from './display-format';
-import { describeLaunchBlock } from './going-back-question';
 import { GoingBackPanelComponent } from './going-back-panel.component';
 import { describeInstallation } from './installations';
 import { IconComponent, type IconName } from './icon.component';
@@ -61,18 +60,21 @@ export class AppSidebarComponent {
 
   /**
    * A game cannot be started while SnowMan changes its saves. With several games, nothing here says
-   * which one that is. Then the backend refuses the wrong one.
+   * which one that is, and a repair can be about one that is no longer in the list. Then the backend
+   * refuses the wrong one.
    */
   protected readonly readiness = computed((): LaunchReadiness | null => {
     const readiness = this.store.launchReadiness();
     const goingBack = this.saves.goingBack();
     const isBlocked =
-      goingBack && goingBack.phase !== 'waitingForGame' && this.store.installations().length === 1;
+      goingBack &&
+      !['waitingForGame', 'recovering'].includes(goingBack.phase) &&
+      this.store.installations().length === 1;
     return isBlocked && readiness?.canStartVanilla
       ? {
           canStartModded: false,
           canStartVanilla: false,
-          message: describeLaunchBlock(goingBack),
+          message: 'SnowMan is going back to a save. Wait until that is done.',
           needsSettings: false,
         }
       : readiness;

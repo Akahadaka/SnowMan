@@ -62,6 +62,9 @@ pub struct StoredCopy {
     pub is_after_gap: bool,
     /// `None` if nobody knows. Empty without mods.
     pub mods: Option<Vec<PlayedMod>>,
+    /// Unix seconds of when the player last went back from this to another copy.
+    #[serde(default)]
+    pub left_at: Option<i64>,
 }
 
 /// What there is to say about a copy that is about to be stored.
@@ -84,6 +87,8 @@ pub struct SaveStore {
     is_incomplete: bool,
     /// What each stored file takes, as far as it was needed yet.
     sizes: HashMap<String, u64>,
+    /// Stored files that were read or written since SnowMan started, so that they are not read for every copy.
+    checked: HashSet<String>,
 }
 
 fn stored_file(root: &Path, hash: &str) -> PathBuf {
@@ -118,6 +123,7 @@ impl SaveStore {
             now: BTreeMap::new(),
             is_incomplete: false,
             sizes: HashMap::new(),
+            checked: HashSet::new(),
         };
         if let Ok(bytes) = fs::read(root.join("now.json")) {
             store.now = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -213,9 +219,11 @@ impl SaveStore {
             .context(|| "Cannot create the folder for saves")?;
         let hashes = hashes(files);
         for (name, bytes) in files {
-            let path = self.file(&hashes[name]);
-            let is_there = if must_verify {
-                self.load(&hashes[name]).is_ok()
+            let hash = &hashes[name];
+            let path = self.file(hash);
+            // One damaged file would spoil every copy that shares it, and the right contents are here.
+            let is_there = if must_verify || !self.checked.contains(hash) {
+                self.load(hash).is_ok()
             } else {
                 path.is_file()
             };
@@ -224,6 +232,7 @@ impl SaveStore {
                 fs::create_dir_all(folder).context(|| "Cannot create the folder for saves")?;
                 write_safely(&path, &pack(bytes)?)?;
             }
+            self.checked.insert(hash.clone());
         }
         let copy = StoredCopy {
             id: self.new_id(),
@@ -237,6 +246,7 @@ impl SaveStore {
             info: draft.info,
             is_after_gap: draft.is_after_gap,
             mods: draft.mods,
+            left_at: None,
         };
         self.save_list(&copy)?;
         let (id, folder, slot) = (copy.id.clone(), copy.folder.clone(), copy.slot);
@@ -285,6 +295,15 @@ impl SaveStore {
         Ok(())
     }
 
+    /// Notes that the player goes back from this copy to another one.
+    pub fn mark_left(&mut self, id: &str, at: i64) -> Result<()> {
+        let mut copy = self.get(id).ok_or(GONE)?.clone();
+        copy.left_at = Some(at);
+        self.save_list(&copy)?;
+        self.copies.insert(copy.id.clone(), copy);
+        Ok(())
+    }
+
     pub fn delete(&mut self, id: &str) -> Result<()> {
         let files = self.forget(id)?;
         self.delete_unused(files);
@@ -325,6 +344,7 @@ impl SaveStore {
         for hash in files {
             let _ = fs::remove_file(self.file(&hash));
             self.sizes.remove(&hash);
+            self.checked.remove(&hash);
         }
     }
 
@@ -421,6 +441,9 @@ impl SaveStore {
             for reason in [SaveReason::BeforeGoingBack, SaveReason::Mixed] {
                 always.extend(copies.iter().find(|c| c.reason == reason).map(|c| &*c.id));
             }
+            // What the slot held before going back had mostly been copied already, for another reason.
+            let left = copies.iter().filter(|c| c.left_at.is_some());
+            always.extend(left.max_by_key(|c| c.left_at).map(|c| &*c.id));
             let mut day = None;
             let mut day_number = 0;
             let mut step = None;

@@ -145,6 +145,7 @@ mod tests {
             previous: Some(previous.to_string()).filter(|p| !p.is_empty()),
             is_after_gap: false,
             mods,
+            left_at: None,
         }
     }
 

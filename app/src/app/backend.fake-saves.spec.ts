@@ -109,10 +109,49 @@ describe('the saves of the development fake', () => {
   it('can be kept, named and deleted', async () => {
     const { invoke, list } = await start('');
     const first = await list();
-    await invoke('keep_last_save', { folderId: first.folderId, slot: 2, name: 'Mine' });
+    const id = await invoke('copy_last_save', { folderId: first.folderId, slot: 2 });
+    expect(slotTwo(await list()).find((copy) => copy.isInFolder)).toMatchObject({ id, name: '' });
+    await invoke('name_save_copy', { id, name: 'Mine' });
     expect(slotTwo(await list()).find((copy) => copy.isInFolder)?.name).toBe('Mine');
     await invoke('delete_save_copy', { id: first.copies[1].id });
     expect((await list()).copies).toHaveLength(first.copies.length - 1);
+  });
+
+  it('can be started only while their game is the active one', async () => {
+    const { invoke, list, statuses } = await start('two');
+    await invoke('go_back_to_save', { id: slotTwo(await list())[3].id });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(statuses.at(-1)?.notice?.canStart).toBe(true);
+    const { activeInstallationId, installations } = await invoke('get_state');
+    const other = installations.find((game) => game.id !== activeInstallationId);
+    await invoke('select_installation', { id: other?.id ?? '' });
+    expect(statuses.at(-1)?.notice).toMatchObject({ isError: false, canStart: false });
+    await invoke('select_installation', { id: activeInstallationId });
+    expect(statuses.at(-1)?.notice?.canStart).toBe(true);
+  });
+
+  it.each(['recovering', 'stuck'])('can be left as they are (%s)', async (scenario) => {
+    const { invoke, list } = await start(scenario);
+    expect((await invoke('saves_status')).goingBack?.phase).toBe('recovering');
+    await invoke('give_up_going_back');
+    // Nothing that was still under way may change this.
+    await vi.advanceTimersByTimeAsync(60_000);
+    const { goingBack, notice } = await invoke('saves_status');
+    expect(goingBack).toBeNull();
+    expect(notice).toMatchObject({ isError: true, canStart: false });
+    expect(notice?.message).toContain('Slot 2 may hold parts of two saves');
+    expect(slotTwo(await list())[0]).toMatchObject({ reason: 'mixed', isInFolder: true, name: '' });
+    await expect(invoke('give_up_going_back')).rejects.toContain('nothing');
+  });
+
+  it('are repaired in one scenario, and not in the other', async () => {
+    const repaired = await start('recovering');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await repaired.invoke('saves_status')).goingBack).toBeNull();
+    vi.useRealTimers();
+    const stuck = await start('stuck');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await stuck.invoke('saves_status')).goingBack?.phase).toBe('recovering');
   });
 
   it('belong to one game each, and there are none without a game', async () => {

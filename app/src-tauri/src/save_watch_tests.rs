@@ -94,6 +94,51 @@ impl World {
         self.app.saves_status().notice.expect("a notice")
     }
 
+    /// Leaves slot 2 half done on the way back to `target`, as when the PC stops.
+    fn interrupt(&self, target: &str) {
+        let mut work = lock(&self.app.saves.work);
+        let request = Request {
+            saves: &self.dir.path().join("saves"),
+            target,
+            made_at: 0,
+            is_closed: &|| true,
+        };
+        let root = self.app.data.join("saves");
+        let mut stop = |step| step != save_manager::Step::Changed;
+        save_manager::go_back(&mut work.store, &root, &request, &mut stop).unwrap_err();
+    }
+
+    /// Keeps a file from being replaced, though everybody can read it.
+    fn hold(&self, name: &str) -> File {
+        let mut options = File::options();
+        let options = options.read(true).share_mode(1);
+        options.open(self.save_file(name)).unwrap()
+    }
+
+    fn set_copying(&self, copy_saves: bool) {
+        let settings = Settings {
+            copy_saves,
+            ..self.app.settings()
+        };
+        self.app.update_settings(settings).unwrap();
+    }
+
+    /// Slot 2 went back to a save from before the map of [`NEW_MAP`].
+    fn go_back_before_the_new_map(&self) -> PathBuf {
+        self.save(100);
+        self.settle();
+        self.save(200);
+        let new_map = self.save_file(NEW_MAP);
+        fs::write(&new_map, map_file(b"new")).unwrap();
+        self.settle();
+        self.go_back_to(100);
+        new_map
+    }
+
+    fn wait_until_the_game_is_closed(&self) {
+        self.wait_for("the game is closed", || !self.app.is_playing());
+    }
+
     fn phase(&self) -> Option<GoingBackPhase> {
         self.app.saves_status().going_back.map(|g| g.phase)
     }
@@ -188,20 +233,13 @@ fn says_that_saves_were_missed_while_snowman_was_closed() {
 #[test]
 fn copies_nothing_when_that_is_switched_off() {
     let w = world();
-    let set = |copy_saves| {
-        let settings = Settings {
-            copy_saves,
-            ..w.app.settings()
-        };
-        w.app.update_settings(settings).unwrap();
-    };
-    set(false);
+    w.set_copying(false);
     w.save(100);
     w.settle();
     assert!(w.saves().copies.is_empty());
     assert_eq!(w.saves().slots.len(), 1, "the slot is there all the same");
-    assert!(w.app.keep_last_save("", 2, "x").is_err());
-    set(true);
+    assert!(w.app.copy_last_save(&w.saves().folder_id, 2).is_err());
+    w.set_copying(true);
     w.settle();
     assert_eq!(w.saves().copies.len(), 1);
 }
@@ -410,13 +448,7 @@ fn slots_are_copied_before_the_game_starts_but_a_problem_does_not_stop_it() {
 #[test]
 fn removes_what_steam_brings_back_when_the_game_starts() {
     let w = world();
-    w.save(100);
-    w.settle();
-    w.save(200);
-    let new_map = w.save_file(NEW_MAP);
-    fs::write(&new_map, map_file(b"new")).unwrap();
-    w.settle();
-    w.go_back_to(100);
+    let new_map = w.go_back_before_the_new_map();
     w.settle();
     // Steam downloads it, and the game's process appears.
     fs::write(&new_map, map_file(b"new")).unwrap();
@@ -436,15 +468,10 @@ fn removes_what_steam_brings_back_when_the_game_starts() {
 #[test]
 fn what_steam_brought_back_before_snowman_ran_stays() {
     let mut w = world();
-    w.save(100);
-    w.settle();
-    w.save(200);
-    let new_map = w.save_file(NEW_MAP);
-    fs::write(&new_map, map_file(b"new")).unwrap();
-    w.settle();
-    w.go_back_to(100);
+    let new_map = w.go_back_before_the_new_map();
     fs::write(&new_map, map_file(b"new")).unwrap();
     w.start_game("game");
+    lock(&w.pretend).age = Some(BEFORE_READING);
     w.app = w.restart();
     w.settle();
     assert!(new_map.exists());
@@ -459,19 +486,7 @@ fn an_interrupted_change_is_finished_before_anything_else() {
     w.save(200);
     w.settle();
     let target = w.copy_with(100).id;
-    let interrupt = |w: &World| {
-        let mut work = lock(&w.app.saves.work);
-        let request = Request {
-            saves: &w.dir.path().join("saves"),
-            target: &target,
-            made_at: 0,
-            is_closed: &|| true,
-        };
-        let root = w.app.data.join("saves");
-        let mut stop = |step| step != save_manager::Step::Changed;
-        save_manager::go_back(&mut work.store, &root, &request, &mut stop).unwrap_err();
-    };
-    interrupt(&w);
+    w.interrupt(&target);
     // The game was started before SnowMan.
     w.start_game("game");
     w.app = w.restart();
@@ -485,13 +500,8 @@ fn an_interrupted_change_is_finished_before_anything_else() {
     assert_eq!(w.money(), 200);
 
     // Starting the game does it as well.
-    interrupt(&w);
-    let path = w.save_file(MAP);
-    let held = File::options()
-        .read(true)
-        .share_mode(1)
-        .open(&path)
-        .unwrap();
+    w.interrupt(&target);
+    let held = w.hold(MAP);
     let error = w.app.begin_session(false).unwrap_err();
     assert!(error.contains("interrupted"), "{error}");
     drop(held);
@@ -506,11 +516,7 @@ fn a_locked_slot_is_reported_and_nothing_changes() {
     w.settle();
     w.save(200);
     w.settle();
-    let held = File::options()
-        .read(true)
-        .share_mode(1)
-        .open(w.save_file(SLOT))
-        .unwrap();
+    let held = w.hold(SLOT);
     let notice = w.go_back_to(100).notice.unwrap();
     assert!(notice.is_error && !notice.can_start);
     assert!(notice.message.contains(SLOT), "{}", notice.message);
@@ -519,24 +525,35 @@ fn a_locked_slot_is_reported_and_nothing_changes() {
 }
 
 #[test]
-fn keeps_a_save_under_a_name() {
+fn copies_the_last_save_on_demand() {
     let w = world();
-    let folder = "steam-1";
-    assert!(w.app.keep_last_save(folder, 2, "x").is_err());
+    assert!(w.app.copy_last_save("steam-1", 2).is_err());
     w.save(100);
     let folder = w.saves().folder_id;
     // Without waiting for the next look.
-    w.app
-        .keep_last_save(&folder, 2, "Before the bridge")
-        .unwrap();
+    let id = w.app.copy_last_save(&folder, 2).unwrap();
     let copy = w.copy_with(100);
-    assert_eq!(copy.name, "Before the bridge");
-    assert!(w.app.keep_last_save(&folder, 2, " ").is_err());
-    assert!(w.app.keep_last_save(&folder, 3, "x").is_err());
-    w.app.name_save_copy(&copy.id, "").unwrap();
+    assert_eq!((&copy.id, &*copy.name), (&id, ""));
+    assert_eq!(w.app.copy_last_save(&folder, 2).unwrap(), id, "stored once");
+    w.app.name_save_copy(&id, "Before the bridge").unwrap();
+    assert_eq!(w.copy_with(100).name, "Before the bridge");
+    assert!(w.app.copy_last_save(&folder, 3).is_err());
+    w.app.name_save_copy(&id, "").unwrap();
     assert_eq!(w.copy_with(100).name, "");
-    w.app.delete_save_copy(&copy.id).unwrap();
+    w.app.delete_save_copy(&id).unwrap();
     assert!(w.saves().copies.is_empty());
+}
+
+#[test]
+fn a_copy_on_demand_waits_until_the_game_has_finished_its_save() {
+    let w = world();
+    w.save(100);
+    w.settle();
+    let folder = w.saves().folder_id;
+    fs::write(w.save_file(MAP), map_file(b"half")).unwrap();
+    let written = Instant::now();
+    w.app.copy_last_save(&folder, 2).unwrap();
+    assert!(written.elapsed() >= QUIET, "the rest could still have come");
 }
 
 #[test]
@@ -597,4 +614,325 @@ fn each_store_has_its_own_saves() {
         status.going_back.unwrap().phase,
         GoingBackPhase::WaitingForGame
     );
+}
+
+#[test]
+fn what_steam_brought_back_is_removed_though_the_game_was_faster_than_snowman() {
+    let mut w = world();
+    let new_map = w.go_back_before_the_new_map();
+    // Steam's launch option starts both at the same moment.
+    fs::write(&new_map, map_file(b"new")).unwrap();
+    w.start_game("game");
+    lock(&w.pretend).age = Some(Duration::ZERO);
+    w.app = w.restart();
+    w.app.look_after_saves();
+    assert!(!new_map.exists());
+    assert!(w.saves().is_running);
+}
+
+#[test]
+fn a_map_file_that_the_game_writes_again_belongs_to_the_save() {
+    let mut w = world();
+    let new_map = w.go_back_before_the_new_map();
+    // Steam has brought nothing back, and the game has read its saves.
+    w.start_game("game");
+    lock(&w.pretend).age = Some(BEFORE_READING);
+    w.app = w.restart();
+    w.settle();
+    w.save(300);
+    fs::write(&new_map, map_file(b"new")).unwrap();
+    w.settle();
+    w.quit_games();
+    w.wait_until_the_game_is_closed();
+    w.start_game("game");
+    w.wait_for("the game runs", || w.app.is_playing());
+    assert!(new_map.exists());
+}
+
+#[test]
+fn a_cut_off_map_file_is_not_copied() {
+    let w = world();
+    w.save(100);
+    w.settle();
+    w.save(200);
+    let whole = map_file(b"200");
+    fs::write(w.save_file(MAP), &whole[..whole.len() - 12]).unwrap();
+    w.settle();
+    let list = w.saves();
+    assert_eq!(list.copies.len(), 1);
+    assert!(list.problem.contains("Slot 2"), "{}", list.problem);
+    w.save(200);
+    w.settle();
+    assert_eq!(w.saves().copies.len(), 2);
+    assert_eq!(w.saves().problem, "");
+}
+
+#[test]
+fn a_game_whose_save_folder_changes_does_not_keep_snowman_open() {
+    let w = world();
+    w.save(100);
+    w.settle();
+    w.start_game("game");
+    w.app.look_after_saves();
+    assert!(w.app.is_playing());
+    let other = w.dir.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("user_profile.cfg"), "{}").unwrap();
+    let settings = Settings {
+        profile_config_path: other.join("user_profile.cfg").to_string_lossy().into(),
+        ..w.app.settings()
+    };
+    w.app.update_settings(settings).unwrap();
+    w.app.look_after_saves();
+    assert!(w.app.is_playing(), "it still runs");
+    w.quit_games();
+    w.wait_for("SnowMan is done", || !w.app.has_save_work());
+    assert!(!w.app.is_playing());
+}
+
+#[test]
+fn saves_from_when_copying_was_off_have_their_own_time() {
+    let w = world();
+    w.save(100);
+    w.settle();
+    w.set_copying(false);
+    // More than any time zone makes a difference.
+    let time = (chrono::Utc::now().timestamp() - 2 * 86400) * 1000;
+    let time = format!("\"saveTime\":{{\"timestamp\":\"0x{time:x}\"}},\"saveId\"");
+    let text = String::from_utf8(save_text(2, 5, 200)).unwrap();
+    fs::write(w.save_file(SLOT), text.replace("\"saveId\"", &time)).unwrap();
+    w.settle();
+    let files = save_folder::read_slot(&w.dir.path().join("saves"), 2).unwrap();
+    let info = save_folder::read_info(2, &files).unwrap().unwrap();
+    w.set_copying(true);
+    w.settle();
+    let copy = w.copy_with(200);
+    assert_eq!(Some(copy.made_at), info.saved_at);
+    assert!(copy.is_after_gap);
+}
+
+#[test]
+fn the_last_copy_is_the_newest_save_of_all_slots() {
+    let w = world();
+    w.save(100);
+    let text = String::from_utf8(save_text(3, 6, 1)).unwrap();
+    // From 2022.
+    let old = "\"saveTime\":{\"timestamp\":\"0x18000000000\"},\"saveId\"";
+    let old = text.replace("\"saveId\"", old);
+    fs::write(w.save_file("CompleteSave2.cfg"), old).unwrap();
+    w.settle();
+    let list = w.saves();
+    assert_eq!(list.copies.len(), 2);
+    assert_eq!(list.last_copy_at, w.copy_with(100).made_at);
+}
+
+#[test]
+fn how_going_back_ended_is_still_told_after_a_restart() {
+    let mut w = world();
+    w.save(100);
+    w.settle();
+    w.save(200);
+    w.settle();
+    let held = w.hold(SLOT);
+    let notice = w.go_back_to(100).notice.unwrap();
+    drop(held);
+    w.app = w.restart();
+    assert_eq!(w.notice(), notice);
+    w.app.dismiss_save_notice();
+    w.app = w.restart();
+    assert_eq!(w.app.saves_status().notice, None);
+}
+
+#[test]
+fn a_start_outside_snowman_ends_the_good_news() {
+    let mut w = world();
+    w.save(100);
+    w.settle();
+    w.save(200);
+    w.settle();
+    w.go_back_to(100);
+    assert!(!w.notice().is_error);
+    w.start_game("game");
+    w.app.look_after_saves();
+    assert_eq!(w.app.saves_status().notice, None);
+
+    // The same if the game was there before SnowMan.
+    w.quit_games();
+    w.wait_until_the_game_is_closed();
+    w.go_back_to(200);
+    w.wait_for_phase(None);
+    assert!(!w.notice().is_error);
+    w.start_game("game");
+    w.app = w.restart();
+    w.app.look_after_saves();
+    assert_eq!(w.app.saves_status().notice, None);
+
+    // Bad news stays.
+    w.quit_games();
+    w.wait_until_the_game_is_closed();
+    let held = w.hold(SLOT);
+    w.go_back_to(100);
+    w.wait_for_phase(None);
+    drop(held);
+    w.start_game("game");
+    w.app.look_after_saves();
+    assert!(w.notice().is_error);
+}
+
+#[test]
+fn the_good_news_offers_to_start_the_game_only_while_it_is_active() {
+    let mut w = two_games();
+    let told: std::sync::Arc<Mutex<Vec<SavesStatus>>> = std::sync::Arc::default();
+    let events = std::sync::Arc::clone(&told);
+    w.app.emit = Box::new(move |event| {
+        if let Event::Saves(status) = event {
+            lock(&events).push(status);
+        }
+    });
+    w.save(100);
+    w.settle();
+    w.save(200);
+    w.settle();
+    w.go_back_to(100);
+    let can_start = || {
+        let told = lock(&told).last().and_then(|status| status.notice.clone());
+        let can_start = w.notice().can_start;
+        assert_eq!(told.unwrap().can_start, can_start, "every page knows");
+        can_start
+    };
+    assert!(can_start());
+    w.switch_to(StoreId::Epic);
+    assert!(!can_start());
+    w.switch_to(StoreId::Steam);
+    assert!(can_start());
+}
+
+#[test]
+fn a_change_that_cannot_be_finished_can_be_given_up_and_blocks_only_its_own_game() {
+    let w = two_games();
+    w.save(100);
+    w.settle();
+    w.save(200);
+    w.settle();
+    let target = w.copy_with(100).id;
+    assert!(w.app.give_up_going_back().is_err(), "nothing to give up");
+    w.interrupt(&target);
+    let held = w.hold(MAP);
+    w.app.look_after_saves();
+    assert_eq!(w.phase(), Some(GoingBackPhase::Recovering));
+    assert!(w.app.has_save_work(), "it may still work");
+    w.wait_for("SnowMan may close", || !w.app.has_save_work());
+
+    assert!(w.app.begin_session(false).is_err());
+    w.switch_to(StoreId::Epic);
+    w.app.begin_session(false).unwrap();
+    w.app.restore("").unwrap();
+    w.switch_to(StoreId::Steam);
+
+    w.start_game("game");
+    assert!(w.app.give_up_going_back().is_err(), "the game runs");
+    w.quit_games();
+    w.app.give_up_going_back().unwrap();
+    assert_eq!(w.phase(), None);
+    let notice = w.notice();
+    assert!(notice.is_error && !notice.can_start);
+    assert!(notice.message.contains("Slot 2"), "{}", notice.message);
+    let copies = w.saves().copies;
+    assert!(copies.iter().any(|c| c.reason == SaveReason::Mixed));
+    drop(held);
+    w.go_back_to(100);
+    w.wait_for_phase(None);
+    assert_eq!(w.money(), 100);
+}
+
+#[test]
+fn a_damaged_record_of_going_back_is_set_aside() {
+    let w = world();
+    w.save(100);
+    w.settle();
+    let record = w.app.data.join("saves/going-back.json");
+    fs::write(&record, "{\"folder\":").unwrap();
+    w.save(200);
+    w.settle();
+    assert_eq!(w.saves().copies.len(), 2, "copying goes on");
+    assert_eq!(w.phase(), None);
+    assert!(w.notice().is_error && w.notice().message.contains("two saves"));
+    assert!(record.with_file_name("going-back.damaged.json").exists());
+
+    // Also if the start of the game finds it first.
+    w.app.dismiss_save_notice();
+    fs::write(&record, "").unwrap();
+    w.app.begin_session(false).unwrap();
+    assert!(w.notice().is_error);
+}
+
+#[test]
+fn what_steam_brings_back_is_still_removed_after_the_save_was_played_on() {
+    let w = world();
+    let new_map = w.go_back_before_the_new_map();
+    w.start_game("game");
+    w.look_for(BEFORE_READING * 2);
+    w.save(110);
+    w.settle();
+    w.quit_games();
+    w.wait_until_the_game_is_closed();
+    fs::write(&new_map, map_file(b"new")).unwrap();
+    w.start_game("game");
+    w.app.look_after_saves();
+    assert!(!new_map.exists(), "this save has never had it");
+}
+
+#[test]
+fn a_save_folder_that_is_gone_for_a_moment_does_not_end_the_game() {
+    let w = world();
+    w.save(100);
+    w.settle();
+    w.start_game("game");
+    w.app.look_after_saves();
+    let (saves, away) = (w.dir.path().join("saves"), w.dir.path().join("away"));
+    fs::rename(&saves, &away).unwrap();
+    w.app.look_after_saves();
+    assert!(w.app.is_playing() && w.app.has_save_work());
+    fs::rename(&away, &saves).unwrap();
+    w.save(200);
+    w.settle();
+    let copy = w.copy_with(200);
+    assert!(copy.reason == SaveReason::Saved && !copy.is_after_gap);
+
+    // That the game closes is noticed all the same.
+    fs::rename(&saves, &away).unwrap();
+    w.quit_games();
+    w.wait_until_the_game_is_closed();
+}
+
+#[test]
+fn the_good_news_ends_once_the_slot_holds_something_else() {
+    let mut w = world();
+    w.save(100);
+    w.settle();
+    w.save(200);
+    w.settle();
+    w.go_back_to(100);
+    w.app = w.restart();
+    w.settle();
+    assert!(!w.notice().is_error, "still true");
+
+    // Played while SnowMan was closed.
+    w.save(300);
+    w.app = w.restart();
+    w.settle();
+    assert_eq!(w.app.saves_status().notice, None);
+    w.app = w.restart();
+    assert_eq!(w.app.saves_status().notice, None);
+
+    // The same without copies, but not for another slot.
+    w.go_back_to(100);
+    w.set_copying(false);
+    let other = w.save_file("CompleteSave2.cfg");
+    fs::write(other, save_text(3, 6, 1)).unwrap();
+    w.settle();
+    assert!(!w.notice().is_error);
+    w.save(400);
+    w.settle();
+    assert_eq!(w.app.saves_status().notice, None);
 }

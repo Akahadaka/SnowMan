@@ -18,13 +18,15 @@ pub struct Pretend {
     once: Option<Option<PathBuf>>,
     /// How often that was asked since it changed.
     asked: usize,
+    /// How long the games have been running.
+    pub age: Option<Duration>,
     /// Bytes left on the drive.
     pub free_space: Option<u64>,
 }
 
 fn computer(pretend: &Arc<Mutex<Pretend>>) -> Computer {
     let (found, running) = (Arc::clone(pretend), Arc::clone(pretend));
-    let space = Arc::clone(pretend);
+    let (space, age) = (Arc::clone(pretend), Arc::clone(pretend));
     Computer {
         detect: Box::new(move |_| lock(&found).found.clone()),
         running: Box::new(move || {
@@ -35,6 +37,7 @@ fn computer(pretend: &Arc<Mutex<Pretend>>) -> Computer {
                 None => pretend.running.clone(),
             }
         }),
+        age: Box::new(move |_| lock(&age).age),
         free_space: Box::new(move |_| lock(&space).free_space),
     }
 }
@@ -1115,7 +1118,7 @@ impl World {
         list.into_iter().find(|i| i.store == store).unwrap().id
     }
 
-    fn switch_to(&self, store: StoreId) -> AppState {
+    pub fn switch_to(&self, store: StoreId) -> AppState {
         self.app.select_installation(&self.id_of(store)).unwrap()
     }
 

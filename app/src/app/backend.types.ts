@@ -308,7 +308,8 @@ export type SaveDifficulty = 'normal' | 'hard' | 'newGamePlus';
 /**
  * Why a copy was made. `saved`: the game saved. `found`: it was there when SnowMan started or before a
  * start of the game. `beforeGoingBack`: the slot as it was when the player went back to another one.
- * `mixed`: something wrote to the slot while it was being replaced, so it may not fit together.
+ * `mixed`: something wrote to the slot while it was being replaced, or the player gave up an
+ * interrupted change, so it may not fit together.
  */
 export type SaveReason = 'saved' | 'found' | 'beforeGoingBack' | 'mixed';
 
@@ -344,7 +345,7 @@ export interface SaveCopy {
   isInFolder: boolean;
   /** The slot no longer comes from this one, because the player went back to an earlier one. */
   isUndone: boolean;
-  /** SnowMan was closed before it, so that saves in between were not copied. */
+  /** Saves before it were not copied: SnowMan was closed, copying was off, or it did not work. */
   isAfterGap: boolean;
   /** The first of another career in this slot. */
   isNewGame: boolean;
@@ -395,7 +396,7 @@ export interface SaveList {
 
 /**
  * `waitingForGame`: until it is closed. `waitingForStore`: 30 seconds more, for the cloud.
- * `recovering`: SnowMan was interrupted and undoes what it had begun.
+ * `recovering`: SnowMan was interrupted and undoes what it had begun. Only this can be given up.
  */
 export type GoingBackPhase = 'waitingForGame' | 'waitingForStore' | 'working' | 'recovering';
 
@@ -416,7 +417,7 @@ export interface GoingBack {
 export interface SaveNotice {
   isError: boolean;
   message: string;
-  /** The save that was put back belongs to the active installation, so that it can be started now. */
+  /** The save that was put back belongs to the installation that is active now. */
   canStart: boolean;
 }
 
@@ -503,11 +504,13 @@ export interface Commands {
   /** Without an id, or with one that is gone, that of the active installation. */
   list_saves: [{ folderId: string | null }, SaveList];
   saves_status: [void, SavesStatus];
-  /** Copies the slot as it is now, if that is still needed, and names the copy, which keeps it. */
-  keep_last_save: [{ folderId: string; slot: number; name: string }, null];
+  /** Copies the slot as it is now, if that is not stored yet. Returns the id of that copy. */
+  copy_last_save: [{ folderId: string; slot: number }, string];
   /** Goes back at once, or as soon as the game has closed. */
   go_back_to_save: [{ id: string }, SavesStatus];
   cancel_going_back: [void, SavesStatus];
+  /** Leaves a slot as it is whose change was interrupted. It may hold parts of two saves then. */
+  give_up_going_back: [void, null];
   /** With an empty name, SnowMan may clean the copy up again when its time comes. */
   name_save_copy: [{ id: string; name: string }, null];
   delete_save_copy: [{ id: string }, null];
