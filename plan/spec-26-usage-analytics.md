@@ -58,9 +58,13 @@ A card at the bottom of the window, for new and existing players, after the game
 the current notice was not answered, so it comes back at each start until then. Two buttons of equal weight: **Turn off** and
 **Keep on**. Using the switch in Settings counts as an answer, and as having seen the notice.
 
-It says that usage data is on, that sending starts with the next start of SnowMan unless it is turned off, which data it is (the parts of
+It says that usage data is on, and when it is sent: in the run that shows it first, that sending starts with the next start of
+SnowMan unless it is turned off; in later runs, that SnowMan sends it now. It also says which data it is (the parts of
 SnowMan that are used and whether they work, the store, the country), that Google Analytics gets it with a random id, and links
 to the privacy page. The word "anonymous" is not used anywhere, nor is "consent" for the app.
+
+It counts as shown once it is on screen in a visible window and no dialog covers it. Screen readers are told that it is there. Messages
+do not cover its buttons.
 
 If there is an id when **Turn off** is pressed, Settings opens at **Usage data**, where the old id is.
 
@@ -118,7 +122,8 @@ log line per failure. The lock is not held during a request or while the file is
 
 ### When an event is noted
 
-Refusals are never reported: a session that is open, a game that runs, a waiting update, a wrong code, a missing file of the author.
+Refusals are never reported: a session that is open, a game that runs, a waiting update, a wrong code, a missing key, a mod or file that is
+not there. What counts is the error itself, not what else goes on at that moment.
 Events are noted where the final result is known, not where a command returns.
 
 - `app_opened`: `background` once, when a run starts without a window. `window` each time a main window is **created**, also later in a
@@ -156,7 +161,8 @@ both. It has to exist **before** the first deploy.
 ### Website
 
 - `vanilla-cookieconsent`, self-hosted. Google's tag is requested only after **Accept**. Accept and Reject have equal weight, and the footer has
-  **Cookie settings**. A later Reject removes the `_ga` cookies and reloads the page.
+  **Cookie settings**. A later Reject removes the `_ga` cookies and reloads the page, also in other tabs and in pages that the Back button brings back.
+  The banner does not hold the keyboard.
 - `GOOGLE_TAG_ID` in `site-details.mjs` is empty until the owner has made the stream. Without it there is no banner and no tag.
 - One privacy page at `/privacy/`, with separate parts for app and website. The part on the app also names mod.io (catalogue, pictures, downloads,
   sign-in), and says that the relay receives the IP address, that the random id is not linked to any account or to the website, and that uninstalling stops the sending.
