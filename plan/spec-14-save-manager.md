@@ -114,7 +114,7 @@ Up to step 5, stopping means that nothing has changed.
 
 | What goes wrong | What happens |
 |---|---|
-| A file becomes locked halfway | Try again for 2 seconds, then put everything back from step 3's copy. If that fails too, keep trying and say: do not start the game yet |
+| A file becomes locked halfway | Try again for 2 seconds, then put everything back from step 3's copy. If that fails too, keep trying and say: do not start the game yet. The player can end it with **Leave it as it is…**; the slot is then stored as "Possibly mixed" |
 | SnowMan or the PC stops halfway | On the next start, before anything else, step 3's copy is put back, unless all files were in place already. If the game is running, only after it has closed. Until then no game is started and the slot is not copied |
 | Something writes during the swap | A file is then neither old nor new. Nothing is put back; the slot is stored as "Possibly mixed" and SnowMan says so |
 | Steam asks about cloud files at the next start | It did not in the test. SnowMan says beforehand: choose the files on this PC |
@@ -208,7 +208,7 @@ chooses the last option. All are off by default; the Saves page and Settings off
 - SnowMan finds out by itself which game runs, so a background start is told nothing and does not switch the
   active installation. It never opens a window by itself. One without a game to follow gives up after 10
   minutes, unless it was started with Windows.
-- The uninstaller removes the entry for starting with Windows.
+- The uninstaller removes the entry for starting with Windows. An update keeps the choice.
 - **The DLL is not in this iteration.** It needs checks in the real game first: which file name the game accepts, that
   ReShade still works, and what Windows Defender says. Until then Epic players have Start with Windows.
 
@@ -230,7 +230,7 @@ chooses the last option. All are off by default; the Saves page and Settings off
 - `begin_session` writes `playing.json`, because the active profile can change during a session.
 - The list is not part of `AppState`, which is sent on every change. The page asks for it with `list_saves`, and
   again after each `saves-changed`. That event carries what every page shows: whether SnowMan is going back.
-  Other commands: `saves_status`, `keep_last_save`, `go_back_to_save`, `cancel_going_back`, `name_save_copy`,
+  Other commands: `saves_status`, `copy_last_save`, `go_back_to_save`, `cancel_going_back`, `give_up_going_back`, `name_save_copy`,
   `delete_save_copy`, `dismiss_save_notice`, `auto_start`, `start_with_windows`.
 
 ## Acceptance criteria and tests

@@ -25,6 +25,7 @@ change both together.
 | `save_list.rs` | What the Saves page shows of each copy |
 | `save_watch.rs` | The part of `App` that connects saves with games and sessions |
 | `unattended.rs` | When SnowMan without a window may quit; starting with the game or Windows |
+| `data_lock.rs` | Only one SnowMan uses the data folder |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 
 ## How a mod is installed
@@ -92,8 +93,10 @@ The design and its reasons are in [spec 14](../../plan/spec-14-save-manager.md).
 - **The game reads its saves once, about 45 seconds after it starts.** Swapping files under a running game does nothing, and
   the game overwrites them. So `save_manager::go_back` only runs when the game is closed, the session is over and 30
   seconds have passed for the store's upload.
-- `going-back.json` is the journal of a swap. If it exists, nothing is started and that slot is not copied until `recover`
-  has finished. At start-up it comes before the mod session is recovered.
+- `going-back.json` is the journal of a swap. If it exists, the game of that save folder is not started and that slot is not
+  copied until `recover` has finished. At start-up it comes before the mod session is recovered. One that cannot be parsed
+  is renamed to `going-back.damaged.json`. A swap that can never be finished is ended by the player, with
+  `give_up_going_back`.
 - `removed.json` lists the map files that a swap removed. Steam downloads those again right before the game starts, so
   they are removed once more when the game appears, if their contents are the same. Each entry holds the hash of the
   `CompleteSave` that lacks the file. Beside any other one, the file came with its own save and stays.
@@ -103,11 +106,18 @@ The design and its reasons are in [spec 14](../../plan/spec-14-save-manager.md).
 ## The window, and when the program ends
 
 Closing the window destroys it, but `App` goes on while a game runs, a session is open or saves are being copied or put
-back. `quit_when_done` asks `Unattended::may_quit` every few seconds. A second start opens the window of the first.
+back. An interrupted swap keeps it open for a minute at most, because it is tried again at the next start.
+`quit_when_done` asks `Unattended::may_quit` every few seconds. A second start opens the window of the first.
 
 `SnowMan.exe --background` starts without a window and gives up after 10 minutes without a game. `--stay`, used for
 starting with Windows, never gives up. The Steam launch option runs through `cmd`, so that the game also starts
 when SnowMan was removed.
+
+`data_lock.rs` holds `snowman.lock` in the data folder for the life of the process. The single-instance plugin does not see
+a SnowMan that runs as administrator, and two of them would delete each other's stored files.
+
+The file `start-with-windows` in the data folder holds the player's wish. The setup runs the old uninstaller during an
+update, which removes the entry in Windows, so SnowMan writes it again at its next start.
 
 ## Finding the game
 
@@ -190,7 +200,7 @@ never white while WebView2 loads. Its colours must equal `base-100` in `tailwind
 
 ```sh
 cd app
-npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering|stuck
 npx tauri dev              # the real app
 npm test && npm run lint && npm run format:check
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings

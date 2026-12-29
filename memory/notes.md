@@ -64,5 +64,6 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Epic: every modded start seems to raise its "Cloud sync conflict" question (seen twice on 2026-12-28), because `user_profile.dat` is synced. Players have to choose the local saves. Spec 16 only explains it at the start; preventing it is open.
 - Iteration 16: `e2e/run.sh` in the planning repo's `feature/16-two-installations` plays every case of two games against the real SnowMan, with a stand-in game. Needs no store and takes about 5 minutes.
 - Iteration 14: `sandbox-background.sh` in the planning repo's `feature/14-save-manager` runs the real program without a window against a stand-in game: it waits, copies, refuses a cut-off save and quits.
+- Iteration 14: when the Steam launch option starts SnowMan, Steam may count it as part of the game and show the game as running until SnowMan is closed. Not checked yet. If so, SnowMan has to be started outside Steam's process tree.
 - mod.io lists only a mod's current file unless `platform_status=live_and_approved` is sent. Without the `X-Modio-Platform` header it lists console files too.
 - mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.
