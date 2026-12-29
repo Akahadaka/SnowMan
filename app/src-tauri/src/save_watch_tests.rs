@@ -146,6 +146,8 @@ fn a_save_that_is_still_being_written_is_not_copied() {
     assert_eq!(list.copies.len(), 1);
     assert!(list.problem.contains("Slot 2"), "{}", list.problem);
     assert!(!list.copies[0].is_in_folder);
+    // The player came for this one.
+    assert!(list.last_slot == 2 && list.slots[0].is_in_use);
     w.save(200);
     w.settle();
     assert_eq!(w.saves().problem, "");
@@ -544,12 +546,13 @@ fn snowman_stays_until_the_last_save_is_copied() {
     assert!(!w.app.has_save_work());
     w.start_game("game");
     w.app.look_after_saves();
-    assert!(w.app.has_save_work() && w.app.is_needed());
+    assert!(w.app.has_save_work() && w.app.is_playing());
     w.save(300);
     w.quit_games();
     w.app.look_after_saves();
     assert!(w.app.has_save_work());
-    w.wait_for("SnowMan is done", || !w.app.is_needed());
+    w.wait_for("SnowMan is done", || !w.app.has_save_work());
+    assert!(!w.app.is_playing());
     assert_eq!(w.copy_with(300).reason, SaveReason::Saved);
 }
 

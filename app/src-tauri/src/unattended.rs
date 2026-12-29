@@ -37,10 +37,20 @@ impl Arguments {
     }
 }
 
+/// Why SnowMan may have to go on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Need {
+    pub has_window: bool,
+    /// A game runs, or a session is open.
+    pub is_playing: bool,
+    /// Saves are being copied or put back.
+    pub has_save_work: bool,
+}
+
 /// Decides when SnowMan without a window has nothing left to do.
 pub struct Unattended {
     must_stay: bool,
-    /// Until when to wait for a game. `None` once there was something to do, or a window.
+    /// Until when to wait for a game. `None` once there was one, or a window.
     waits_until: Option<Instant>,
 }
 
@@ -60,13 +70,15 @@ impl Unattended {
         self.waits_until = new.waits_until.or(self.waits_until);
     }
 
-    /// Asked every few seconds. `is_needed`: a session, a game or the saves need SnowMan.
-    pub fn may_quit(&mut self, has_window: bool, is_needed: bool, now: Instant) -> bool {
-        if has_window || is_needed {
+    /// Asked every few seconds.
+    pub fn may_quit(&mut self, need: Need, now: Instant) -> bool {
+        // Not for saves: those that are not stored yet are copied right after the start.
+        if need.has_window || need.is_playing {
             self.waits_until = None;
             return false;
         }
-        !self.must_stay && self.waits_until.is_none_or(|until| now >= until)
+        let is_waiting = self.waits_until.is_some_and(|until| now < until);
+        !need.has_save_work && !self.must_stay && !is_waiting
     }
 }
 
@@ -132,6 +144,25 @@ mod tests {
         Arguments::read(arguments.iter().map(PathBuf::from))
     }
 
+    const NOTHING: Need = Need {
+        has_window: false,
+        is_playing: false,
+        has_save_work: false,
+    };
+    const WINDOW: Need = Need {
+        has_window: true,
+        ..NOTHING
+    };
+    const GAME: Need = Need {
+        is_playing: true,
+        has_save_work: true,
+        ..NOTHING
+    };
+    const SAVES: Need = Need {
+        has_save_work: true,
+        ..NOTHING
+    };
+
     #[test]
     fn options_are_not_taken_for_profile_files() {
         assert_eq!(read(&[]), Arguments::default());
@@ -145,22 +176,25 @@ mod tests {
     fn quits_once_the_window_is_closed_and_all_is_done() {
         let now = Instant::now();
         let mut normal = Unattended::new(&read(&[]), now);
-        assert!(!normal.may_quit(true, false, now));
-        assert!(!normal.may_quit(false, true, now), "the game runs");
-        assert!(normal.may_quit(false, false, now));
+        assert!(!normal.may_quit(WINDOW, now));
+        assert!(!normal.may_quit(GAME, now), "the game runs");
+        assert!(normal.may_quit(NOTHING, now));
     }
 
     #[test]
     fn a_start_with_the_game_waits_for_it_but_not_for_ever() {
         let now = Instant::now();
         let mut background = Unattended::new(&read(&[BACKGROUND]), now);
-        assert!(!background.may_quit(false, false, now));
-        assert!(!background.may_quit(false, false, now + WAIT_FOR_GAME / 2));
-        assert!(background.may_quit(false, false, now + WAIT_FOR_GAME));
+        assert!(!background.may_quit(NOTHING, now));
+        // Copies what is not stored yet, which says nothing about the game.
+        assert!(!background.may_quit(SAVES, now));
+        assert!(!background.may_quit(NOTHING, now + WAIT_FOR_GAME / 2));
+        assert!(background.may_quit(NOTHING, now + WAIT_FOR_GAME));
 
         let mut background = Unattended::new(&read(&[BACKGROUND]), now);
-        assert!(!background.may_quit(false, true, now));
-        assert!(background.may_quit(false, false, now), "it has closed");
+        assert!(!background.may_quit(GAME, now));
+        assert!(!background.may_quit(SAVES, now), "its last save");
+        assert!(background.may_quit(NOTHING, now), "it has closed");
     }
 
     #[test]
@@ -168,20 +202,20 @@ mod tests {
         let now = Instant::now();
         let mut normal = Unattended::new(&read(&[]), now);
         normal.join(&read(&[BACKGROUND]), now);
-        assert!(!normal.may_quit(false, false, now));
+        assert!(!normal.may_quit(NOTHING, now));
         normal.join(&read(&["a.snowman"]), now);
-        assert!(!normal.may_quit(false, false, now));
-        assert!(normal.may_quit(false, false, now + WAIT_FOR_GAME));
+        assert!(!normal.may_quit(NOTHING, now));
+        assert!(normal.may_quit(NOTHING, now + WAIT_FOR_GAME));
         normal.join(&read(&[BACKGROUND, STAY]), now);
-        assert!(!normal.may_quit(false, false, now + WAIT_FOR_GAME));
+        assert!(!normal.may_quit(NOTHING, now + WAIT_FOR_GAME));
     }
 
     #[test]
     fn a_start_with_windows_stays() {
         let now = Instant::now();
         let mut stays = Unattended::new(&read(&[BACKGROUND, STAY]), now);
-        assert!(!stays.may_quit(false, true, now));
-        assert!(!stays.may_quit(false, false, now + WAIT_FOR_GAME * 100));
+        assert!(!stays.may_quit(GAME, now));
+        assert!(!stays.may_quit(NOTHING, now + WAIT_FOR_GAME * 100));
     }
 
     #[test]

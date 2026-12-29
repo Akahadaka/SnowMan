@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::window::Color;
 use tauri::{Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
-use unattended::{Arguments, Unattended};
+use unattended::{Arguments, Need, Unattended};
 
 /// `base-100` of the app's themes in `tailwind.config.js`.
 const DARK_BACKGROUND: Color = Color(0x1d, 0x23, 0x2a, 0xff);
@@ -498,7 +498,12 @@ fn may_quit(handle: &tauri::AppHandle, has_window: bool) -> bool {
         return true;
     };
     let mut watchman = watchman.lock().unwrap_or_else(PoisonError::into_inner);
-    watchman.may_quit(has_window, app.is_needed(), Instant::now())
+    let need = Need {
+        has_window,
+        is_playing: app.is_playing(),
+        has_save_work: app.has_save_work(),
+    };
+    watchman.may_quit(need, Instant::now())
 }
 
 /// Ends SnowMan once its window is closed and its work is done.

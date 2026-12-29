@@ -73,6 +73,7 @@ struct Board {
     recovering: Option<GoingBack>,
     notice: Option<SaveNotice>,
     is_busy: bool,
+    is_game_running: bool,
 }
 
 /// A copy that the player wants to go back to.
@@ -300,6 +301,8 @@ impl App {
         self.note_end_of_playing(&work, &places);
         {
             let mut board = lock(&self.saves.board);
+            let is_running = |f: &Watched| f.game == Game::Runs;
+            board.is_game_running = may_copy && work.folders.values().any(is_running);
             board.is_busy = (may_copy && work.folders.values().any(Watched::is_busy))
                 || board.wish.is_some()
                 || board.recovering.is_some();
@@ -311,13 +314,13 @@ impl App {
     }
 
     /// Whether a save is being played, copied or put back.
-    fn has_save_work(&self) -> bool {
+    pub fn has_save_work(&self) -> bool {
         lock(&self.saves.board).is_busy
     }
 
-    /// Whether SnowMan has to stay open, also without a window.
-    pub fn is_needed(&self) -> bool {
-        self.session().phase != SessionPhase::Idle || self.has_save_work()
+    /// Whether SnowMan has to stay open to put the game back, or to copy the saves of a game that runs.
+    pub fn is_playing(&self) -> bool {
+        self.session().phase != SessionPhase::Idle || lock(&self.saves.board).is_game_running
     }
 
     pub fn has_steam_game(&self) -> bool {
@@ -1036,7 +1039,7 @@ impl App {
                 Some((*slot, SlotNow { id, is_equal }))
             })
             .collect();
-        let last_played = in_use.iter().max_by_key(|(_, info)| info.saved_at);
+        let last_played = in_use.iter().max_by_key(|(_, (time, _))| time);
         let last_slot = last_played
             .map(|(slot, _)| *slot)
             .or_else(|| copies.last().map(|c| c.slot));
@@ -1059,6 +1062,7 @@ impl App {
                     is_in_use: in_use.contains_key(slot),
                     difficulty: in_use
                         .get(slot)
+                        .and_then(|(_, info)| info.as_ref())
                         .or_else(|| {
                             let mut last = copies.iter().rev().filter(|c| c.slot == *slot);
                             last.find_map(|c| c.info.as_ref())
@@ -1135,16 +1139,22 @@ struct Outcome {
     is_new: bool,
 }
 
-/// What the game would show for each slot that has a career.
-fn slots_in_use(saves: &Path) -> BTreeMap<u8, save_folder::SaveInfo> {
+/// The slots that have a career, with when each was saved last. Without more if a save is damaged.
+fn slots_in_use(saves: &Path) -> BTreeMap<u8, (i64, Option<save_folder::SaveInfo>)> {
     let slots = save_folder::look(saves).unwrap_or_default();
     slots
         .into_iter()
         .filter_map(|(slot, stamps)| {
-            let name = stamps.into_keys().find(|n| !save_folder::is_map_file(n))?;
-            let bytes = fs::read(saves.join(&name)).ok()?;
-            let files = save_folder::Files::from([(name, bytes)]);
-            Some((slot, save_folder::read_info(slot, &files).ok()??))
+            let mut stamps = stamps.into_iter();
+            let (name, (_, time)) = stamps.find(|(name, _)| !save_folder::is_map_file(name))?;
+            let time = time.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+            let time = time.map_or(0, |t| t.as_secs() as i64);
+            let bytes = fs::read(saves.join(&name)).unwrap_or_default();
+            match save_folder::read_info(slot, &save_folder::Files::from([(name, bytes)])) {
+                Ok(Some(info)) => Some((slot, (info.saved_at.unwrap_or(time), Some(info)))),
+                Ok(None) => None,
+                Err(_) => Some((slot, (time, None))),
+            }
         })
         .collect()
 }

@@ -472,10 +472,10 @@ fn vanilla_is_without_the_games_own_mods_too() {
     fs::write(&config, on).unwrap();
     w.app.begin_session(false).unwrap();
     assert!(!fs::read_to_string(&config).unwrap().contains("true"));
-    assert!(w.app.is_needed(), "SnowMan has to stay open");
+    assert!(w.app.is_playing(), "SnowMan has to stay open");
     w.app.restore("").unwrap();
     assert_eq!(fs::read_to_string(&config).unwrap(), on);
-    assert!(!w.app.is_needed());
+    assert!(!w.app.is_playing());
 }
 
 #[test]
@@ -1459,7 +1459,7 @@ fn the_own_game_is_restored_while_the_other_one_runs() {
         );
         assert_eq!(w.prints()[..2], before[..2]);
         assert_eq!(w.prints()[2], during[2]);
-        assert!(w.app.is_needed(), "SnowMan has to stay open");
+        assert!(w.app.is_playing(), "SnowMan has to stay open");
         assert_eq!(w.app.state().session.game, "Steam");
         assert!(!w.app.state().needs_restore);
         assert!(w.app.begin_session(false).is_err());
@@ -2117,7 +2117,7 @@ fn a_failed_start_with_the_own_game_running_is_followed() {
         let error = w.app.undo_failed_start("It failed.".into());
         assert!(error.contains("until the game is closed"), "{error}");
     }
-    assert!(w.app.is_needed(), "SnowMan has to stay open");
+    assert!(w.app.is_playing(), "SnowMan has to stay open");
     std::thread::scope(|scope| {
         let _end = EndOnPanic(&w.app);
         scope.spawn(|| w.app.finish_failed_start());
