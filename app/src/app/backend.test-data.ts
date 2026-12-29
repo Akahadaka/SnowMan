@@ -91,7 +91,7 @@ export function createTestState(
     activeProfileId: 'p1',
     library,
     session: { phase: 'idle', modded: false, message: '', game: 'Steam', phrase: 'the Steam game' },
-    account: { signedIn: false, email: '', hasApiKey: true, hasBuiltInKey: false },
+    account: { signedIn: false, email: '', hasApiKey: false },
     gameReady: true,
     gameProblem: '',
     modsPathProblem: '',

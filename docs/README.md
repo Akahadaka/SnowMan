@@ -19,4 +19,4 @@ After each completed iteration:
 
 ## Current Baseline
 - Active baseline branch pattern: `feature/<iter>-<slug>` from `develop`
-- Active spec: `plan/spec-24-website.md`
+- Active spec: `plan/spec-25-modio-catalogue-service.md`

@@ -36,6 +36,13 @@ describe('the development fake', () => {
     expect(restored).toMatchObject({ needsRestore: false, onlyModsFolderLeft: false });
   });
 
+  it('lets a new player browse without a key', async () => {
+    const backend = start('empty');
+    const { account } = await backend.invokeCommand('get_state');
+    expect(account).toEqual({ signedIn: false, email: '', hasApiKey: false });
+    expect((await backend.invokeCommand('sync_catalog')).count).toBeGreaterThan(0);
+  });
+
   it('waits for a choice', async () => {
     const backend = start('choose');
     const state = await backend.invokeCommand('get_state');

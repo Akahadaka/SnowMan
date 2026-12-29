@@ -1,7 +1,9 @@
 //! The mod.io web API for SnowRunner. Downloads are public; everything else needs a key or a sign-in.
+//! Players who have neither get the same answers from the files that SnowMan's own service publishes.
 
 use crate::error::{Context, Result};
 use crate::model::{CatalogMod, Dependency, ModVersion};
+use crate::published_catalog;
 use regex::Regex;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::StatusCode;
@@ -37,8 +39,9 @@ pub fn for_one_version(error: String) -> String {
 }
 
 pub const PAGE_SIZE: u32 = 100;
-/// Set at build time for official releases, so that players need no key of their own.
-const BUILT_IN_KEY: Option<&str> = option_env!("MODIO_API_KEY");
+/// How often mod.io may ask to wait before a refresh gives up.
+pub const MOST_WAITS: u32 = 3;
+const LONGEST_WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Default)]
 pub struct Credentials {
@@ -46,26 +49,17 @@ pub struct Credentials {
     pub api_key: Option<String>,
 }
 
-pub fn built_in_key() -> Option<&'static str> {
-    BUILT_IN_KEY.filter(|k| !k.is_empty())
-}
-
 impl Credentials {
-    fn key(&self) -> Option<&str> {
-        self.api_key.as_deref().or_else(|| built_in_key())
+    /// Whether mod.io itself answers. Otherwise the published files are read.
+    pub fn can_ask_modio(&self) -> bool {
+        self.token.is_some() || self.api_key.is_some()
     }
 
-    pub fn can_read(&self) -> bool {
-        self.token.is_some() || self.key().is_some()
-    }
-
-    fn authorise(&self, request: RequestBuilder) -> Result<RequestBuilder> {
-        if let Some(token) = &self.token {
-            Ok(request.bearer_auth(token))
-        } else if let Some(key) = self.key() {
-            Ok(request.query(&[("api_key", key)]))
-        } else {
-            Err("mod.io needs a sign-in or an API key first. Add one in Settings.".into())
+    fn authorise(&self, request: RequestBuilder) -> RequestBuilder {
+        match (&self.token, &self.api_key) {
+            (Some(token), _) => request.bearer_auth(token),
+            (None, Some(key)) => request.query(&[("api_key", key)]),
+            (None, None) => request,
         }
     }
 }
@@ -81,15 +75,32 @@ static CLIENT: LazyLock<Client> = LazyLock::new(|| {
         .expect("the HTTP client has a fixed configuration")
 });
 
-/// The address is left out of errors, because it can contain the API key.
 fn send(request: RequestBuilder) -> Result<Response> {
-    let response = request.send().map_err(|e| {
+    check(reach(request)?)
+}
+
+/// The address is left out of errors, because it can contain the API key.
+fn reach(request: RequestBuilder) -> Result<Response> {
+    request.send().map_err(|e| {
         if e.is_timeout() {
             "mod.io took too long to answer.".to_string()
         } else {
             "mod.io cannot be reached. Check your internet connection.".to_string()
         }
-    })?;
+    })
+}
+
+/// How long mod.io wants to be left alone, unless that is too long to wait for.
+fn wait_after(retry_after: Option<&str>) -> Option<Duration> {
+    // 0 stands for a rolling limit of one minute.
+    let seconds = retry_after
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|&s| s > 0)
+        .unwrap_or(60);
+    Some(Duration::from_secs(seconds)).filter(|w| *w <= LONGEST_WAIT)
+}
+
+fn check(response: Response) -> Result<Response> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -113,15 +124,23 @@ fn send(request: RequestBuilder) -> Result<Response> {
 }
 
 fn get(path: &str, query: &[(&str, String)], credentials: &Credentials) -> Result<Value> {
+    read(send(request(path, query, credentials))?)
+}
+
+fn read(response: Response) -> Result<Value> {
+    response
+        .json()
+        .map_err(|_| "mod.io sent an answer that could not be read.".into())
+}
+
+fn request(path: &str, query: &[(&str, String)], credentials: &Credentials) -> RequestBuilder {
     let request = CLIENT
         .get(format!("{API}{path}"))
         .timeout(Duration::from_secs(60))
         // Mods have separate files per platform; without this the console file can come back.
         .header("X-Modio-Platform", "Windows")
         .query(query);
-    send(credentials.authorise(request)?)?
-        .json()
-        .map_err(|_| "mod.io sent an answer that could not be read.".into())
+    credentials.authorise(request)
 }
 
 pub struct ModsPage {
@@ -130,8 +149,14 @@ pub struct ModsPage {
     pub total: u32,
 }
 
-/// One page of all mods, or of those changed since a moment (Unix seconds).
-pub fn list_mods(offset: u32, since: Option<i64>, credentials: &Credentials) -> Result<ModsPage> {
+/// One page of all mods, or of those changed since a moment (Unix seconds). If mod.io is busy, waits as
+/// long as it asks, but only so many times.
+pub fn list_mods(
+    offset: u32,
+    since: Option<i64>,
+    credentials: &Credentials,
+    most_waits: u32,
+) -> Result<ModsPage> {
     let mut query = vec![
         ("_limit", PAGE_SIZE.to_string()),
         ("_offset", offset.to_string()),
@@ -140,7 +165,19 @@ pub fn list_mods(offset: u32, since: Option<i64>, credentials: &Credentials) -> 
     if let Some(since) = since {
         query.push(("date_updated-min", since.to_string()));
     }
-    let page = get(&format!("/games/{GAME_ID}/mods"), &query, credentials)?;
+    let path = format!("/games/{GAME_ID}/mods");
+    let mut waits = 0;
+    let response = loop {
+        let response = reach(request(&path, &query, credentials))?;
+        let is_busy = response.status() == StatusCode::TOO_MANY_REQUESTS;
+        let header = response.headers().get("retry-after");
+        match wait_after(header.and_then(|h| h.to_str().ok())) {
+            Some(wait) if is_busy && waits < most_waits => std::thread::sleep(wait),
+            _ => break check(response)?,
+        }
+        waits += 1;
+    };
+    let page = read(response)?;
     let data = page["data"].as_array().cloned().unwrap_or_default();
     Ok(ModsPage {
         received: data.len() as u32,
@@ -151,11 +188,19 @@ pub fn list_mods(offset: u32, since: Option<i64>, credentials: &Credentials) -> 
 
 /// The complete record, in the form the game itself stores beside a mod.
 pub fn fetch_mod(id: i64, credentials: &Credentials) -> Result<Value> {
+    if !credentials.can_ask_modio() {
+        return Ok(published_catalog::fetch_mod(id)?.record);
+    }
     get(&format!("/games/{GAME_ID}/mods/{id}"), &[], credentials)
 }
 
 /// One file of a mod, which need not be its newest.
 pub fn fetch_file(id: i64, file: i64, credentials: &Credentials) -> Result<Value> {
+    if !credentials.can_ask_modio() {
+        let files = published_catalog::fetch_mod(id)?.files;
+        let found = files.into_iter().find(|f| f["id"] == file);
+        return found.ok_or_else(|| VERSION_NOT_FOUND.into());
+    }
     let path = format!("/games/{GAME_ID}/mods/{id}/files/{file}");
     get(&path, &[], credentials).map_err(for_one_version)
 }
@@ -167,6 +212,10 @@ pub fn file_url(id: i64, file: i64) -> String {
 
 /// Every file of a mod that this platform can use.
 pub fn list_files(id: i64, credentials: &Credentials) -> Result<Vec<ModVersion>> {
+    if !credentials.can_ask_modio() {
+        let files = published_catalog::fetch_mod(id)?.files;
+        return Ok(files.iter().filter_map(parse_file).collect());
+    }
     let path = format!("/games/{GAME_ID}/mods/{id}/files");
     let mut files = Vec::new();
     let mut offset = 0;
@@ -225,9 +274,13 @@ fn strip_tags(html: &str) -> String {
 }
 
 pub fn fetch_dependencies(id: i64, credentials: &Credentials) -> Result<Vec<Dependency>> {
-    let path = format!("/games/{GAME_ID}/mods/{id}/dependencies");
-    let page = get(&path, &[("_limit", PAGE_SIZE.to_string())], credentials)?;
-    let data = page["data"].as_array().cloned().unwrap_or_default();
+    let data = if credentials.can_ask_modio() {
+        let path = format!("/games/{GAME_ID}/mods/{id}/dependencies");
+        let page = get(&path, &[("_limit", PAGE_SIZE.to_string())], credentials)?;
+        page["data"].as_array().cloned().unwrap_or_default()
+    } else {
+        published_catalog::fetch_mod(id)?.dependencies
+    };
     Ok(data
         .iter()
         .filter_map(|d| {
@@ -264,6 +317,7 @@ pub fn parse_mod(json: &Value) -> Option<CatalogMod> {
         subscribers: json["stats"]["subscribers_total"].as_i64().unwrap_or(0),
         installable: !download_url.is_empty(),
         download_url,
+        has_dependencies: json["dependencies"] == true,
     })
 }
 
@@ -295,7 +349,8 @@ pub fn exchange_email_code(code: &str, credentials: &Credentials) -> Result<Stri
 
 fn email_auth(endpoint: &str, form: &[(&str, &str)], credentials: &Credentials) -> Result<Value> {
     let key = credentials
-        .key()
+        .api_key
+        .as_deref()
         .ok_or("Signing in by email needs a mod.io API key first. Add one in Settings.")?;
     let request = CLIENT
         .post(format!("{API}/oauth/{endpoint}"))
@@ -433,10 +488,11 @@ mod tests {
     }
 
     #[test]
-    fn asks_for_credentials_before_going_online() {
-        if built_in_key().is_none() {
-            let error = fetch_mod(1, &Credentials::default()).unwrap_err();
-            assert!(error.contains("API key"));
-        }
+    fn waits_as_long_as_modio_says() {
+        let seconds = |header| wait_after(header).map(|w| w.as_secs());
+        assert_eq!(seconds(Some("7")), Some(7));
+        assert_eq!(seconds(Some("0")), Some(60));
+        assert_eq!(seconds(None), Some(60));
+        assert_eq!(seconds(Some("3600")), None);
     }
 }

@@ -13,4 +13,5 @@ description: What to do when a mod, the game or a restore does not work.
 | **Restore game files** is offered | Something kept a game file open. Close the game and click it |
 | Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let the store verify the game |
 | Files still look wrong | Steam: Properties > Installed Files > Verify. Epic has a Verify button too, in the options of the game in your library. SnowMan notices the new files |
+| **SnowMan's list of mods** cannot be reached or is not available | You can still use the last list and everything you have installed. Try again later. If you cannot wait, get a free API key from <https://mod.io/me/access> and save it in **Settings** > **mod.io** > **Advanced**. SnowMan then asks mod.io directly |
 | Asking for help | Include the log of the mod, or SnowMan's own. **Logs** > **Copy** or **Show in folder** |

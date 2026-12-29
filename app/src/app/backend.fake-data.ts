@@ -338,7 +338,6 @@ export function createFakeState(scenario: string): AppState {
       signedIn: false,
       email: '',
       hasApiKey: scenario !== 'empty' && scenario !== 'setup',
-      hasBuiltInKey: false,
     },
     gameReady: !!active && !isBroken,
     modsPathProblem: '',

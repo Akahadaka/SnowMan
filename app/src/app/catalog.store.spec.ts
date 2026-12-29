@@ -123,8 +123,10 @@ describe('CatalogStore', () => {
   it('reloads when the backend refreshes the catalogue by itself', async () => {
     const { backend, store } = setUp();
     backend.on('search_catalog', () => ({ items: [], total: 0 }));
+    backend.on('catalog_status', () => ({ ...emptyStatus, count: 8 }));
     await store.start();
     await store.start();
+    expect(backend.callsTo('sync_catalog')).toHaveLength(0);
     expect(backend.callsTo('search_catalog')).toHaveLength(1);
 
     backend.on('catalog_status', () => ({ ...emptyStatus, count: 9 }));
@@ -139,6 +141,30 @@ describe('CatalogStore', () => {
     await vi.runAllTimersAsync();
     expect(store.status()?.count).toBe(9);
     expect(backend.callsTo('search_catalog')).toHaveLength(2);
+  });
+
+  it('downloads the catalogue by itself the first time', async () => {
+    const { backend, store } = setUp();
+    backend.on('search_catalog', () => ({ items: [mod(1)], total: 1 }));
+    backend.on('sync_catalog', () => ({ ...emptyStatus, count: 1 }));
+    await store.start();
+    expect(backend.callsTo('sync_catalog')).toHaveLength(1);
+    expect(store.status()?.count).toBe(1);
+    expect(ids(store)).toEqual([1]);
+  });
+
+  it('can try again when the first download fails', async () => {
+    const { backend, store } = setUp();
+    backend.on('search_catalog', () => ({ items: [], total: 0 }));
+    backend.on('sync_catalog', () => Promise.reject('Offline.'));
+    await store.start();
+    expect(store.isSyncing()).toBe(false);
+    expect(store.syncError()).toBe('Offline.');
+
+    backend.on('sync_catalog', () => ({ ...emptyStatus, count: 1 }));
+    await store.sync();
+    expect(store.syncError()).toBe('');
+    expect(store.status()?.count).toBe(1);
   });
 
   it('shows the details of the mod that is open, and caches them', async () => {

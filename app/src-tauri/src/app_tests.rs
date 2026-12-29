@@ -3,6 +3,7 @@ use crate::game_starter::tests::{foreign, older};
 use crate::pak::tests::write_pak;
 use crate::pak::Pak;
 use crate::pe::tests::write_library;
+use crate::published_catalog::tests::{go_offline, pack, serve as published};
 use std::fs::File;
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
@@ -845,15 +846,17 @@ fn a_version_on_this_pc_needs_nothing_from_modio() {
 }
 
 #[test]
-fn the_picker_works_without_a_key() {
+fn the_picker_works_offline() {
     let w = world();
     let first = w.app.state().active_profile_id;
     w.install_version(1, Reach::Only(&first, Some(true)));
     w.publish(4);
     let list = w.app.mod_versions(7);
-    if modio::built_in_key().is_none() {
-        assert!(list.problem.contains("API key"), "{}", list.problem);
-    }
+    assert!(
+        list.problem.contains("cannot be reached"),
+        "{}",
+        list.problem
+    );
     let seen: Vec<_> = list
         .versions
         .iter()
@@ -3133,4 +3136,167 @@ fn a_mod_takes_the_place_of_the_starter_for_a_session() {
             assert_eq!(w.starter(), (true, String::new()));
         }
     }
+}
+
+/// Two mods as SnowMan's service publishes them: 7 needs 8. Their files cannot be downloaded.
+fn publish_two_mods(generated_at: i64) {
+    let record = |id: i64, needs: bool| {
+        json!({
+            "id": id, "name": format!("Mod {id}"), "summary": "Short", "date_updated": 9,
+            "submitted_by": { "username": "olga" }, "dependencies": needs,
+            "description_plaintext": "Long", "tags": [], "stats": { "downloads_total": 3 },
+            "media": { "images": [{ "original": "https://image.modcdn.io/a.png" }] },
+            "modfile": { "id": id * 10, "version": "2", "filesize": 5,
+                "download": { "binary_url": "https://nowhere.invalid/x" } }
+        })
+    };
+    let file = |id: i64, version: &str| {
+        json!({ "id": id, "version": version, "date_added": 1, "filesize": 5, "changelog": "New",
+            "download": { "binary_url": "https://nowhere.invalid/x" } })
+    };
+    published(vec![
+        (
+            "catalogue",
+            pack(&json!({ "format": 1, "generated_at": generated_at,
+                "mods": [record(7, true), record(8, false)] })),
+        ),
+        (
+            "mods/7",
+            pack(&json!({ "format": 1, "record": record(7, true),
+                "files": [file(70, "2"), file(69, "1")],
+                "dependencies": [{ "mod_id": 8, "name": "Mod 8" }] })),
+        ),
+        (
+            "mods/8",
+            pack(&json!({ "format": 1, "record": record(8, false),
+                "files": [file(80, "2")], "dependencies": [] })),
+        ),
+    ]);
+}
+
+#[test]
+fn a_new_player_browses_without_a_key() {
+    let w = world();
+    publish_two_mods(1000);
+    w.app.sync_catalog().unwrap();
+    let status = w.app.catalog.status().unwrap();
+    assert_eq!((status.count, status.synced_at), (2, 1000));
+
+    let details = w.app.mod_details(7).unwrap();
+    assert_eq!(details.description, "Long");
+    assert_eq!(details.images, ["https://image.modcdn.io/a.png"]);
+    assert_eq!(details.dependencies[0].modio_id, 8);
+
+    let list = w.app.mod_versions(7);
+    assert_eq!(list.problem, "");
+    let seen: Vec<_> = list
+        .versions
+        .iter()
+        .map(|v| (v.file_id, v.is_newest))
+        .collect();
+    assert_eq!(seen, [(70, true), (69, false)]);
+}
+
+#[test]
+fn finds_what_a_mod_needs_without_a_key() {
+    let w = world();
+    publish_two_mods(1000);
+    let profile = w.app.state().active_profile_id;
+    let (entry, record) = w.app.look_up(7).unwrap();
+    assert!(entry.has_dependencies);
+    assert_eq!(record.unwrap()["dependencies"], json!(true));
+
+    // A mod's own file is rarely written again, so its numbers are old.
+    let mut popular = w.app.catalog.get(7).unwrap();
+    popular.downloads = 5000;
+    w.app.catalog.save(&[popular]).unwrap();
+    w.app.look_up(7).unwrap();
+    assert_eq!(w.app.catalog.get(7).unwrap().downloads, 5000);
+    // Mod 8 is found and tried, but this test has no files to download.
+    let error = w
+        .app
+        .add_dependencies(7, &profile, &mut HashSet::from([7]))
+        .unwrap_err();
+    assert!(error.contains("Mod 8"), "{error}");
+}
+
+#[test]
+fn an_older_shared_file_gets_its_own_record() {
+    let w = world();
+    publish_two_mods(1000);
+    let wanted = |file: i64| -> SharedMod {
+        serde_json::from_value(
+            json!({ "id": 7, "name": "Seven", "file": file, "version": "1", "enabled": true }),
+        )
+        .unwrap()
+    };
+    let (entry, record) = w.app.look_up_file(&wanted(69)).unwrap();
+    assert_eq!(entry.file_id, 69);
+    assert_eq!(record.unwrap()["modfile"]["id"], 69);
+    // A file that is newer than what was published: mod.io itself decides at the download.
+    let (entry, record) = w.app.look_up_file(&wanted(71)).unwrap();
+    assert!(entry.download_url.ends_with("/mods/7/files/71/download"));
+    assert!(record.is_none());
+}
+
+#[test]
+fn the_last_catalogue_works_while_the_service_is_down() {
+    let w = world();
+    publish_two_mods(1000);
+    w.app.sync_catalog().unwrap();
+    go_offline();
+    assert!(w
+        .app
+        .sync_catalog()
+        .unwrap_err()
+        .contains("cannot be reached"));
+    assert_eq!(w.app.catalog.status().unwrap().count, 2);
+    // The dialog shows what the catalogue knows, says why there is no more, and can try again.
+    let error = w.app.mod_details(7).unwrap_err();
+    assert!(error.contains("internet connection"), "{error}");
+    let (entry, record) = w.app.look_up(7).unwrap();
+    assert!(record.is_none());
+    // Remembered, so that the player hears that something is missing.
+    assert!(entry.has_dependencies);
+    let profile = w.app.state().active_profile_id;
+    let error = w
+        .app
+        .add_dependencies(7, &profile, &mut HashSet::from([7]))
+        .unwrap_err();
+    assert!(error.contains("could not be looked up"), "{error}");
+}
+
+#[test]
+fn an_older_published_catalogue_is_not_used() {
+    let w = world();
+    publish_two_mods(1000);
+    w.app.sync_catalog().unwrap();
+    let mut newer = w.app.catalog.get(7).unwrap();
+    newer.name = "Newer".into();
+    w.app.catalog.save(&[newer]).unwrap();
+    publish_two_mods(900);
+    w.app.sync_catalog().unwrap();
+    assert_eq!(w.app.catalog.get(7).unwrap().name, "Newer");
+    assert_eq!(w.app.catalog.status().unwrap().synced_at, 1000);
+    // And one that lost a mod removes it here too.
+    published(vec![(
+        "catalogue",
+        pack(&json!({ "format": 1, "generated_at": 1100, "mods": [{ "id": 8 }] })),
+    )]);
+    w.app.sync_catalog().unwrap();
+    assert!(w.app.catalog.get(7).is_none());
+}
+
+#[test]
+fn a_listed_change_is_not_undone_by_an_older_record() {
+    let w = world();
+    publish_two_mods(1000);
+    w.app.sync_catalog().unwrap();
+    let mut changed = w.app.catalog.get(7).unwrap();
+    changed.date_updated += 1;
+    changed.file_id = 71;
+    w.app.catalog.save(&[changed]).unwrap();
+    let (entry, record) = w.app.look_up(7).unwrap();
+    assert_eq!((entry.file_id, record.is_none()), (71, true));
+    assert_eq!(w.app.catalog.get(7).unwrap().file_id, 71);
 }

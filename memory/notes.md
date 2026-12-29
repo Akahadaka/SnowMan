@@ -25,6 +25,8 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 18 branch: feature/18-log-reader
 - Iteration 23 branch: feature/23-epic-starter (on top of 14; AC-08 and AC-09, by hand and with the real game, are open)
 - Iteration 24 branch: feature/24-website
+- Iteration 25 branch: feature/25-modio-catalogue-service (on top of 26 and 24)
+- Iteration 26 branch: feature/26-usage-analytics (on top of 24 and 25; AC-09, after the first deploy, is open)
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -61,6 +63,13 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 23: the starter holds no lock while it loads Windows' `version.dll`. Reason: a test showed that the game hangs if another library asks for a version while Windows loads it.
 - Iteration 24: the user guide lives in `website/src/content/docs/docs/`, not in `docs/`. Reason: Starlight expects its pages there, and a second copy would drift.
 - Iteration 24: deploying is a job of its own that runs no npm code of the website. Reason: building runs hundreds of packages, and none of them should have the right to deploy.
+- Iteration 25: a scheduled function publishes the mod list as files, and nothing forwards requests to mod.io. Reason: the owner's key gets 60 requests a minute for everybody together, and one first refresh takes 50.
+- Iteration 25: a Firebase function rather than a GitHub Action. Reason: the owner's decision; it needs billing.
+- Iteration 25: everybody downloads the whole list, without deltas. Reason: it is 0.7 MB, and what mod.io removes must not live on in old deltas.
+- Iteration 26: usage data is on by default, with a notice, and nothing is sent in the run that shows it first. Reason: the owner's decision. It was made knowing that EU rules ask for consent first.
+- Iteration 26: the app sends to a relay of ours, not to Google. Reason: Google's secret must not be in a program whose code is public.
+- Iteration 26: the switch has a file and a command of its own. Reason: settings are locked during a session, and off always has to work.
+- Iteration 26: a damaged `usage.json` means off. Reason: it may have said so.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.
@@ -73,4 +82,5 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 14: `sandbox-background.sh` in the planning repo's `feature/14-save-manager` runs the real program without a window against a stand-in game: it waits, copies, refuses a cut-off save and quits.
 - Iteration 14: when the Steam launch option starts SnowMan, Steam may count it as part of the game and show the game as running until SnowMan is closed. Not checked yet. If so, SnowMan has to be started outside Steam's process tree.
 - mod.io lists only a mod's current file unless `platform_status=live_and_approved` is sent. Without the `X-Modio-Platform` header it lists console files too.
-- mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.
+- mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. A user's own key passes the first check of the email sign-in (tested with an invalid address); a real code was not tried.
+- Iteration 25: mod.io's permission to republish its list is still to be asked (message in spec 25). Its terms allow it to end access without notice.

@@ -5,7 +5,7 @@ import { NotificationStore } from './notification.store';
 
 const API_KEY_PAGE = 'https://mod.io/me/access';
 
-/** Connects SnowMan to mod.io, by email code or by API key. */
+/** Connects SnowMan to mod.io itself, by email code or by API key. Nobody needs this to use SnowMan. */
 @Component({
   selector: 'app-modio-account-panel',
   templateUrl: './modio-account-panel.component.html',
@@ -18,9 +18,7 @@ export class ModioAccountPanelComponent {
 
   protected readonly account = computed(() => this.store.state()?.account);
   /** mod.io only sends codes to applications that identify themselves with a key. */
-  protected readonly canUseEmail = computed(
-    () => !!this.account()?.hasApiKey || !!this.account()?.hasBuiltInKey,
-  );
+  protected readonly canUseEmail = computed(() => !!this.account()?.hasApiKey);
   /** The address a code was sent to, or empty before that. */
   protected readonly codeSentTo = signal('');
 

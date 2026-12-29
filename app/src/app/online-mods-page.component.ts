@@ -20,6 +20,7 @@ import { IconComponent } from './icon.component';
 import { ModioAccountPanelComponent } from './modio-account-panel.component';
 
 const VISIBLE_TAGS = 10;
+const MODIO_PAGE = 'https://mod.io/g/snowrunner';
 
 const SORTS: { value: CatalogSort; label: string }[] = [
   { value: 'downloads', label: 'Most downloaded' },
@@ -69,13 +70,6 @@ export class OnlineModsPageComponent implements OnInit {
   );
 
   protected readonly isCatalogEmpty = computed(() => this.catalog.status()?.count === 0);
-  protected readonly hasCredential = computed(() => {
-    const account = this.store.state()?.account;
-    return !!account && (account.signedIn || account.hasApiKey);
-  });
-  protected readonly canSync = computed(
-    () => this.hasCredential() || !!this.store.state()?.account.hasBuiltInKey,
-  );
   protected readonly syncText = computed(() => {
     const task = this.store.tasks().get(CATALOG_TASK_KEY);
     if (task && task.phase !== 'failed') {
@@ -122,6 +116,10 @@ export class OnlineModsPageComponent implements OnInit {
 
   ngOnInit(): void {
     void this.catalog.start();
+  }
+
+  protected openModio(): void {
+    void this.store.openUrl(MODIO_PAGE);
   }
 
   protected setSort(value: string): void {

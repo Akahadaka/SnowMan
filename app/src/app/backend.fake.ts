@@ -295,14 +295,7 @@ class FakeBackend implements BackendBridge {
     set_mod_pinned: ({ key, pinned }) => this.patchMod(key, { pinned }),
     mod_versions: async ({ modioId }) => {
       await wait(500);
-      const versions = this.listVersions(modioId);
-      if (this.state.account.signedIn || this.state.account.hasApiKey) {
-        return { versions, problem: '' };
-      }
-      return {
-        versions: versions.filter((version) => version.isInstalled || version.isNewest),
-        problem: 'mod.io needs a sign-in or an API key first. Add one in Settings.',
-      };
+      return { versions: this.listVersions(modioId), problem: '' };
     },
     install_version: async ({ modioId, fileId }) => {
       const key = `modio-${modioId}`;
@@ -407,9 +400,6 @@ class FakeBackend implements BackendBridge {
     },
     catalog_status: () => this.describeCatalog(),
     sync_catalog: async () => {
-      if (!this.state.account.signedIn && !this.state.account.hasApiKey) {
-        throw 'mod.io needs a sign-in or an API key first.';
-      }
       for (let received = 0; received <= 4300; received += 430) {
         this.emitProgress({ key: 'catalog', phase: 'syncing', received, total: 4300 });
         await wait(150);
