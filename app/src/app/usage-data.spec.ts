@@ -8,6 +8,7 @@ import { TestBridge, createStore, deferred, stubLocalStorage } from './backend.t
 import { createTestState } from './backend.test-data';
 import type { AppState, UsageData } from './backend.types';
 import { moveFocus } from './focus-rescue';
+import listSource from './notification-list.component.ts?raw';
 import { reportOnScreen } from './on-screen';
 import settingsHtml from './settings-page.component.html?raw';
 import { UsageDataPanelComponent } from './usage-data-panel.component';
@@ -20,9 +21,11 @@ vi.mock('./focus-rescue', () => ({ rescueFocus: vi.fn(), moveFocus: vi.fn() }));
 vi.mock('./on-screen', () => ({ reportOnScreen: vi.fn() }));
 
 const ID = '1234567890.987654321';
-const due: UsageData = { isOn: true, isNoticeDue: true, id: '', formerId: '' };
-const withId: UsageData = { ...due, id: ID };
-const off: UsageData = { isOn: false, isNoticeDue: false, id: '', formerId: '' };
+/** The run that shows the notice first. */
+const due: UsageData = { isOn: true, isSending: false, isNoticeDue: true, id: '', formerId: '' };
+/** A later run. */
+const withId: UsageData = { ...due, isSending: true, id: ID };
+const off: UsageData = { ...due, isOn: false, isNoticeDue: false };
 const withUsage = (usage: UsageData | null, revision = 0): AppState =>
   createTestState([], { usage, revision });
 const oneLine = (text: string) => text.replace(/\s+/g, ' ');
@@ -70,6 +73,14 @@ describe('the store', () => {
     expect(messages()).toEqual(['It is off until you close SnowMan.']);
   });
 
+  it('stays as it was after a failed Keep on', async () => {
+    const { app, backend, messages } = await setUp(withId);
+    backend.on('set_usage_data', () => Promise.reject('Nothing has changed.'));
+    expect(await app.setUsageData(true)).toBe(false);
+    expect(app.state()?.usage).toEqual(withId);
+    expect(messages()).toEqual(['Nothing has changed.']);
+  });
+
   it('does not trouble the player if the notice cannot be noted as seen', async () => {
     const { app, backend, messages } = await setUp(due);
     backend.on('usage_notice_shown', () => Promise.reject('The disk is full.'));
@@ -104,9 +115,50 @@ describe('the notice', () => {
   it('is noted as seen by what watches the screen, not before', async () => {
     const { backend } = await create(due);
     expect(backend.callsTo('usage_notice_shown')).toEqual([]);
-    const [, action] = vi.mocked(reportOnScreen).mock.calls[0];
+    const [isShown, action] = vi.mocked(reportOnScreen).mock.calls[0];
+    expect(isShown()).toBe(true);
     action();
     expect(backend.callsTo('usage_notice_shown')).toHaveLength(1);
+  });
+
+  it.each([off, { ...withId, isNoticeDue: false }, null])(
+    'is not noted while it is not there (%o)',
+    async (usage) => {
+      await create(usage);
+      const [isShown] = vi.mocked(reportOnScreen).mock.calls[0];
+      expect(isShown()).toBe(false);
+    },
+  );
+
+  it('is announced once it can be seen, until it is answered', async () => {
+    const { backend, notice } = await create(due);
+    expect(notice['announcement']()).toBe('');
+    const [isShown, action] = vi.mocked(reportOnScreen).mock.calls[0];
+    action();
+    expect(notice['announcement']()).toContain('Usage data is on');
+    backend.on('set_usage_data', () => withUsage(off, 1));
+    await notice['answer'](false);
+    expect(notice['announcement']()).toBe('');
+    expect(isShown()).toBe(false);
+  });
+
+  it('has the place of the announcement on the page before there is one', () => {
+    const place = noticeSource.search(/<p[^>]*role="status"[^>]*>{{ announcement\(\) }}/);
+    expect(place).toBeGreaterThan(-1);
+    expect(place).toBeLessThan(noticeSource.indexOf('@if (isDue'));
+  });
+
+  it('stays after a Keep on that could not be saved', async () => {
+    const { backend, navigateByUrl, notice } = await create(withId);
+    backend.on('set_usage_data', () => Promise.reject('Nothing has changed.'));
+    await notice['answer'](true);
+    expect(notice['isDue']()).toBe(true);
+    expect(navigateByUrl).not.toHaveBeenCalled();
+  });
+
+  it('is not covered by messages, which stay above it', () => {
+    expect(noticeSource).toContain('[anchor-name:--usage-notice]');
+    expect(listSource).toContain('anchor(--usage-notice top, 0px)');
   });
 
   it('keeps it on', async () => {
@@ -156,10 +208,25 @@ describe('the notice', () => {
     expect(shellSource).toContain('<app-usage-notice');
   });
 
-  it('says that doing nothing means on, and who gets what', () => {
+  it('says in the first run that nothing is sent yet, and later that it is', async () => {
+    const first = (await create(due)).notice['timing']();
+    expect(first).toContain('Nothing is sent now');
+    expect(first).toContain('next start');
+    expect(first).toContain('unless you turn it off');
+
+    const later = (await create(withId)).notice['timing']();
+    expect(later).toContain('SnowMan sends it now');
+    expect(later).toContain('Turn it off to stop');
+    expect(later).not.toMatch(/next start|nothing is sent/i);
+
+    // The id is made a little after sending has begun, so it does not decide.
+    expect((await create({ ...withId, id: '' })).notice['timing']()).toBe(later);
+  });
+
+  it('says in every run that doing nothing means on, and who gets what', () => {
     const text = oneLine(noticeSource);
-    expect(text).toContain('If you do nothing, it stays on');
-    expect(text).toContain('next start');
+    expect(text).toContain('Usage data is on</h2>');
+    expect(text).toContain('{{ timing() }} If you do nothing, it stays on');
     for (const part of ['Google Analytics', 'random id', 'country', 'Steam or Epic']) {
       expect(text).toContain(part);
     }
@@ -179,6 +246,22 @@ describe('Usage data in Settings', () => {
     );
     expect(settingsHtml).toContain('<app-usage-data-panel');
     expect(panelHtml).not.toMatch(/lockReason|isLocked|\[disabled\]/);
+  });
+
+  it('asks for the state when it opens, because the id is made without an event', async () => {
+    const { app, backend, panel } = await create({ ...withId, id: '' });
+    backend.on('get_state', () => withUsage(withId));
+    panel.ngOnInit();
+    await vi.waitFor(() => expect(app.state()?.usage?.id).toBe(ID));
+  });
+
+  it('says that there is no id only in a run that makes none', () => {
+    const [sending, waiting] = oneLine(panelHtml)
+      .split('@if (usage.isSending) {')[1]
+      .split('} @else {');
+    expect(sending).not.toMatch(/no id/i);
+    expect(sending).toContain('when you open Settings');
+    expect(waiting).toContain('There is no id until then');
   });
 
   it('follows the state after a click, whatever became of it', async () => {
@@ -227,12 +310,28 @@ describe('the pretend backend', () => {
     const set = async (enabled: boolean) =>
       (await backend.invokeCommand('set_usage_data', { enabled })).usage;
     expect(await set(false)).toEqual({ ...off, formerId: ID });
-    expect(await set(true)).toEqual({ ...due, isNoticeDue: false });
+    expect(await set(true)).toEqual({ ...withId, isNoticeDue: false, id: '' });
+  });
+
+  it('sends nothing in the run that shows the notice first, whatever the answer', async () => {
+    const { backend } = await start('notice');
+    const { usage } = await backend.invokeCommand('set_usage_data', { enabled: true });
+    expect(usage).toEqual({ ...due, isNoticeDue: false });
   });
 
   it('can fail to save, and is off all the same', async () => {
     const { backend } = await start('unsaved');
-    await expect(backend.invokeCommand('set_usage_data', { enabled: false })).rejects.toBeTruthy();
+    await expect(backend.invokeCommand('set_usage_data', { enabled: false })).rejects.toContain(
+      'only until SnowMan is closed',
+    );
     expect((await backend.invokeCommand('get_state')).usage).toEqual({ ...off, formerId: ID });
+  });
+
+  it('can fail to keep it on, and changes nothing', async () => {
+    const { backend } = await start('unsaved');
+    await expect(backend.invokeCommand('set_usage_data', { enabled: true })).rejects.toContain(
+      'nothing has changed',
+    );
+    expect((await backend.invokeCommand('get_state')).usage).toEqual(withId);
   });
 });

@@ -146,6 +146,14 @@ export class AppStateStore {
     }
   }
 
+  /** For what the backend changes without an event about it. */
+  async refresh(): Promise<void> {
+    const state = await this.ask('get_state', 'get_state');
+    if (state) {
+      this.applyState(state);
+    }
+  }
+
   /** True while the given task key or command name is in progress. */
   isPending(key: string): boolean {
     return this.pendingKeys().has(key) || this.isTaskRunning(key);
@@ -406,11 +414,8 @@ export class AppStateStore {
   async setUsageData(enabled: boolean): Promise<boolean> {
     const isSaved = await this.change('set_usage_data', 'set_usage_data', { enabled });
     if (!isSaved) {
-      // It is off for this run even so, and the event that says so may still be on its way.
-      const state = await this.ask('get_state', 'get_state');
-      if (state) {
-        this.applyState(state);
-      }
+      // Switching off works for this run even so, and the event about it may still be on its way.
+      await this.refresh();
     }
     return isSaved;
   }
@@ -494,10 +499,7 @@ export class AppStateStore {
     ...params: CommandParams<N>
   ): Promise<boolean> {
     const result = await this.run(name, name, ...params);
-    const state = await this.run('get_state', 'get_state');
-    if (state) {
-      this.applyState(state);
-    }
+    await this.refresh();
     if (!result) {
       return false;
     }

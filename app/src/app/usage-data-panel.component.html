@@ -51,7 +51,14 @@
       </div>
     </div>
   } @else if (usage.isOn) {
-    <p class="text-sm">You have no id yet. SnowMan makes one when it first sends something.</p>
+    <p class="text-sm">
+      @if (usage.isSending) {
+        SnowMan makes an id right before it first sends something. After that, you find it here when
+        you open Settings.
+      } @else {
+        Nothing is sent before the next start of SnowMan. There is no id until then.
+      }
+    </p>
   }
 
   <div class="grid gap-3 text-sm">

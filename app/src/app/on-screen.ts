@@ -1,21 +1,31 @@
 import { DOCUMENT, afterRenderEffect, inject, type Signal } from '@angular/core';
 
-type Page = Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>;
+/** What can lie over the whole page: a dialog, or the splash screen of index.html. */
+const COVERS = 'dialog:modal, #splash';
 
-/** Acts once, as soon as the window is visible. Returns what stops the wait. */
-export function whenVisible(page: Page, action: () => void): () => void {
-  if (page.visibilityState === 'visible') {
-    action();
-    return () => undefined;
-  }
-  const stop = () => page.removeEventListener('visibilitychange', check);
+/** Acts once, as soon as the window is visible and nothing covers the page. Returns what stops the wait. */
+export function whenSeen(page: Document, action: () => void): () => void {
+  let frame = 0;
   const check = () => {
-    if (page.visibilityState === 'visible') {
-      stop();
-      action();
-    }
+    // A dialog that was just asked for is only open in the next frame. A hidden window has none.
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      if (page.visibilityState === 'visible' && !page.querySelector(COVERS)) {
+        stop();
+        action();
+      }
+    });
   };
+  // No event of the page tells when the last dialog closes.
+  const changes = new MutationObserver(check);
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    changes.disconnect();
+    page.removeEventListener('visibilitychange', check);
+  };
+  changes.observe(page.body, { attributeFilter: ['open'], childList: true, subtree: true });
   page.addEventListener('visibilitychange', check);
+  check();
   return stop;
 }
 
@@ -24,7 +34,7 @@ export function reportOnScreen(isShown: Signal<boolean>, action: () => void): vo
   const page = inject(DOCUMENT);
   afterRenderEffect((onCleanup) => {
     if (isShown()) {
-      onCleanup(whenVisible(page, action));
+      onCleanup(whenSeen(page, action));
     }
   });
 }

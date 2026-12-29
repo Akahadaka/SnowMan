@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, computed, inject } from '@angular/core';
 import { AppStateStore } from './app-state.store';
 import { IconComponent } from './icon.component';
 import { NotificationStore } from './notification.store';
@@ -12,7 +12,7 @@ import { NEVER_SENT, SENT_WITH_EACH_EVENT, USAGE_EVENTS } from './usage-data-lis
   host: { class: 'grid grid-cols-[minmax(0,1fr)] gap-4' },
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class UsageDataPanelComponent {
+export class UsageDataPanelComponent implements OnInit {
   protected readonly store = inject(AppStateStore);
   private readonly notifications = inject(NotificationStore);
 
@@ -20,6 +20,11 @@ export class UsageDataPanelComponent {
   protected readonly events = USAGE_EVENTS;
   protected readonly sentWithEachEvent = SENT_WITH_EACH_EVENT;
   protected readonly neverSent = NEVER_SENT;
+
+  ngOnInit(): void {
+    // The backend makes the id right before the first request, without an event about it.
+    void this.store.refresh();
+  }
 
   /** The switch follows the store, so a refused change never leaves it showing the wrong state. */
   protected async toggle(checkbox: HTMLInputElement): Promise<void> {

@@ -42,6 +42,7 @@ const localKey = (name: string) => `local-${name.toLowerCase().replace(/\W+/g, '
 
 const switchOff = ({ id, formerId }: UsageData): UsageData => ({
   isOn: false,
+  isSending: false,
   isNoticeDue: false,
   id: '',
   formerId: id || formerId,
@@ -444,14 +445,20 @@ class FakeBackend implements BackendBridge {
       if (!usage) {
         throw 'This SnowMan sends no usage data.';
       }
-      if (this.scenario === 'unsaved') {
-        this.patch({ usage: switchOff(usage) });
-        throw 'SnowMan could not save your choice. Usage data stays off until you close SnowMan. Check this setting again after the next start.';
+      const isUnsaved = this.scenario === 'unsaved';
+      if (!enabled) {
+        const state = this.patch({ usage: switchOff(usage) });
+        if (isUnsaved) {
+          throw 'Usage data is off, but your choice could not be saved. It lasts only until SnowMan is closed.';
+        }
+        return state;
       }
+      if (isUnsaved) {
+        throw 'Your choice could not be saved, so nothing has changed. Try again in a moment.';
+      }
+      const isSending = this.scenario !== 'notice';
       return this.patch({
-        usage: enabled
-          ? { isOn: true, isNoticeDue: false, id: usage.id, formerId: '' }
-          : switchOff(usage),
+        usage: { isOn: true, isSending, isNoticeDue: false, id: usage.id, formerId: '' },
       });
     },
 

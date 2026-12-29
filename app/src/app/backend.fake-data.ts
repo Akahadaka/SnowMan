@@ -269,7 +269,7 @@ function createFakeUsage(scenario: string): UsageData | null {
     return null;
   }
   const id = scenario === 'notice' ? '' : '1234567890.987654321';
-  return { isOn: true, isNoticeDue: true, id, formerId: '' };
+  return { isOn: true, isSending: scenario !== 'notice', isNoticeDue: true, id, formerId: '' };
 }
 
 export function createFakeState(scenario: string): AppState {

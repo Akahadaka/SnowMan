@@ -133,6 +133,8 @@ export type GameUpdate = 'none' | 'waiting' | 'running';
 /** The player's choice about usage data. Texts are empty if there is no such id. */
 export interface UsageData {
   isOn: boolean;
+  /** It is on, and the notice was on screen in an earlier run, so this run may send. */
+  isSending: boolean;
   /** The current notice waits for an answer. */
   isNoticeDue: boolean;
   /** Made right before the first request, so it exists only if something may have been sent. */
@@ -513,7 +515,10 @@ export interface Commands {
   sign_out: [void, AppState];
   /** The notice is on the screen, so the next run may send. */
   usage_notice_shown: [void, null];
-  /** Also the answer to the notice. If nothing can be saved it rejects, and is off for this run. */
+  /**
+   * Also the answer to the notice. It rejects if the choice cannot be saved: switching on then
+   * changes nothing, but switching off still counts until SnowMan is closed.
+   */
   set_usage_data: [{ enabled: boolean }, AppState];
   preview_deploy: [void, DeployPreview];
   launch_game: [{ modded: boolean }, AppState];
