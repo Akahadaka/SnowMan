@@ -7,10 +7,17 @@ import { IconComponent } from './icon.component';
 import { ModioAccountPanelComponent } from './modio-account-panel.component';
 import { NotificationStore } from './notification.store';
 import { PathFieldComponent } from './path-field.component';
+import { SaveAutoStartComponent } from './save-auto-start.component';
 
 @Component({
   selector: 'app-settings-page',
-  imports: [GameFinderComponent, IconComponent, ModioAccountPanelComponent, PathFieldComponent],
+  imports: [
+    GameFinderComponent,
+    IconComponent,
+    ModioAccountPanelComponent,
+    PathFieldComponent,
+    SaveAutoStartComponent,
+  ],
   templateUrl: './settings-page.component.html',
   host: { class: 'flex h-full flex-col' },
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -48,7 +55,10 @@ export class SettingsPageComponent {
   }
 
   /** The switch follows the store, so a refused change never leaves it showing the wrong state. */
-  protected toggle(setting: 'smartMerge' | 'backupSaves', checkbox: HTMLInputElement): void {
+  protected toggle(
+    setting: 'smartMerge' | 'backupSaves' | 'copySaves',
+    checkbox: HTMLInputElement,
+  ): void {
     const isOn = checkbox.checked;
     checkbox.checked = !isOn;
     void this.save({ [setting]: isOn });

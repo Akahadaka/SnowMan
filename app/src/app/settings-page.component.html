@@ -144,10 +144,34 @@
           <span>
             <span class="font-semibold">Back up saves before playing with mods</span>
             <span class="block text-sm text-base-content/70">
-              Copies your saved games each time you press Start modded.
+              Puts all your saved games into one zip file each time you press Start modded. It is
+              for emergencies, and you can use it without SnowMan.
             </span>
           </span>
         </label>
+        <label class="flex cursor-pointer items-start gap-3">
+          <input
+            #copySaves
+            type="checkbox"
+            role="switch"
+            class="toggle toggle-primary toggle-sm mt-0.5 shrink-0"
+            [checked]="current.copySaves"
+            [disabled]="!!lockReason()"
+            (change)="toggle('copySaves', copySaves)"
+          />
+          <span>
+            <span class="font-semibold">Keep copies of my saves</span>
+            <span class="block text-sm text-base-content/80">
+              Copies every save that the game makes while SnowMan runs, with or without mods. You
+              can go back to each of them on the Saves page.
+            </span>
+          </span>
+        </label>
+      </section>
+
+      <section class="grid grid-cols-[minmax(0,1fr)] gap-3" aria-labelledby="settings-auto-start">
+        <h2 id="settings-auto-start" class="text-lg font-bold">Copy saves whenever you play</h2>
+        <app-save-auto-start />
       </section>
 
       <section class="grid gap-5" aria-labelledby="settings-account">

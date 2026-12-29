@@ -1,5 +1,5 @@
 import '@angular/compiler';
-import { DOCUMENT, type Type } from '@angular/core';
+import { DOCUMENT, type StaticProvider, type Type } from '@angular/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppSidebarComponent } from './app-sidebar.component';
 import sidebarHtml from './app-sidebar.component.html?raw';
@@ -14,6 +14,7 @@ import finderSource from './game-finder.component.ts?raw';
 import { HelpPageComponent } from './help-page.component';
 import { describePhase } from './launch-readiness';
 import { PromptDialogService } from './prompt-dialog.service';
+import { SavesStore } from './saves.store';
 import { SessionPanelComponent } from './session-panel.component';
 import panelSource from './session-panel.component.ts?raw';
 import { SettingsPageComponent } from './settings-page.component';
@@ -32,12 +33,14 @@ async function setUp(state: AppState) {
   const { store, notifications } = createStore(AppStateStore, backend);
   await store.load();
   const prompts = new PromptDialogService();
-  const providers = [
+  const providers: StaticProvider[] = [
     { provide: AppStateStore, useValue: store },
     { provide: PromptDialogService, useValue: prompts },
     { provide: DOCUMENT, useValue: {} },
     { provide: DIALOGS, useValue: dialogs },
   ];
+  const { store: saves } = createStore(SavesStore, backend, providers);
+  providers.push({ provide: SavesStore, useValue: saves });
   const create = <T>(type: Type<T>) => {
     const component = createStore(type, backend, providers);
     return { component: component.store, notifications: component.notifications };
@@ -110,7 +113,7 @@ describe('a long folder name', () => {
     expect(panelSource).toMatch(/class="[^"]*break-words[^"]*">{{ title\(\) }}/);
     expect(panelSource).toMatch(/class="[^"]*break-words[^"]*">{{ message\(\) }}/);
     expect(sidebarHtml).toMatch(
-      /launchReadiness\(\); as readiness\) {\s*<div class="grid grid-cols-\[minmax\(0,1fr\)\] /,
+      /readiness\(\); as readiness\) {\s*<div class="grid grid-cols-\[minmax\(0,1fr\)\] /,
     );
   });
 });

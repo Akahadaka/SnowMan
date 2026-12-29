@@ -286,6 +286,7 @@ export function createFakeState(scenario: string): AppState {
       modsPath: installations.length ? FAKE_MODS_PATH : '',
       smartMerge: true,
       backupSaves: true,
+      copySaves: true,
     },
     profiles: [
       {

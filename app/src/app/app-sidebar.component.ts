@@ -2,9 +2,13 @@ import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/c
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import { AppStateStore } from './app-state.store';
 import { capitalise } from './display-format';
+import { describeLaunchBlock } from './going-back-question';
+import { GoingBackPanelComponent } from './going-back-panel.component';
 import { describeInstallation } from './installations';
 import { IconComponent, type IconName } from './icon.component';
+import type { LaunchReadiness } from './launch-readiness';
 import { PromptDialogService } from './prompt-dialog.service';
+import { SavesStore } from './saves.store';
 import { SessionPanelComponent } from './session-panel.component';
 
 interface NavigationItem {
@@ -17,6 +21,7 @@ const NAVIGATION: NavigationItem[] = [
   { path: '/installed', label: 'Installed', icon: 'package' },
   { path: '/online', label: 'Online', icon: 'globe' },
   { path: '/profiles', label: 'Profiles', icon: 'layers' },
+  { path: '/saves', label: 'Saves', icon: 'history' },
   { path: '/settings', label: 'Settings', icon: 'settings' },
   { path: '/logs', label: 'Logs', icon: 'fileText' },
   { path: '/help', label: 'Help', icon: 'help' },
@@ -24,12 +29,19 @@ const NAVIGATION: NavigationItem[] = [
 
 @Component({
   selector: 'app-sidebar',
-  imports: [IconComponent, RouterLink, RouterLinkActive, SessionPanelComponent],
+  imports: [
+    GoingBackPanelComponent,
+    IconComponent,
+    RouterLink,
+    RouterLinkActive,
+    SessionPanelComponent,
+  ],
   templateUrl: './app-sidebar.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AppSidebarComponent {
   private readonly prompts = inject(PromptDialogService);
+  private readonly saves = inject(SavesStore);
   protected readonly store = inject(AppStateStore);
   protected readonly navigation = NAVIGATION;
   protected readonly profiles = computed(() => this.store.state()?.profiles ?? []);
@@ -45,6 +57,25 @@ export class AppSidebarComponent {
   protected readonly hasUpdate = computed(() => {
     const state = this.store.state();
     return !!state && state.gameUpdate !== 'none' && state.gameReady && !state.needsRestore;
+  });
+
+  /**
+   * A game cannot be started while SnowMan changes its saves. With several games, nothing here says
+   * which one that is. Then the backend refuses the wrong one.
+   */
+  protected readonly readiness = computed((): LaunchReadiness | null => {
+    const readiness = this.store.launchReadiness();
+    const goingBack = this.saves.goingBack();
+    const isBlocked =
+      goingBack && goingBack.phase !== 'waitingForGame' && this.store.installations().length === 1;
+    return isBlocked && readiness?.canStartVanilla
+      ? {
+          canStartModded: false,
+          canStartVanilla: false,
+          message: describeLaunchBlock(goingBack),
+          needsSettings: false,
+        }
+      : readiness;
   });
 
   protected async selectProfile(select: HTMLSelectElement): Promise<void> {

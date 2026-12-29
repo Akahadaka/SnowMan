@@ -78,6 +78,7 @@ export function createTestState(
       launchMode: 'store',
       smartMerge: true,
       backupSaves: true,
+      copySaves: true,
     },
     profiles: [
       {

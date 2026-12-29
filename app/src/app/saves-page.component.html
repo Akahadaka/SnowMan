@@ -1,0 +1,173 @@
+<header class="border-b border-base-300 px-6 pb-4 pt-5">
+  <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+    <div class="min-w-0 flex-1 basis-72">
+      <h1 class="text-2xl font-bold">Saves</h1>
+      <p class="text-sm text-base-content/80">{{ copyingText() }}</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      @if (!isCopying()) {
+        <button
+          type="button"
+          class="btn btn-primary btn-sm"
+          [attr.aria-describedby]="copyingLock() ? 'copying-lock' : null"
+          [disabled]="!!copyingLock()"
+          (click)="switchCopyingOn()"
+        >
+          Switch copying on
+        </button>
+      }
+      @if (slot()?.isInUse) {
+        <button type="button" class="btn btn-outline btn-sm" (click)="keepLast()">
+          <app-icon name="pin" /> Keep the last save
+        </button>
+      }
+    </div>
+  </div>
+  @if (!isCopying() && copyingLock()) {
+    <p id="copying-lock" class="mt-1 text-sm">{{ copyingLock() }}</p>
+  }
+  @if (saves.list(); as list) {
+    @if (list.isRunning && slot()?.isInUse) {
+      <p class="mt-1 text-sm">
+        To keep this exact moment, go to the main menu first, so that the game saves.
+      </p>
+    }
+    @if (list.problem) {
+      <p class="mt-2 flex items-start gap-2 text-sm" role="status">
+        <app-icon class="mt-0.5 text-warning" name="alert" />
+        <span class="min-w-0 break-words">{{ list.problem }}</span>
+      </p>
+    }
+    @if (list.folders.length > 1) {
+      <div class="mt-3 flex flex-wrap items-center gap-2">
+        <label class="text-sm font-semibold" for="saves-game">Saves of</label>
+        <select
+          #game
+          id="saves-game"
+          class="select select-bordered select-sm max-w-full"
+          (change)="selectFolder(game)"
+        >
+          @for (folder of list.folders; track folder.id) {
+            <option [value]="folder.id" [selected]="folder.id === list.folderId">
+              {{ folder.name }}
+            </option>
+          }
+        </select>
+      </div>
+    } @else if (onlyFolder(); as folder) {
+      <p class="mt-3 break-words text-sm font-semibold">Saves of {{ folder.name }}</p>
+    }
+  }
+</header>
+
+<div class="relative min-h-0 flex-1 overflow-y-auto px-6 py-4">
+  <details class="mb-4 rounded-lg border border-base-300">
+    <summary class="cursor-pointer px-4 py-3 text-sm font-semibold">
+      Copy saves whenever you play
+    </summary>
+    <app-save-auto-start class="border-t border-base-300 p-4" />
+  </details>
+
+  @if (slots().length) {
+    <div
+      #tabs
+      class="flex flex-wrap gap-x-5 border-b border-base-300"
+      role="tablist"
+      aria-label="Slots"
+      (keydown)="moveTab($event, tabs)"
+    >
+      @for (entry of slots(); track entry.slot) {
+        <button
+          type="button"
+          role="tab"
+          class="-mb-px border-b-2 px-1 py-2 text-sm"
+          aria-controls="saves-of-slot"
+          [class.border-primary]="entry.slot === slot()?.slot"
+          [class.border-transparent]="entry.slot !== slot()?.slot"
+          [class.font-semibold]="entry.slot === slot()?.slot"
+          [id]="'slot-' + entry.slot"
+          [attr.aria-selected]="entry.slot === slot()?.slot"
+          [tabindex]="entry.slot === slot()?.slot ? 0 : -1"
+          (click)="selectSlot(entry.slot)"
+        >
+          {{ labelSlot(entry) }}
+        </button>
+      }
+    </div>
+
+    <div
+      #panel
+      id="saves-of-slot"
+      class="pt-3"
+      role="tabpanel"
+      tabindex="0"
+      [attr.aria-labelledby]="'slot-' + slot()?.slot"
+    >
+      @if (blockedReason(); as reason) {
+        <p
+          id="saves-blocked"
+          class="mb-3 flex items-start gap-2 rounded-lg border border-primary p-3 text-sm"
+        >
+          <app-icon class="mt-0.5" name="info" />
+          <span class="min-w-0">{{ reason }}</span>
+        </p>
+      }
+      @for (day of days(); track day.start) {
+        <section class="mb-4" [attr.aria-labelledby]="'saves-day-' + day.start">
+          <h2 class="text-sm font-bold" [id]="'saves-day-' + day.start">{{ day.label }}</h2>
+          <ul>
+            @for (entry of day.entries; track entry.copy.id) {
+              <li class="border-b border-base-300">
+                <app-save-copy-row
+                  [copy]="entry.copy"
+                  [slot]="slot()"
+                  [now]="now()"
+                  [needsSeconds]="entry.needsSeconds"
+                  [isBlocked]="!!blockedReason()"
+                  (goBack)="goBack(entry.copy)"
+                  (named)="nameCopy(entry.copy)"
+                  (nameRemoved)="removeName(entry.copy)"
+                  (deleted)="deleteCopy(entry.copy)"
+                />
+                @for (change of entry.modChanges; track change) {
+                  <p
+                    class="flex items-start gap-2 border-t border-dashed border-base-300 px-1 py-2 text-sm"
+                  >
+                    <app-icon class="mt-0.5 text-warning" name="package" />
+                    <span class="min-w-0 break-words"
+                      ><span class="font-semibold">Mods changed here:</span> {{ change }}</span
+                    >
+                  </p>
+                }
+              </li>
+            }
+          </ul>
+        </section>
+      } @empty {
+        <p>There are no copies of this slot yet.</p>
+      }
+      @if (hiddenCount(); as count) {
+        <button type="button" class="btn btn-outline btn-sm" (click)="showOlder()">
+          Show older saves ({{ count }})
+        </button>
+      }
+    </div>
+  } @else if (saves.list()) {
+    <p class="py-6">{{ emptyText() }}</p>
+  } @else if (saves.listError(); as error) {
+    <div class="grid justify-items-start gap-3 py-6">
+      <p class="flex items-start gap-2" role="alert">
+        <app-icon class="mt-1 text-error" name="alert" />
+        <span class="min-w-0 break-words">{{ error }}</span>
+      </p>
+      <button type="button" class="btn btn-outline btn-sm" (click)="saves.refresh()">
+        <app-icon name="refresh" /> Try again
+      </button>
+    </div>
+  } @else {
+    <p class="flex items-center gap-2 py-6" role="status">
+      <span class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
+      Loading your saves…
+    </p>
+  }
+</div>
