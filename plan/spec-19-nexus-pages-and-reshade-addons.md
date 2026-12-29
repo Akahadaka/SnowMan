@@ -1,7 +1,7 @@
 # Spec 19: Nexus Mods pages and ReShade add-ons
 
-Status: design, not built. Builds on [spec 13](spec-13-snowrunner-mod-manager.md) and on spec 15 (mod
-versions, PR #14), which has to be merged first: both change the same code.
+Status: built; AC-13 (by hand) is open, see [Results](#results). Builds on
+[spec 13](spec-13-snowrunner-mod-manager.md) and [spec 15](spec-15-mod-versions.md).
 
 ## Goal
 
@@ -287,7 +287,18 @@ architecture page are updated with steps 2 and 3. Spec 16 also changes `state.js
 - Versions and pins for imported mods.
 - Completing a profile that was imported before all of its mods were there.
 
-## Check before building
+## Results
+
+Built in the three steps above. All criteria that can be tested without Nexus and the real game have tests.
+
+- The two texts were checked again with the finished code, on the official DLLs of ReShade 5.9.2 and 6.9.1.
+- The dialogs were tried in a browser with the pretend backend, by keyboard: `e2e/fake.mjs` in the planning repo.
+- **Not done (AC-13):** no mod from Nexus was imported, as downloading needs an account, and no add-on ran in the real
+  game. The file lists in the tests are those that Nexus shows for the three mods.
+- The advice about files to fetch is above the list of mods in the import dialog, not above its button: below the list
+  it was out of sight.
+
+## Still to check by hand
 
 - The forms of a mod's address in a browser, as Nexus refuses automated visits. Search results also
   mention a short form, `nexusmods.com/mods/<text>`. If players get to see that one, accept it as well.
