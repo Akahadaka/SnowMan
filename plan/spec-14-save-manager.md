@@ -209,8 +209,7 @@ chooses the last option. All are off by default; the Saves page and Settings off
   active installation. It never opens a window by itself. One without a game to follow gives up after 10
   minutes, unless it was started with Windows.
 - The uninstaller removes the entry for starting with Windows. An update keeps the choice.
-- **The DLL is not in this iteration.** It needs checks in the real game first: which file name the game accepts, that
-  ReShade still works, and what Windows Defender says. Until then Epic players have Start with Windows.
+- **The starter DLL** has a spec of its own: [spec 23](spec-23-epic-starter.md).
 
 ## Where it goes in the code
 
