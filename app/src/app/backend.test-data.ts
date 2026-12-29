@@ -98,6 +98,7 @@ export function createTestState(
     gameUpdate: 'none',
     dataPath: '',
     appVersion: '0.0.0',
+    usage: null,
     ...patch,
   };
 }

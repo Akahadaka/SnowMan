@@ -1,0 +1,85 @@
+@if (usage(); as usage) {
+  <label class="flex cursor-pointer items-start gap-3">
+    <input
+      #sending
+      type="checkbox"
+      role="switch"
+      class="toggle toggle-primary toggle-sm mt-0.5 shrink-0"
+      [checked]="usage.isOn"
+      (change)="toggle(sending)"
+    />
+    <span>
+      <span class="font-semibold">Send usage data</span>
+      <span class="block text-sm text-base-content/80">
+        Shows how SnowMan is used and what fails, so that it can be improved.
+      </span>
+    </span>
+  </label>
+
+  @if (usage.id || usage.formerId; as id) {
+    <div>
+      <label class="font-semibold" for="usage-id">{{ usage.id ? 'Your id' : 'Your old id' }}</label>
+      <p id="usage-id-hint" class="text-sm text-base-content/80">
+        To have data deleted that was already sent, send this id to the email address on the privacy
+        page. Do not put it in a GitHub issue, where everybody can read it.
+        @if (usage.id) {
+          If you switch usage data off, the id stays here until you close SnowMan.
+        } @else {
+          It is here only until you close SnowMan or switch usage data on again, so copy it now if
+          you need it.
+        }
+      </p>
+      <div class="mt-2 flex max-w-md gap-2">
+        <input
+          #idField
+          id="usage-id"
+          type="text"
+          class="input input-sm input-bordered min-w-0 flex-1 font-mono text-xs"
+          readonly
+          aria-describedby="usage-id-hint"
+          [value]="id"
+          (focus)="idField.select()"
+        />
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          aria-label="Copy the id"
+          (click)="copy(idField)"
+        >
+          <app-icon name="copy" /> Copy
+        </button>
+      </div>
+    </div>
+  } @else if (usage.isOn) {
+    <p class="text-sm">You have no id yet. SnowMan makes one when it first sends something.</p>
+  }
+
+  <div class="grid gap-3 text-sm">
+    <div>
+      <h3 class="font-semibold">What is sent when the switch is on</h3>
+      <ul class="ml-5 list-disc">
+        @for (event of events; track event.name) {
+          <li>{{ event.text }}</li>
+        }
+      </ul>
+    </div>
+    <div>
+      <h3 class="font-semibold">Along with each of these</h3>
+      <ul class="ml-5 list-disc">
+        @for (item of sentWithEachEvent; track item) {
+          <li>{{ item }}</li>
+        }
+      </ul>
+    </div>
+    <div>
+      <h3 class="font-semibold">Never sent</h3>
+      <p>{{ neverSent }}</p>
+    </div>
+    <p>
+      It goes to Google Analytics through SnowMan’s own server, which is run by Google. That server
+      receives your IP address, as any server does. It neither stores it nor passes it to Google
+      Analytics.
+      <button type="button" class="link" (click)="store.openPrivacyPage()">Privacy page</button>
+    </p>
+  </div>
+}

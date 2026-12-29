@@ -32,6 +32,8 @@ type StateCommand = {
   [N in keyof Commands]: Commands[N][1] extends AppState ? N : never;
 }[keyof Commands];
 
+const PRIVACY_PAGE = 'https://snowrunner-mod-manager.web.app/privacy/';
+
 export type OpenFolderTarget = Commands['open_folder'][0]['which'];
 
 export interface ImportReport {
@@ -396,6 +398,30 @@ export class AppStateStore {
 
   signOut(): Promise<boolean> {
     return this.change('sign_out', 'sign_out');
+  }
+
+  // Usage data
+
+  /** Not in order with changes of the settings, because switching off must not wait for a search. */
+  async setUsageData(enabled: boolean): Promise<boolean> {
+    const isSaved = await this.change('set_usage_data', 'set_usage_data', { enabled });
+    if (!isSaved) {
+      // It is off for this run even so, and the event that says so may still be on its way.
+      const state = await this.ask('get_state', 'get_state');
+      if (state) {
+        this.applyState(state);
+      }
+    }
+    return isSaved;
+  }
+
+  /** Failing is no news for the player: nothing is sent, and the notice comes back. */
+  async reportUsageNotice(): Promise<void> {
+    await this.backend.invokeCommand('usage_notice_shown').catch(() => undefined);
+  }
+
+  openPrivacyPage(): Promise<void> {
+    return this.openUrl(PRIVACY_PAGE);
   }
 
   // Opening things outside the app
