@@ -2,7 +2,7 @@
 
 Tauri 2. All state and file work is in Rust (`app/src-tauri/src`); the Angular UI (`app/src/app`)
 shows a snapshot (`AppState`) and sends commands. The contract is `backend.types.ts` and `model.rs`:
-change both together.
+change both together. The website is separate, see [website.md](website.md).
 
 | Module | Job |
 |---|---|

@@ -6,7 +6,7 @@ description: Install SnowMan, find the game and start it with mods for the first
 ## What you need
 
 - A PC with Windows.
-- SnowRunner from Steam or the Epic Games Store. Versions from other stores are not supported.
+- SnowRunner from Steam or the Epic Games Store. SnowMan is made for these two.
 
 ## Install SnowMan
 

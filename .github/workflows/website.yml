@@ -1,0 +1,143 @@
+name: Website
+
+# Set up in the repository's variables (Settings > Secrets and variables > Actions > Variables):
+#   GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_DEPLOY_ACCOUNT: sign in to Google without a stored key. Without them nothing is deployed.
+#   WEBSITE_LIVE_BRANCH: the branch that the live site follows. Without it nothing goes live.
+# docs/internal/website.md explains how they were made.
+
+on:
+  # Without a path filter: a required check that is filtered out would block the pull request for ever.
+  pull_request:
+    branches:
+      - develop
+      - main
+  push:
+    branches:
+      - develop
+      - main
+    paths:
+      - 'website/**'
+      - 'firebase.json'
+      - '.firebaserc'
+      - '.github/workflows/website.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Website Test and Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check types and formatting
+        run: npm run check
+
+      - name: Build
+        run: npm run build
+
+      - name: Test the built site
+        run: npm test
+
+      - name: Keep the built site
+        uses: actions/upload-artifact@v4
+        with:
+          name: website
+          path: website/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # Deploying is a job of its own, so that no code of an npm package runs with the right to deploy.
+  preview:
+    name: Preview
+    needs: build
+    # Forks and Dependabot get no right to deploy.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
+      vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      checks: write
+      pull-requests: write
+    concurrency:
+      group: website-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Get the built site
+        uses: actions/download-artifact@v4
+        with:
+          name: website
+          path: website/dist
+
+      - name: Sign in to Google
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_ACCOUNT }}
+
+      - name: Deploy to a preview address
+        uses: FirebaseExtended/action-hosting-deploy@29553fc0f0df023a63adbadd02d89f8e4011932a # v0.12.0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          projectId: snowrunner-mod-manager
+          firebaseToolsVersion: 16.0.1
+          expires: 7d
+
+  live:
+    name: Live site
+    needs: build
+    if: >-
+      github.event_name == 'push' &&
+      vars.WEBSITE_LIVE_BRANCH != '' &&
+      github.ref_name == vars.WEBSITE_LIVE_BRANCH &&
+      vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: website-live
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Get the built site
+        uses: actions/download-artifact@v4
+        with:
+          name: website
+          path: website/dist
+
+      - name: Sign in to Google
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_ACCOUNT }}
+
+      - name: Deploy the live site
+        uses: FirebaseExtended/action-hosting-deploy@29553fc0f0df023a63adbadd02d89f8e4011932a # v0.12.0
+        with:
+          projectId: snowrunner-mod-manager
+          firebaseToolsVersion: 16.0.1
+          channelId: live

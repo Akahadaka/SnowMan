@@ -4,6 +4,7 @@ This folder stores documentation updated after each iteration.
 
 ## Internal Docs
 - [Architecture, session safety and development](internal/architecture.md)
+- [Website: building, writing pages, deploying](internal/website.md)
 - PR workflow and checklist template: `.github/pull_request_template.md`
 
 ## External Docs

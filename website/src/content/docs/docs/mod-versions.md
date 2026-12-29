@@ -4,7 +4,13 @@ description: Keep a mod at its version, or go back to an older one.
 ---
 
 Each profile knows which version of a mod it uses. Updating a mod, or installing its newest version in
-another profile, changes it in every profile that has it, except where it is pinned. Unpin a mod to be offered updates again, or choose the newest version.
+another profile, changes it in every profile that has it, except where it is pinned.
+
+- **To pin a mod,** click the pin in its row.
+- **To go back to an older version,** open the mod's details with the arrow in its row, then **Other versions…**. This pins it.
+- **To be offered updates again,** unpin the mod, or choose the newest version.
+
+## Good to know
 
 - A pin covers that mod only. Pin the mods it needs too if they have to stay the same.
 - An older version may not suit the current game. SnowMan cannot check that.

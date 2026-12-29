@@ -24,6 +24,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 16 branch: feature/16-two-installations (built; AC-14 with the real games is open)
 - Iteration 18 branch: feature/18-log-reader
 - Iteration 23 branch: feature/23-epic-starter (on top of 14; AC-08 and AC-09, by hand and with the real game, are open)
+- Iteration 24 branch: feature/24-website
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -58,6 +59,8 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 23: a `version.dll` in the game's folder starts SnowMan with the game from Epic. Reason: Epic has no launch options that can start another program, and a program that always runs is not wanted.
 - Iteration 23: SnowMan's starter leaves a folder that is no longer listed as a game from Epic (removed, other store, other folder), and the change is refused if the starter cannot go. Reason: otherwise it would stay for good, with no switch to turn it off.
 - Iteration 23: the starter holds no lock while it loads Windows' `version.dll`. Reason: a test showed that the game hangs if another library asks for a version while Windows loads it.
+- Iteration 24: the user guide lives in `website/src/content/docs/docs/`, not in `docs/`. Reason: Starlight expects its pages there, and a second copy would drift.
+- Iteration 24: deploying is a job of its own that runs no npm code of the website. Reason: building runs hundreds of packages, and none of them should have the right to deploy.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.

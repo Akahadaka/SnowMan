@@ -6,6 +6,9 @@ description: What SnowMan changes in the game for a modded session, and how it u
 SnowMan changes the game only for as long as you play with mods. Between sessions the game's files are the ones that
 Steam or Epic installed, so starting the game without SnowMan simply gives you the game without mods.
 
+There is one exception, and it is off unless you choose it: with **Start with the game from Epic**, SnowMan keeps a small
+[starter file](/docs/going-back-to-a-save/#copy-saves-whenever-you-play) in the game's folder.
+
 ## What happens in a modded session
 
 1. **It works everything out first.** SnowMan combines your mods in memory. Until that has worked, it changes nothing in
