@@ -26,6 +26,7 @@ mod save_list;
 mod save_manager;
 mod save_store;
 mod secrets;
+mod telemetry;
 mod unattended;
 
 use app::{App, Event, SessionGame};
@@ -43,6 +44,7 @@ use std::time::{Duration, Instant};
 use tauri::window::Color;
 use tauri::{Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use telemetry::{Outcome, StartMode, Telemetry};
 use unattended::{Arguments, Need, Unattended, WindowsStart};
 
 /// `base-100` of the app's themes in `tailwind.config.js`.
@@ -310,6 +312,7 @@ async fn launch_game(app: Shared<'_>, modded: bool) -> Result<AppState> {
     let begun = background(&app, move |a| {
         let game = a.begin_session(modded)?;
         let result = start_game(&game.settings).map_err(|error| {
+            a.note_start(&game, modded, Outcome::Failed);
             a.restore("The game could not be started.")
                 .err()
                 .map_or(error.clone(), |problem| format!("{error} {problem}"))
@@ -454,6 +457,21 @@ async fn dismiss_save_notice(app: Shared<'_>) -> Result<SavesStatus> {
     background(&app, |a| Ok(a.dismiss_save_notice())).await
 }
 
+/// The notice about usage data is on screen.
+#[tauri::command]
+async fn usage_notice_shown(app: Shared<'_>) -> Result<()> {
+    background(&app, |a| {
+        a.telemetry.notice_shown();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_usage_data(app: Shared<'_>, enabled: bool) -> Result<AppState> {
+    background(&app, move |a| a.set_usage_data(enabled)).await
+}
+
 fn own_program() -> Result<PathBuf> {
     std::env::current_exe().context(|| "SnowMan does not know where it is installed")
 }
@@ -511,7 +529,12 @@ fn show_main_window(handle: &tauri::AppHandle) {
     let Some(window) = handle.get_webview_window("main") else {
         // On the thread that handles windows this would wait for itself.
         let handle = handle.clone();
-        std::thread::spawn(move || create_main_window(&handle));
+        std::thread::spawn(move || {
+            let is_open = create_main_window(&handle).is_ok();
+            if let Some(app) = handle.try_state::<Arc<App>>().filter(|_| is_open) {
+                app.note_opening(StartMode::Window);
+            }
+        });
         return;
     };
     let _ = window.unminimize();
@@ -583,6 +606,21 @@ fn sandbox() -> Option<PathBuf> {
     std::env::var_os("SNOWMAN_DATA_DIR").map(PathBuf::from)
 }
 
+/// Where usage data goes. The address of a release is not for a sandbox, whose data would be counted as
+/// another player.
+fn usage_address(
+    is_sandbox: bool,
+    of_build: Option<&str>,
+    of_start: Option<String>,
+) -> Option<String> {
+    let address = if is_sandbox {
+        of_start
+    } else {
+        of_build.map(String::from)
+    };
+    address.filter(|a| !a.trim().is_empty())
+}
+
 fn data_folder(handle: &tauri::AppHandle) -> Result<PathBuf> {
     sandbox().map_or_else(
         || {
@@ -614,11 +652,19 @@ fn create_app(handle: &tauri::AppHandle, data: PathBuf) -> Result<Arc<App>> {
     };
     let documents = handle.path().document_dir().unwrap_or_default();
     let events = handle.clone();
+    let address = usage_address(
+        sandbox().is_some(),
+        // Only the release workflow sets it.
+        option_env!("SNOWMAN_USAGE_URL"),
+        std::env::var("SNOWMAN_USAGE_URL").ok(),
+    );
+    let telemetry = Telemetry::new(&data, address);
     App::new(
         data,
         documents,
         service,
         Computer::default(),
+        telemetry,
         Box::new(move |event| {
             // Fails only while the window is closing, when nobody is listening any more.
             let _ = match event {
@@ -697,6 +743,12 @@ pub fn run() {
             let app = create_app(tauri.handle(), data)?;
             tauri.manage(Arc::clone(&app));
             tauri.manage(Mutex::new(Unattended::new(&arguments, Instant::now())));
+            // Before the threads below, which can note something too.
+            app.note_opening(if arguments.is_background {
+                StartMode::Background
+            } else {
+                StartMode::Window
+            });
             app.open_profile_file(arguments.files.into_iter());
             let handle = tauri.handle().clone();
             std::thread::spawn(move || quit_when_done(&handle));
@@ -784,7 +836,9 @@ pub fn run() {
             dismiss_save_notice,
             auto_start,
             start_with_windows,
-            start_with_game
+            start_with_game,
+            usage_notice_shown,
+            set_usage_data
         ])
         .build(context)
         .expect("SnowMan could not be started")
@@ -799,4 +853,22 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sandbox_never_sends_to_the_address_of_the_release() {
+        let release = Some("https://release.invalid");
+        let own = || Some("http://127.0.0.1:1".to_string());
+        assert_eq!(usage_address(true, release, None), None);
+        assert_eq!(usage_address(true, release, own()), own());
+        assert_eq!(usage_address(true, release, Some(String::new())), None);
+        assert_eq!(usage_address(false, release, own()).as_deref(), release);
+        // A build without an address, which a secret that is not set makes an empty one.
+        assert_eq!(usage_address(false, None, own()), None);
+        assert_eq!(usage_address(false, Some(""), own()), None);
+    }
 }

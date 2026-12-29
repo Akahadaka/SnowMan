@@ -8,6 +8,9 @@ use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::sync::Arc;
 
+#[path = "app_usage_tests.rs"]
+pub mod usage;
+
 const TRUCK: &str = "[media]/classes/trucks/a.xml";
 
 /// What the pretend computer answers.
@@ -96,6 +99,7 @@ fn start(data: &Path, documents: &Path, pretend: &Arc<Mutex<Pretend>>) -> App {
         documents.into(),
         "SnowMan test".into(),
         computer(pretend),
+        Telemetry::new(data, None),
         Box::new(|_| {}),
     )
     .unwrap()

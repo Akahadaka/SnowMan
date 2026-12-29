@@ -18,6 +18,9 @@ const FILE_NOT_FOUND: &str =
     "This file has been replaced on mod.io. Refresh the catalogue and try again.";
 const VERSION_NOT_FOUND: &str = "This version is no longer on mod.io. Choose another one.";
 
+/// What the player can do something about, unlike other errors of a sign-in.
+pub const WRONG_CODE: &str = "That code is not right or has expired. Request a new one.";
+
 /// Whether an error means that trying again will not help.
 pub fn is_gone(error: &str) -> bool {
     [NOT_FOUND, FILE_NOT_FOUND, VERSION_NOT_FOUND].contains(&error)
@@ -278,7 +281,7 @@ pub fn exchange_email_code(code: &str, credentials: &Credentials) -> Result<Stri
     let form = [("security_code", code)];
     let answer = email_auth("emailexchange", &form, credentials).map_err(|e| {
         if e.contains("sign-in or API key") {
-            "That code is not right or has expired. Request a new one.".into()
+            WRONG_CODE.into()
         } else {
             e
         }

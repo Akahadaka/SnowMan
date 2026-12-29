@@ -3928,6 +3928,7 @@ dependencies = [
  "chrono",
  "crc32fast",
  "flate2",
+ "getrandom 0.3.4",
  "imara-diff",
  "keyring",
  "regex",

@@ -187,6 +187,21 @@ pub struct AppState {
     pub only_mods_folder_left: bool,
     pub data_path: String,
     pub app_version: String,
+    /// `None` in a SnowMan that has no relay to send usage data to.
+    pub usage: Option<UsageData>,
+}
+
+/// The switch for usage data, and what the player has to know about it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageData {
+    pub is_on: bool,
+    /// The player has not answered the notice yet.
+    pub is_notice_due: bool,
+    /// The random id that the data is sent under. Empty if there is none.
+    pub id: String,
+    /// The one that was deleted by switching off, for as long as this SnowMan runs.
+    pub former_id: String,
 }
 
 /// A game that SnowMan found by itself. Not for the UI, which gets an [`Installation`].

@@ -1,3 +1,4 @@
+use super::super::tests::usage::{noted, watch};
 use super::super::tests::{two_games, world, World, EPIC_PROFILE};
 use super::*;
 use crate::model::{SaveCopy, SaveDifficulty};
@@ -96,6 +97,10 @@ impl World {
 
     /// Leaves slot 2 half done on the way back to `target`, as when the PC stops.
     fn interrupt(&self, target: &str) {
+        self.interrupt_at(target, save_manager::Step::Changed);
+    }
+
+    fn interrupt_at(&self, target: &str, last: save_manager::Step) {
         let mut work = lock(&self.app.saves.work);
         let request = Request {
             saves: &self.dir.path().join("saves"),
@@ -104,7 +109,7 @@ impl World {
             is_closed: &|| true,
         };
         let root = self.app.data.join("saves");
-        let mut stop = |step| step != save_manager::Step::Changed;
+        let mut stop = |step| step != last;
         save_manager::go_back(&mut work.store, &root, &request, &mut stop).unwrap_err();
     }
 
@@ -955,4 +960,108 @@ fn a_save_folder_that_is_gone_for_a_moment_does_not_end_the_wish() {
     w.quit_games();
     w.wait_for_phase(None);
     assert_eq!(w.money(), 100);
+}
+
+#[test]
+fn going_back_is_noted_once_it_has_ended_for_good() {
+    let mut w = world();
+    w.save(100);
+    w.settle();
+    w.save(200);
+    w.settle();
+    let target = w.copy_with(100).id;
+    let relay = watch(&mut w.app);
+    w.go_back_to(100);
+    assert_eq!(noted(&w.app, &relay), ["save_restored ok"]);
+    w.go_back_to(200);
+    assert_eq!(noted(&w.app, &relay), ["save_restored ok"]);
+    let held = w.hold(SLOT);
+    w.go_back_to(100);
+    drop(held);
+    assert_eq!(noted(&w.app, &relay), ["save_restored failed"]);
+
+    // A wish that the player takes back.
+    w.start_game("game");
+    w.settle();
+    w.go_back_to(100);
+    w.app.cancel_going_back();
+    w.quit_games();
+    w.look_for(after_the_cloud());
+    assert!(noted(&w.app, &relay).is_empty());
+
+    // Interrupted, and finished by the next SnowMan: once too early to be done, once almost done.
+    use save_manager::Step::{Changed, Filled};
+    for (last, expected) in [
+        (Changed, "save_restored failed"),
+        (Filled, "save_restored ok"),
+    ] {
+        w.interrupt_at(&target, last);
+        w.start_game("game");
+        w.app = w.restart();
+        let relay = watch(&mut w.app);
+        w.look_for(QUIET * 3);
+        assert_eq!(w.phase(), Some(GoingBackPhase::Recovering));
+        assert!(noted(&w.app, &relay).is_empty(), "it is not over yet");
+        w.quit_games();
+        w.wait_for_phase(None);
+        w.look_for(QUIET);
+        assert_eq!(noted(&w.app, &relay), [expected]);
+    }
+}
+
+#[test]
+fn a_change_that_is_given_up_or_forgotten_is_a_failure() {
+    let mut w = world();
+    w.save(100);
+    w.settle();
+    w.save(200);
+    w.settle();
+    let target = w.copy_with(100).id;
+    let relay = watch(&mut w.app);
+    w.interrupt(&target);
+    let held = w.hold(MAP);
+    w.look_for(QUIET * 2);
+    assert_eq!(w.phase(), Some(GoingBackPhase::Recovering));
+    assert!(noted(&w.app, &relay).is_empty(), "SnowMan tries again");
+    w.app.give_up_going_back().unwrap();
+    drop(held);
+    assert_eq!(noted(&w.app, &relay), ["save_restored failed"]);
+
+    fs::write(w.app.data.join("saves/going-back.json"), "{").unwrap();
+    w.look_for(QUIET);
+    assert_eq!(noted(&w.app, &relay), ["save_restored failed"]);
+}
+
+#[test]
+fn a_game_that_starts_in_the_middle_of_going_back_is_no_failure() {
+    let mut was_told = false;
+    for asked in 1..12 {
+        let mut w = world();
+        w.save(100);
+        w.settle();
+        w.save(200);
+        w.settle();
+        let copy = w.copy_with(100).id;
+        let relay = watch(&mut w.app);
+        // Starts at a later moment each time.
+        let program = w.dir.path().join("game/Sources/Bin/SnowRunner.exe");
+        let left = Mutex::new(asked);
+        w.app.computer.running = Box::new(move || {
+            let mut left = lock(&left);
+            *left -= i32::from(*left > 0);
+            let is_running = *left == 0;
+            is_running
+                .then(|| Some(program.clone()))
+                .into_iter()
+                .collect()
+        });
+        w.app.go_back_to_save(&copy).unwrap();
+        let notice = w.app.saves_status().notice;
+        if notice.is_some_and(|n| n.message.contains("started again")) {
+            was_told = true;
+            assert_eq!(w.money(), 200);
+            assert!(noted(&w.app, &relay).is_empty());
+        }
+    }
+    assert!(was_told);
 }

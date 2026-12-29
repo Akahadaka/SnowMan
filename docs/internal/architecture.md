@@ -27,6 +27,7 @@ change both together.
 | `unattended.rs` | When SnowMan without a window may quit; starting with the game or Windows |
 | `game_starter.rs`, `starter/starter.rs` | Has the game from Epic start SnowMan: puts the DLL in place, and the DLL itself |
 | `data_lock.rs` | Only one SnowMan uses the data folder |
+| `telemetry.rs` | Usage data: the switch, the notice, the events, and the thread that sends them |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 
 ## How a mod is installed
@@ -194,6 +195,23 @@ in [spec 15](../../plan/spec-15-mod-versions.md). `Library::put_mod` adds an ins
 keep `mods/<key>`. A version that no profile uses is taken out of `state.json` and its folder listed in
 `discarded`. `App::clean_up` deletes only what is on that list, holds the `files` lock and does
 nothing during a session, because the game folder can hold hard links to these files.
+
+## Usage data
+
+The design and its reasons are in [spec 26](../../plan/spec-26-usage-analytics.md). In short:
+
+- `telemetry.rs` owns everything. The rest calls `Telemetry::note`, which never waits: it takes one short lock, never held
+  during a request or while a file is written. So it may be called while `files` or `saves.work` is held.
+- `usage.json` holds the switch, the numbers of the notice that was shown and answered, and the random id. A file that cannot
+  be read means **off**, and only the player's use of the switch replaces it. That is why switching off empties the file if it
+  cannot be replaced.
+- Whether the notice was shown in an earlier run is read once at the start. Until then events are dropped.
+- An event is noted where the final result is known, never in a command, and a refusal is never noted. A new kind of refusal
+  needs a look at `App::note_failed_install` and `NotDeployed`.
+- To send something new: add it to `Event`, to `functions/tests/events.json`, to the relay, to the list in Settings and to the
+  privacy page, and raise `NOTICE`.
+- The address comes from `SNOWMAN_USAGE_URL` at build time. With `SNOWMAN_DATA_DIR` set, that of the build does not count, and the
+  variable is read at the start instead. Tests use a pretend relay on 127.0.0.1 (`telemetry_tests.rs`).
 
 ## Shared profiles
 
