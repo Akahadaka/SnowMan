@@ -1,7 +1,8 @@
 # Spec 14: Save manager
 
-Status: **design, waiting for Andrew's go-ahead**. No code yet. Tested in the real game on 2026-12-27: a save
-can only be put back while the game is closed (see [the test](#the-test-and-its-result)).
+Status: **approved by Andrew on 2026-12-28**. Tested in the real game on 2026-12-27: a save can only be put back
+while the game is closed (see [the test](#the-test-and-its-result)). It builds on
+[spec 16](spec-16-two-installations.md), so "the game" below is always the one that owns the save folder.
 
 ## Goal
 
@@ -28,6 +29,7 @@ latest one. So SnowMan copies every save the game makes, as it is made.
 | The game reads all saves once, about 45 seconds after it starts, and then works from memory. A file swapped at the main menu is ignored and later overwritten | Test |
 | A save that is put back while the game is closed is loaded at the next start, and Steam uploads it without a question | Test |
 | Steam downloads a map file again if it was removed while the game was closed. This happens just before the game starts | Test |
+| Epic uses the same files with the ending `.dat`. An unused slot there has a `CompleteSave` without a player's profile in it | This PC |
 | The game copes with a map file that Steam lists but that is not there | Test |
 | Steam does not list a file that the game had deleted and that was put back. The game may then not see it | Test; effect unknown |
 
@@ -47,8 +49,8 @@ cost many saves. Space is not the problem that B leaves open.
 
 ### 1. Copying
 
-- While SnowMan is open it looks at the save folder every 2 seconds, asking each file for its size and
-  time. It does this in modded and vanilla sessions, and when the game was started without SnowMan.
+- While SnowMan is open it looks every 2 seconds at the save folders of **all** installations in the list,
+  asking each file for its size and time. It does this in modded and vanilla sessions, and when the game was started without SnowMan.
 - When something has changed and then stayed the same for 3 seconds, the changed slot is copied. Then the
   files are compared again; if they moved meanwhile, the copy is thrown away and repeated.
 - A copy made by itself must be whole. `CompleteSave[N]` must be readable JSON with its own name as the
@@ -56,6 +58,7 @@ cost many saves. Space is not the problem that B leaves open.
 - If names and hashes equal a stored copy, no new one is made. Only the mark "in the game's folder now" moves.
 - One copy = one slot at one moment, with all its map files. Files shared by all slots are not copied here;
   the existing zip has them (section 6).
+- A slot without a player's profile is not in use, and is not copied.
 - Slots that are not stored yet are copied on start-up and before each start of the game. A failed copy
   never prevents playing: SnowMan names the slot that has no fresh copy.
 - Closing the window does not stop SnowMan while the game runs, a mod session is open, or files are being
@@ -72,14 +75,17 @@ cost many saves. Space is not the problem that B leaves open.
   files/ab/ab12…      each distinct file once, compressed, named by its SHA-256
   copies/<id>.json    one small list per copy
   playing.json        what was really started: with or without mods, the profile, the mods and versions
+  now.json            which copy each slot was last seen to equal
   going-back.json     exists only while files are being swapped
   removed.json        map files that Steam may bring back (section 4)
 ```
 
 A copy records its save folder, slot, the game's `saveId` (each new career gets another one), when it was
 made, the names and hashes, why it was made, the name you gave it, what the player needs to recognise it
-(map, rank, money, distance driven, difficulty), and the mods from `playing.json`. Mods are "unknown" when
-the game was started without SnowMan.
+(map, rank, money, distance driven, difficulty), the copy that the slot had before it, and the mods from
+`playing.json`. That file names the save folder, so a save of another game, or of one that was started without
+SnowMan, gets "unknown" mods. The save folder is known by its account (`steam-<id>`), so that it is still the
+same after the store was moved to another drive.
 
 Files are written first and the list last, both atomically. Clean-up never runs during a copy or while
 going back, and deletes no stored file if any list cannot be read.
@@ -92,11 +98,11 @@ In code this is `go_back`, because `restore` already means putting the game's ow
    then goes back to 16:44." Whatever the game still saves does no harm: it is kept as a copy too. The
    choice can be cancelled, and ends when SnowMan is closed. It continues when the game has closed, the
    mods are restored and another 30 seconds have passed, so that Steam has finished uploading. If the game
-   starts again meanwhile, nothing is done and SnowMan says so.
+   starts again meanwhile, nothing is done and SnowMan says so. Another store's game may keep running.
 2. Read all files of the chosen copy and check their hashes. If one is damaged, stop.
 3. Copy the slot exactly as it is ("Before going back"), also if it is unreadable, incomplete or empty: that
    is when going back matters most. Read this copy back and check it. If that fails, stop.
-4. Prepare the new files next to the save folder (same drive, outside the folder Steam watches). Check that
+4. Check that the game still does not run. Prepare the new files next to the save folder (same drive, outside the folder Steam watches). Check that
    every file to be replaced or removed can be. Compare the slot with step 3; if something wrote meanwhile,
    start again at step 3, at most three times.
 5. Write `going-back.json`. Move the files into place one by one, skipping those that are already right.
@@ -109,7 +115,7 @@ Up to step 5, stopping means that nothing has changed.
 | What goes wrong | What happens |
 |---|---|
 | A file becomes locked halfway | Try again for 2 seconds, then put everything back from step 3's copy. If that fails too, keep trying and say: do not start the game yet |
-| SnowMan or the PC stops halfway | On the next start, before anything else, step 3's copy is put back. If the game is running, only after it has closed |
+| SnowMan or the PC stops halfway | On the next start, before anything else, step 3's copy is put back, unless all files were in place already. If the game is running, only after it has closed. Until then no game is started and the slot is not copied |
 | Something writes during the swap | A file is then neither old nor new. Nothing is put back; the slot is stored as "Possibly mixed" and SnowMan says so |
 | Steam asks about cloud files at the next start | It did not in the test. SnowMan says beforehand: choose the files on this PC |
 
@@ -163,12 +169,14 @@ shared files, and it can be used without SnowMan.
 
 A new page **Saves** in the sidebar, usable during a session.
 
+- With several games, a choice of game. It does not change which one is active, so it works in a session too.
 - One tab per slot that is in use or has copies. It opens on the slot played last.
 - Newest first, by day: time and how long ago, map, rank, money, and the difference in money and distance
   with the save before it.
 - The copy that matches the slot is marked **In the game's folder now**. Every other row has the button
   **Go back to this save**, and a menu with "Name and keep" and "Delete".
-- After going back, the newer copies are marked **Undone** and greyed out. They can still be used.
+- After going back, the copies that the slot does not come from are marked **Undone** and greyed out. They can
+  still be used.
 - At the top: "Copying is on. Last copy: 16:47" and **Keep the last save**, which names and keeps it. While
   the game runs it adds: "To keep this exact moment, go to the main menu first, so that the game saves."
 - Where SnowMan was closed while you played, the list says that saves in between were not copied.
@@ -189,16 +197,17 @@ chooses the last option. All are off by default; the Saves page and Settings off
 
 | Option | For | How | Known weakness |
 |---|---|---|---|
-| **Steam launch option** | Steam, offered first | The player pastes one line, which SnowMan shows with a Copy button, into the game's properties | The game must still start when SnowMan was moved or removed. The line has to be built and tested for that |
-| **Starter in the game folder** | Epic and others; Steam as an alternative | SnowMan places a small DLL beside `SnowRunner.exe`. The game loads it, and it only starts SnowMan | Stays in the game folder between sessions; may clash with ReShade; virus scanners may object |
+| **Steam launch option** | Steam, offered first | The player pastes one line, which SnowMan shows with a Copy button, into the game's properties | The line runs through `cmd`, so that the game also starts when SnowMan was moved or removed |
 | **Start with Windows** | Anyone, offered last | Waits without a window for the game | One more program that always runs |
+| **Starter in the game folder** | Epic, later | A small DLL beside `SnowRunner.exe` that only starts SnowMan | See below |
 
 - Such a session copies saves but has no mods: those must be in place before the game starts.
-- The starter must never keep the game from starting: if SnowMan is missing, it does nothing. It is
-  removed by the same switch, by the uninstaller, and is listed as SnowMan's own when files are checked.
-- Order of building: the window rule in section 1 and `--background` first, then the Steam option, then
-  Start with Windows. The DLL comes last, after a check of which file name the game accepts, that ReShade
-  still works, and what Windows Defender says. If that check fails, Epic players get the other option.
+- SnowMan finds out by itself which game runs, so a background start is told nothing and does not switch the
+  active installation. It never opens a window by itself. One without a game to follow gives up after 10
+  minutes, unless it was started with Windows.
+- The uninstaller removes the entry for starting with Windows.
+- **The DLL is not in this iteration.** It needs checks in the real game first: which file name the game accepts, that
+  ReShade still works, and what Windows Defender says. Until then Epic players have Start with Windows.
 
 ## Where it goes in the code
 
@@ -207,28 +216,20 @@ chooses the last option. All are off by default; the Saves page and Settings off
 | `save_folder.rs` | Which file belongs to which slot; checking and labelling |
 | `save_store.rs` | Storing, listing, cleaning up |
 | `save_manager.rs` | Watching, going back, recovering |
+| `save_watch.rs` | The part of `App` that connects them with games and sessions |
+| `unattended.rs` | When SnowMan without a window may quit; starting with the game |
 | `saves-page.component`, `save-copy-row.component`, `saves.store.ts` | The page |
 
 - One new lock, `saves`, is held for a whole copy, clean-up or going-back. It is taken after `files`, never
-  before it. Going back checks after taking it that no session is open and no game runs; `begin_session`
-  holds it until the phase is Starting, also for vanilla.
+  before it. Going back checks after taking it that the game is closed; `begin_session` holds it until the
+  phase is Starting, also for vanilla.
 - Order at start-up: finish `going-back.json`, recover the mod session, then start watching.
 - `begin_session` writes `playing.json`, because the active profile can change during a session.
-- The list is not part of `AppState`, which is sent on every change. The page asks for it and listens for
-  `saves-changed`. Commands: `list_saves`, `keep_last_save`, `go_back_to_save`, `name_save_copy`,
-  `delete_save_copy`.
+- The list is not part of `AppState`, which is sent on every change. The page asks for it with `list_saves`, and
+  again after each `saves-changed`. That event carries what every page shows: whether SnowMan is going back.
+  Other commands: `saves_status`, `keep_last_save`, `go_back_to_save`, `cancel_going_back`, `name_save_copy`,
+  `delete_save_copy`, `dismiss_save_notice`, `auto_start`, `start_with_windows`.
 
-## If spec 16 (Steam and Epic side by side) is approved
-
-Spec 16 is a proposal on `feature/16-two-installations`. Nothing here depends on it yet. It would change:
-
-- Section 1: watch the save folders of all listed installations. The page gets its own choice of game.
-- Section 2: `playing.json` records the installation. Copies from another save folder than the session's get
-  "unknown" mods.
-- Section 3, step 1: "the game" is the one that owns the save folder. Going back is also possible in the new
-  phase "Waiting", when that game is closed and restored but the other store's game still runs.
-- Section 6: the zips move to one folder per save folder, ten in each.
-- Section 8: whatever starts SnowMan passes the path of the game, not the store.
 ## Acceptance criteria and tests
 
 Rust tests with a pretend save folder unless noted, written first.
@@ -250,13 +251,14 @@ Rust tests with a pretend save folder unless noted, written first.
   still there. No file that a copy needs is ever removed.
 - **AC-09 Mods.** Copies carry the mods that were deployed, also after SnowMan was restarted during the
   session. Both warnings of section 5 appear.
-- **AC-10 Accounts.** Copies of one save folder are never offered for another.
+- **AC-10 Accounts.** Copies of one save folder are never offered for another. With Steam and Epic, both are
+  copied, and going back for one works while the other runs.
 - **AC-11 Page (UI tests).** Lists, marks, asks before going back, and works while a session is open.
 - **AC-12 Background.** Without a window, SnowMan quits after the game has closed and its last work is done,
   not before. A second start opens the window of the first. The Steam line starts the game also when
   SnowMan is missing (checked by hand).
 - **AC-13 Real game.** Andrew repeats the test with SnowMan: once with a map visited only after the chosen
-  copy, and once with a slot deleted in the game.
+  copy, and once with a slot deleted in the game. Once with Steam, once with Epic.
 - **AC-14 Steam's downloads.** A removed map file that returns with the same contents is removed again at the
   start of the game; one with other contents is not.
 
@@ -278,8 +280,7 @@ a swap at the main menu work either.
 ## Not in this iteration
 
 - Starting mods from Steam's own Play button. A tray icon.
-- Two installations of the game (Steam and Epic): `feature/16-two-installations`.
+- The starter DLL for Epic (section 8).
 - Moving a save to another slot, sharing saves, going back for the shared files.
 - Co-op: what going back does for a guest is unknown.
 - Detecting the main menu. Hotkeys.
-- A real Epic installation. Its file names are supported, but nobody here can test it.
