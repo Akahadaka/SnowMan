@@ -29,6 +29,8 @@ export interface Settings {
   launchMode: LaunchMode;
   smartMerge: boolean;
   backupSaves: boolean;
+  /** Copy every save that the game makes. */
+  copySaves: boolean;
 }
 
 export type Strategy = 'pakOverlay' | 'modioPak' | 'wholePak' | 'gameDir' | 'unsupported';
@@ -301,6 +303,138 @@ export interface LogText {
   isTruncated: boolean;
 }
 
+export type SaveDifficulty = 'normal' | 'hard' | 'newGamePlus';
+
+/**
+ * Why a copy was made. `saved`: the game saved. `found`: it was there when SnowMan started or before a
+ * start of the game. `beforeGoingBack`: the slot as it was when the player went back to another one.
+ * `mixed`: something wrote to the slot while it was being replaced, so it may not fit together.
+ */
+export type SaveReason = 'saved' | 'found' | 'beforeGoingBack' | 'mixed';
+
+/** How the mods differ from those of the save before it. */
+export interface SaveModChange {
+  added: string[];
+  removed: string[];
+  updated: string[];
+}
+
+/** One slot at one moment. */
+export interface SaveCopy {
+  id: string;
+  /** From 1, as the game shows them. */
+  slot: number;
+  /** Unix seconds. */
+  madeAt: number;
+  reason: SaveReason;
+  /** Given by the player, which also keeps it for good. Or empty. */
+  name: string;
+  /** False if there was no save that can be read. Then the next fields are empty or 0. */
+  isReadable: boolean;
+  /** Name of the map, or its code if unknown. */
+  map: string;
+  rank: number;
+  money: number;
+  difficulty: SaveDifficulty;
+  /** Compared with the save before it. Null if there is none in this career. */
+  moneyChange: number | null;
+  /** In metres. */
+  distanceChange: number | null;
+  /** The game's folder holds exactly this. At most one per slot. */
+  isInFolder: boolean;
+  /** The slot no longer comes from this one, because the player went back to an earlier one. */
+  isUndone: boolean;
+  /** SnowMan was closed before it, so that saves in between were not copied. */
+  isAfterGap: boolean;
+  /** The first of another career in this slot. */
+  isNewGame: boolean;
+  /** Null if nothing changed, or if that is unknown. */
+  modChange: SaveModChange | null;
+  /** Whether SnowMan knows with which mods this was played. */
+  areModsKnown: boolean;
+  /** Mods that this save was played with and that are off now. Their trucks can disappear. */
+  modsOffNow: string[];
+  /** Mods that are on now and were not there, or in another version, when this was saved. */
+  modsNewNow: string[];
+}
+
+export interface SaveSlot {
+  slot: number;
+  /** The game has a save in it now. */
+  isInUse: boolean;
+  difficulty: SaveDifficulty;
+}
+
+/** An account's saves with one store. */
+export interface SaveFolder {
+  id: string;
+  /** The installation's name for lists, for example "Steam". */
+  name: string;
+  /** For sentences: "the Steam game". */
+  phrase: string;
+}
+
+export interface SaveList {
+  /** Those of all installations. Empty until a game has made its first save. */
+  folders: SaveFolder[];
+  /** The one that the rest is about. Empty if there is none. */
+  folderId: string;
+  /** The game of this folder runs. */
+  isRunning: boolean;
+  /** Why something is not copied, or empty. For example a full drive or a damaged slot. */
+  problem: string;
+  /** Slots in use or with copies, in order. */
+  slots: SaveSlot[];
+  /** The slot played last. 0 if there is none. */
+  lastSlot: number;
+  /** Of all slots, newest first. */
+  copies: SaveCopy[];
+  /** Unix seconds; 0 if there is none. */
+  lastCopyAt: number;
+}
+
+/**
+ * `waitingForGame`: until it is closed. `waitingForStore`: 30 seconds more, for the cloud.
+ * `recovering`: SnowMan was interrupted and undoes what it had begun.
+ */
+export type GoingBackPhase = 'waitingForGame' | 'waitingForStore' | 'working' | 'recovering';
+
+/** A copy that SnowMan goes back to as soon as it can. */
+export interface GoingBack {
+  phase: GoingBackPhase;
+  copyId: string;
+  slot: number;
+  /** Unix seconds. */
+  madeAt: number;
+  map: string;
+  /** What is happening, in a sentence. */
+  message: string;
+  canCancel: boolean;
+}
+
+/** How going back ended. Stays until it is dismissed or the game is started. */
+export interface SaveNotice {
+  isError: boolean;
+  message: string;
+  /** The save that was put back belongs to the active installation, so that it can be started now. */
+  canStart: boolean;
+}
+
+/** What every page shows about the saves. */
+export interface SavesStatus {
+  /** Grows with every status, as events and results can arrive out of order. */
+  revision: number;
+  goingBack: GoingBack | null;
+  notice: SaveNotice | null;
+}
+
+/** Ways to have SnowMan copy saves also when the player starts the game elsewhere. */
+export interface AutoStart {
+  /** The line for Steam's launch options. Empty if no installation is from Steam. */
+  steamLaunchOption: string;
+  isStartedWithWindows: boolean;
+}
+
 /** Command name → [arguments, result]. Failures reject with a readable string. */
 export interface Commands {
   get_state: [void, AppState];
@@ -366,6 +500,20 @@ export interface Commands {
   read_log: [{ id: string }, LogText];
   /** Selects the log in Explorer. */
   show_log: [{ id: string }, null];
+  /** Without an id, or with one that is gone, that of the active installation. */
+  list_saves: [{ folderId: string | null }, SaveList];
+  saves_status: [void, SavesStatus];
+  /** Copies the slot as it is now, if that is still needed, and names the copy, which keeps it. */
+  keep_last_save: [{ folderId: string; slot: number; name: string }, null];
+  /** Goes back at once, or as soon as the game has closed. */
+  go_back_to_save: [{ id: string }, SavesStatus];
+  cancel_going_back: [void, SavesStatus];
+  /** With an empty name, SnowMan may clean the copy up again when its time comes. */
+  name_save_copy: [{ id: string; name: string }, null];
+  delete_save_copy: [{ id: string }, null];
+  dismiss_save_notice: [void, SavesStatus];
+  auto_start: [void, AutoStart];
+  start_with_windows: [{ enabled: boolean }, AutoStart];
 }
 
 /** Events the backend emits. */
@@ -374,4 +522,6 @@ export interface BackendEvents {
   progress: TaskProgress;
   /** Ask for it with `take_opened_profile`. */
   'profile-opened': null;
+  /** The list of saves or the status has changed. Ask for the list again with `list_saves`. */
+  'saves-changed': SavesStatus;
 }
