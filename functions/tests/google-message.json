@@ -1,0 +1,23 @@
+{
+  "client_id": "1234567890.987654321",
+  "consent": { "ad_user_data": "DENIED", "ad_personalization": "DENIED" },
+  "user_location": { "country_id": "CA" },
+  "device": {
+    "category": "desktop",
+    "operating_system": "Windows",
+    "operating_system_version": "11"
+  },
+  "events": [
+    {
+      "name": "game_started",
+      "params": {
+        "session_id": 1122334455,
+        "engagement_time_msec": 5300,
+        "app_version": "0.3.0",
+        "store": "steam",
+        "mods": "with",
+        "outcome": "ok"
+      }
+    }
+  ]
+}
