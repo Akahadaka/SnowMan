@@ -1,5 +1,6 @@
 use super::*;
 use crate::game_starter::tests::{foreign, older};
+use crate::library::LOCAL_ID_BASE;
 use crate::pak::tests::write_pak;
 use crate::pak::Pak;
 use crate::pe::tests::write_library;
@@ -348,6 +349,74 @@ fn local_mod_paks_get_a_number_and_a_record() {
     assert_eq!(record["name"], json!("My truck"));
     w.app.restore("").unwrap();
     assert_eq!(deploy::installed_ids(&mods), [5]);
+}
+
+/// Two mods whose keys give the same folder number.
+const TWINS: [&str; 2] = ["truck 196", "truck 2488"];
+
+impl World {
+    fn import_pak(&self, name: &str, text: &str) {
+        let pak = self.dir.path().join(format!("{name}.pak"));
+        write_pak(&pak, &[("classes\\trucks\\mine.xml", text.as_bytes())]);
+        self.app.import_local(&pak.to_string_lossy(), true).unwrap();
+    }
+
+    fn local_ids(&self) -> Vec<i64> {
+        lock(&self.app.library)
+            .mods
+            .iter()
+            .map(|m| m.local_id)
+            .collect()
+    }
+}
+
+#[test]
+fn imported_paks_never_share_a_folder() {
+    let w = world();
+    for name in TWINS {
+        w.import_pak(name, name);
+    }
+    let stored = |app: &App| -> Vec<Vec<u8>> {
+        let library = lock(&app.library).clone();
+        let files = library.mods.iter().zip(TWINS);
+        files
+            .map(|(m, name)| fs::read(app.mod_folder(m).join(format!("files/{name}.pak"))).unwrap())
+            .collect()
+    };
+    let before = stored(&w.app);
+    let ids = w.local_ids();
+    assert_eq!(ids, [949_798_131, 949_798_132]);
+
+    w.app.begin_session(true).unwrap();
+    let mods = w.dir.path().join("docs/Mods/.modio/mods");
+    assert_eq!(deploy::installed_ids(&mods), [5, ids[0], ids[1]]);
+    w.app.restore("").unwrap();
+    assert_eq!(deploy::installed_ids(&mods), [5]);
+    assert_eq!(stored(&w.app), before);
+}
+
+#[test]
+fn folder_numbers_stay_as_they_are() {
+    let w = world();
+    for name in TWINS {
+        w.import_pak(name, name);
+    }
+    let ids = w.local_ids();
+    let after =
+        |app: &App| -> Vec<i64> { lock(&app.library).mods.iter().map(|m| m.local_id).collect() };
+    // A new version, and a change of the plan.
+    w.import_pak(TWINS[1], "newer");
+    assert_eq!(w.local_ids(), ids);
+    w.app.remove_mod(&local_key(TWINS[0]), true).unwrap();
+    assert_eq!(w.local_ids(), ids[1..]);
+    assert_eq!(after(&w.restart()), ids[1..]);
+
+    // An older SnowMan does not know the field, and computes the number.
+    let file = w.app.data.join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    state["mods"][0].as_object_mut().unwrap().remove("localId");
+    fs::write(&file, state.to_string()).unwrap();
+    assert_eq!(after(&w.restart()), [949_798_131]);
 }
 
 #[test]

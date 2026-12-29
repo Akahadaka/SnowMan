@@ -66,6 +66,10 @@ pub struct Installation {
     pub is_detected: bool,
 }
 
+fn is_zero(number: &i64) -> bool {
+    *number == 0
+}
+
 /// One installed version of a mod. Profiles can use different versions, so a key can occur twice.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +82,9 @@ pub struct LibraryMod {
     /// 0 for mods imported from disk.
     pub modio_id: i64,
     pub file_id: i64,
+    /// Names the folder in the game's Mods folder of a mod that has no number from mod.io. 0 if it has.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub local_id: i64,
     /// Its folder below `mods`. Empty in a library from before there were versions.
     #[serde(default)]
     pub folder: String,

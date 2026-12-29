@@ -36,8 +36,6 @@ use std::time::{Duration, Instant};
 mod save_watch;
 use save_watch::Saves;
 
-/// Mod folders need a number. These lie far above any that mod.io has given out.
-const LOCAL_ID_BASE: i64 = 900_000_000;
 const SAVE_BACKUPS_KEPT: usize = 10;
 const MAX_LOG: u64 = 1 << 20;
 const MAX_PROFILE_FILE: u64 = 1 << 20;
@@ -1189,6 +1187,7 @@ impl App {
             author: origin.author.clone(),
             modio_id: origin.modio_id,
             file_id: origin.file_id,
+            local_id: 0,
             folder: String::new(),
             version: origin.version.clone(),
             thumbnail_url: origin.thumbnail_url.clone(),
@@ -2185,7 +2184,7 @@ impl App {
             let modio_id = if item.modio_id > 0 {
                 item.modio_id
             } else {
-                LOCAL_ID_BASE + i64::from(crc32fast::hash(item.key.as_bytes()) % 99_999_999)
+                item.local_id
             };
             let (base, options): (Vec<_>, Vec<_>) = plan
                 .components

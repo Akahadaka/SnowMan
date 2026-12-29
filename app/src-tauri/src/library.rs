@@ -15,6 +15,9 @@ use std::time::Duration;
 const FILE: &str = "state.json";
 const CODE_PREFIX: &str = "SNOWMAN1:";
 const MAX_CODE: u64 = 4 << 20;
+/// Mod folders need a number. These lie far above any that mod.io has given out.
+pub const LOCAL_ID_BASE: i64 = 900_000_000;
+const LOCAL_IDS: i64 = 99_999_999;
 const NOT_INSTALLED: &str = "That mod is no longer installed.";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -114,6 +117,7 @@ impl Library {
             library.active_profile_id = library.profiles[0].id.clone();
         }
         library.settle_versions(data);
+        library.number_imported_mods();
         library.settle_installations();
         Ok(library)
     }
@@ -139,6 +143,24 @@ impl Library {
             }
         }
         self.profiles = profiles;
+    }
+
+    /// Gives every mod that is not from mod.io a folder number that no other mod has. It is computed
+    /// from the key, as it was when it was not stored, so that it is the same after a reinstallation.
+    fn number_imported_mods(&mut self) {
+        let numbered = self.mods.iter().filter(|m| m.local_id > 0);
+        let mut taken: Vec<i64> = numbered.map(|m| m.local_id).collect();
+        for item in &mut self.mods {
+            if item.modio_id > 0 || item.local_id > 0 {
+                continue;
+            }
+            let mut place = i64::from(crc32fast::hash(item.key.as_bytes())) % LOCAL_IDS;
+            while taken.contains(&(LOCAL_ID_BASE + place)) {
+                place = (place + 1) % LOCAL_IDS;
+            }
+            item.local_id = LOCAL_ID_BASE + place;
+            taken.push(item.local_id);
+        }
     }
 
     pub fn save(&self, data: &Path) -> Result<()> {
@@ -437,13 +459,16 @@ impl Library {
     }
 
     /// Adds an installed version, or replaces it if it is there already. `place` says who uses it.
-    pub fn put_mod(&mut self, item: LibraryMod) {
+    pub fn put_mod(&mut self, mut item: LibraryMod) {
         let same = |key: &str, file_id: i64| key == item.key && file_id == item.file_id;
         let Some(at) = self.mods.iter().position(|m| same(&m.key, m.file_id)) else {
             self.discarded.retain(|f| *f != item.folder);
             self.mods.push(item);
+            self.number_imported_mods();
             return;
         };
+        // The game knows the mod by this number, whatever its version.
+        item.local_id = self.mods[at].local_id;
         for profile in &mut self.profiles {
             for entry in profile.mods.iter_mut() {
                 if same(&entry.key, entry.file_id) {
@@ -695,6 +720,7 @@ mod tests {
             author: String::new(),
             modio_id,
             file_id: 1,
+            local_id: 0,
             folder: key.into(),
             version: String::new(),
             thumbnail_url: String::new(),
@@ -937,6 +963,7 @@ mod tests {
     fn version(key: &str, file_id: i64) -> LibraryMod {
         LibraryMod {
             file_id,
+            local_id: 0,
             folder: version_folder(key, file_id),
             ..item(
                 key,
