@@ -3,6 +3,7 @@
 use crate::error::{Context, Result};
 use crate::model::{CatalogMod, CatalogPage, CatalogQuery, CatalogSort, CatalogStatus, TagCount};
 use crate::modio::{self, Credentials};
+use crate::published_catalog;
 use rusqlite::types::Value as Sql;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use std::collections::HashSet;
@@ -13,7 +14,8 @@ const FILE: &str = "snowman-catalog.db";
 /// A complete refresh also removes mods that were deleted from mod.io.
 const FULL_SYNC_SECONDS: i64 = 7 * 24 * 3600;
 const COLUMNS: &str = "modio_id, name, summary, author, profile_url, thumbnail_url, modfile_id, \
-    modfile_version, file_size, tags_json, date_updated, downloads_total, subscribers_total, download_url";
+    modfile_version, file_size, tags_json, date_updated, downloads_total, subscribers_total, download_url, \
+    has_dependencies";
 
 pub struct Catalog {
     db: Mutex<Connection>,
@@ -47,8 +49,12 @@ impl Catalog {
             CREATE TABLE IF NOT EXISTS catalog_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
         )
         .context(|| "Cannot prepare the catalogue")?;
-        // Versions before 0.2 did not store these.
-        for (column, kind) in [("author", "TEXT"), ("file_size", "INTEGER")] {
+        // Older versions did not store these.
+        for (column, kind) in [
+            ("author", "TEXT"),
+            ("file_size", "INTEGER"),
+            ("has_dependencies", "INTEGER"),
+        ] {
             let exists = db
                 .prepare("SELECT 1 FROM pragma_table_info('modio_mods') WHERE name = ?1")
                 .and_then(|mut s| s.exists([column]))
@@ -79,13 +85,13 @@ impl Catalog {
                 tx.prepare_cached(
                     "INSERT OR REPLACE INTO modio_mods (modio_id, name, summary, author, profile_url,
                         thumbnail_url, modfile_id, modfile_version, file_size, tags_json, date_updated,
-                        downloads_total, subscribers_total, download_url, updated_at)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                        downloads_total, subscribers_total, download_url, has_dependencies, updated_at)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                 )?
                 .execute(params![
                     m.modio_id, m.name, m.summary, m.author, m.profile_url, m.thumbnail_url,
                     m.file_id, m.version, m.file_size as i64, tags, m.date_updated, m.downloads,
-                    m.subscribers, m.download_url, now()
+                    m.subscribers, m.download_url, m.has_dependencies, now()
                 ])?;
                 tx.prepare_cached("DELETE FROM modio_mods_fts WHERE modio_id = ?1")?
                     .execute([m.modio_id])?;
@@ -229,6 +235,9 @@ impl Catalog {
         credentials: &Credentials,
         mut progress: impl FnMut(u32, u32),
     ) -> Result<()> {
+        if !credentials.can_ask_modio() {
+            return self.read_published();
+        }
         let started = now();
         let synced_at = self.meta("synced_at");
         let full = synced_at == 0 || started - self.meta("full_sync_at") > FULL_SYNC_SECONDS;
@@ -252,6 +261,21 @@ impl Catalog {
         }
         self.set_meta("synced_at", started)
     }
+
+    /// Replaces everything by what SnowMan's service has published, unless that is older.
+    fn read_published(&self) -> Result<()> {
+        let published = published_catalog::fetch_catalog()?;
+        if published.generated_at < self.meta("synced_at") {
+            return Ok(());
+        }
+        let mods: Vec<CatalogMod> = published.mods.iter().filter_map(modio::parse_mod).collect();
+        self.save(&mods)?;
+        self.keep_only(&mods.iter().map(|m| m.modio_id).collect())?;
+        // With an own key later on, only what changed since then has to be fetched.
+        let at = published.generated_at.min(now());
+        self.set_meta("full_sync_at", at)?;
+        self.set_meta("synced_at", at)
+    }
 }
 
 fn read_row(row: &Row) -> rusqlite::Result<CatalogMod> {
@@ -274,6 +298,7 @@ fn read_row(row: &Row) -> rusqlite::Result<CatalogMod> {
         subscribers: row.get(12)?,
         installable: !download_url.is_empty(),
         download_url,
+        has_dependencies: row.get(14)?,
     })
 }
 

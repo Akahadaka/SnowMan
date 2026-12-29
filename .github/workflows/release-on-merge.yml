@@ -35,9 +35,6 @@ jobs:
         run: npm ci
 
       - name: Build desktop bundles
-        env:
-          # Optional. With it, browsing works without each user having to enter a mod.io API key.
-          MODIO_API_KEY: ${{ secrets.MODIO_API_KEY }}
         run: npm run tauri build
 
       - name: Upload bundle artifacts

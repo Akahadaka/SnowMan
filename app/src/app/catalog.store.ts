@@ -24,6 +24,7 @@ export class CatalogStore {
   private readonly searchFailure = signal('');
   private readonly catalogStatus = signal<CatalogStatus | null>(null);
   private readonly syncing = signal(false);
+  private readonly syncFailure = signal('');
   private readonly openedMod = signal<CatalogMod | null>(null);
   private readonly openedDetails = signal<ModDetails | null>(null);
   private readonly detailsFailure = signal('');
@@ -44,12 +45,17 @@ export class CatalogStore {
   readonly searchError = this.searchFailure.asReadonly();
   readonly status = this.catalogStatus.asReadonly();
   readonly isSyncing = this.syncing.asReadonly();
+  /** Why the last refresh failed, or empty. */
+  readonly syncError = this.syncFailure.asReadonly();
   readonly selectedMod = this.openedMod.asReadonly();
   readonly details = this.openedDetails.asReadonly();
   readonly detailsError = this.detailsFailure.asReadonly();
   readonly hasMore = computed(() => this.results().length < this.resultTotal());
 
-  /** Loads the first page the first time the Online page is opened. */
+  /**
+   * Loads the first page the first time the Online page is opened. A new player has no catalogue yet,
+   * so it is downloaded first.
+   */
   async start(): Promise<void> {
     if (this.isStarted) {
       return;
@@ -63,6 +69,9 @@ export class CatalogStore {
       }
     });
     await this.reload();
+    if (this.catalogStatus()?.count === 0) {
+      await this.sync();
+    }
   }
 
   setText(text: string): void {
@@ -143,18 +152,23 @@ export class CatalogStore {
     }
   }
 
-  /** Downloads the latest catalogue from mod.io. */
+  /** Downloads the latest catalogue. */
   async sync(): Promise<void> {
     if (this.syncing()) {
       return;
     }
     this.syncing.set(true);
+    this.syncFailure.set('');
     try {
       this.catalogStatus.set(await this.backend.invokeCommand('sync_catalog'));
       this.detailsCache.clear();
       await this.search();
     } catch (error) {
-      this.notifications.error(describeError(error));
+      this.syncFailure.set(describeError(error));
+      // An empty page shows the failure itself.
+      if (this.catalogStatus()?.count !== 0) {
+        this.notifications.error(describeError(error));
+      }
     } finally {
       this.syncing.set(false);
     }

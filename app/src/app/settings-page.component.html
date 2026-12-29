@@ -177,12 +177,20 @@
 
       <section class="grid gap-5" aria-labelledby="settings-account">
         <div>
-          <h2 id="settings-account" class="text-lg font-bold">mod.io account</h2>
+          <h2 id="settings-account" class="text-lg font-bold">mod.io</h2>
           <p class="text-sm text-base-content/70">
-            Needed to refresh the catalogue and download mods. Either one of these is enough.
+            Nothing to set up. SnowMan keeps a list of all mods for you and downloads them from
+            mod.io.
           </p>
         </div>
-        <app-modio-account-panel />
+        <details>
+          <summary class="cursor-pointer font-semibold">Advanced: use your own key</summary>
+          <p class="mt-1 text-sm text-base-content/70">
+            SnowMan then asks mod.io directly. That also works when SnowMan’s own list cannot be
+            reached, and shows new mods up to an hour sooner.
+          </p>
+          <app-modio-account-panel class="mt-4 block" />
+        </details>
       </section>
 
       <section class="grid gap-3" aria-labelledby="settings-data">

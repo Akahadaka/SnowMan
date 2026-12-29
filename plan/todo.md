@@ -17,14 +17,14 @@ Nothing open. (Steam library folders are scanned since iteration 13.)
 
 ## mod.io Metadata and Updates
 
-- **Secure mod.io API key handling (temporary client key, then backend proxy)**
-  Continue using a low-privilege mod.io key in the client during active
-  feature development so browse/search work without blocking iteration speed.
-
-  Before release hardening, move mod.io requests behind a controlled backend
-  proxy that stores the real key server-side, enforces rate limits, and
-  supports key rotation without shipping new client builds.
+- ~~**Secure mod.io API key handling**~~
+  Built in iteration 25, see `plan/spec-25-modio-catalogue-service.md`.
   _Raised during Iteration 11._
+
+- **Sign in by email without an own key**
+  mod.io wants a key for it, and ours must not leave the server. Its Device Login needs only the game's number, but
+  whether other people's tools may use it is not known. Ask mod.io first.
+  _Raised during Iteration 25._
 
 - **Monitor subscribed mods on app startup and auto-download updates**
   On app open, sync only the authenticated user's subscribed mods (not the full

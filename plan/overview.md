@@ -68,6 +68,7 @@ Build a safe, profile-based SnowRunner mod manager for Windows first, with archi
 - Iteration 16: Two installations of the game, Steam and Epic
 - Iteration 18: Log reader
 - Iteration 23: SnowMan starts with the game from Epic
+- Iteration 25: Browse mods without a mod.io key
 
 ## Planning File Conventions
 - `plan/overview.md`: master direction and governance

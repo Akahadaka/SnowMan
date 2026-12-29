@@ -2,12 +2,16 @@
   <div class="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
     <div>
       <h1 class="text-2xl font-bold">Online mods</h1>
-      <p class="text-sm text-base-content/70" aria-live="polite">{{ syncText() || freshness() }}</p>
+      <p class="text-sm text-base-content/70">
+        <span aria-live="polite">{{ syncText() || freshness() }}</span>
+        · from
+        <button type="button" class="link" (click)="openModio()">mod.io</button>
+      </p>
     </div>
     <button
       type="button"
       class="btn btn-outline btn-sm"
-      [disabled]="!!syncText() || !canSync()"
+      [disabled]="!!syncText()"
       (click)="catalog.sync()"
     >
       <app-icon [class.animate-spin]="!!syncText()" name="refresh" /> Refresh
@@ -80,40 +84,26 @@
 <div class="relative min-h-0 flex-1 overflow-y-auto px-6 py-4" data-scroll-area>
   @if (isCatalogEmpty()) {
     <div class="mx-auto grid max-w-xl gap-4 py-8">
-      <h2 class="text-xl font-bold">The catalogue has not been downloaded yet</h2>
-      @if (hasCredential()) {
-        <p>Refresh to get the list of SnowRunner mods from mod.io. It takes about a minute.</p>
+      @if (syncText()) {
+        <h2 class="text-xl font-bold">Getting the list of mods…</h2>
+        <p>This is only needed once. Later on, SnowMan refreshes it by itself.</p>
+      } @else {
+        <h2 class="text-xl font-bold">The list of mods has not been downloaded yet</h2>
+        @if (catalog.syncError(); as problem) {
+          <p role="alert">{{ problem }}</p>
+        }
         <button
           type="button"
           class="btn btn-primary btn-sm justify-self-start"
-          [disabled]="!!syncText()"
           (click)="catalog.sync()"
         >
-          <app-icon name="download" /> Download the catalogue
+          <app-icon name="download" /> Download the list
         </button>
-      } @else {
-        <p>
-          Mods come from mod.io, which needs to know who is asking.
-          @if (canSync()) {
-            Sign in with your email address, or use a free API key.
-          } @else {
-            Get a free API key there and paste it here.
-          }
-          You only do this once.
-        </p>
-        <app-modio-account-panel />
-        @if (canSync()) {
-          <p class="text-sm">
-            Or
-            <button
-              type="button"
-              class="link link-primary"
-              [disabled]="!!syncText()"
-              (click)="catalog.sync()"
-            >
-              browse without an account</button
-            >.
-          </p>
+        @if (catalog.syncError()) {
+          <details class="mt-2">
+            <summary class="cursor-pointer font-semibold">Use your own mod.io key instead</summary>
+            <app-modio-account-panel class="mt-3 block" />
+          </details>
         }
       }
     </div>

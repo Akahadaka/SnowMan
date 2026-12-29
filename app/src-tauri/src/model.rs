@@ -148,7 +148,6 @@ pub struct AccountState {
     pub signed_in: bool,
     pub email: String,
     pub has_api_key: bool,
-    pub has_built_in_key: bool,
 }
 
 /// Whether the store is about to replace game files.
@@ -218,6 +217,9 @@ pub struct CatalogMod {
     pub installable: bool,
     #[serde(skip)]
     pub download_url: String,
+    /// Whether it needs other mods.
+    #[serde(skip)]
+    pub has_dependencies: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
