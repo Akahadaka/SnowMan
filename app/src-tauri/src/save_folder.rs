@@ -247,8 +247,10 @@ fn parse_map_names(bytes: &[u8]) -> MapNames {
             .expect("valid pattern")
     });
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     // The file starts with a mark that tells the order of the bytes.
     let text = String::from_utf16_lossy(&units);
