@@ -39,6 +39,25 @@ const fileLabel = (path: string) =>
     ?.replace(/\.\w+$/, '') ?? 'Imported mod';
 const localKey = (name: string) => `local-${name.toLowerCase().replace(/\W+/g, '-')}`;
 
+const NEXUS_PAGES = 'https://www.nexusmods.com/snowrunner/mods/';
+const BAD_PAGE = `That is not the page of a SnowRunner mod on Nexus Mods. It looks like this: ${NEXUS_PAGES}53`;
+/** The stored form of a page, nothing for nothing, or `null`. The real backend is stricter. */
+const findNexusPage = (page: string): string | null => {
+  const number = /^https:\/\/(?:www\.)?nexusmods\.com\/snowrunner\/mods\/(\d+)/.exec(
+    page.trim(),
+  )?.[1];
+  return number ? NEXUS_PAGES + number : page.trim() && null;
+};
+
+const NOTHING_DONE: ImportResult = {
+  installed: [],
+  leftOff: [],
+  failed: [],
+  notes: [],
+  toFetch: [],
+  toCompare: [],
+};
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -52,7 +71,8 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
  * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored),
  * `recovering` (SnowMan was interrupted while it went back to a save), `stuck` (the same, but it
- * cannot finish that), or `foreign` (as `two`, and the Epic game has a version.dll of its own).
+ * cannot finish that), `foreign` (as `two`, and the Epic game has a version.dll of its own), or
+ * `reshade` (an add-on is on, and the ReShade in the game folder does not load it).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -227,7 +247,7 @@ class FakeBackend implements BackendBridge {
       if (!code.startsWith('SNOWMAN1:')) {
         throw 'That is not a SnowMan profile code.';
       }
-      const statuses: SharedModStatus[] = ['installed', 'download', 'download', 'unavailable'];
+      const statuses: SharedModStatus[] = ['installed', 'download', 'byHand', 'samePage'];
       return {
         name: 'Alaska crew',
         mods: this.catalog.slice(0, 9).map((mod, index) => ({
@@ -236,6 +256,8 @@ class FakeBackend implements BackendBridge {
           pinned: index % 4 === 1,
           enabled: index !== 5,
           status: statuses[index % statuses.length],
+          page: index % 4 === 3 || index === 2 ? `${NEXUS_PAGES}${index + 1}` : '',
+          hasChecksum: index !== 2 && index !== 6,
         })),
       };
     },
@@ -258,6 +280,18 @@ class FakeBackend implements BackendBridge {
         failed: [{ name: 'Frozen Trails', error: 'The author removed this mod from mod.io.' }],
         notes: [
           'Longer Winch: the shared version 1.0 is no longer on mod.io. You have 1.1, not pinned, so playing together may not work.',
+        ],
+        toFetch: [
+          { name: 'Crew paint', page: '', hasChecksum: false, here: [] },
+          { name: 'Night Driving', page: `${NEXUS_PAGES}80`, hasChecksum: false, here: [] },
+        ],
+        toCompare: [
+          {
+            name: 'Ultrawide HUD 1.1',
+            page: `${NEXUS_PAGES}81`,
+            hasChecksum: true,
+            here: ['Ultrawide HUD 1.0'],
+          },
         ],
       };
     },
@@ -347,28 +381,47 @@ class FakeBackend implements BackendBridge {
           this.moveUnpinned(mod.key, fileId);
         }
       }
-      return { installed: outdated.map((mod) => mod.name), leftOff: [], failed: [], notes: [] };
+      return { ...NOTHING_DONE, installed: outdated.map((mod) => mod.name) };
     },
-    find_local_mod: ({ path }) => {
+    inspect_import: ({ path, page }) => {
       const name = fileLabel(path);
-      return this.state.library.some((mod) => mod.key === localKey(name)) ? name : null;
+      const wanted = findNexusPage(page);
+      const keysOf = (isWanted: (mod: LibraryMod) => boolean) =>
+        this.state.library.filter((mod) => mod.modioId <= 0 && isWanted(mod)).map((mod) => mod.key);
+      return {
+        name,
+        pageError: wanted === null ? BAD_PAGE : '',
+        sameName: keysOf((mod) => mod.name === name),
+        samePage: keysOf((mod) => !!wanted && mod.page === wanted),
+      };
     },
-    import_local: async ({ path, replace }) => {
+    import_local: async ({ path, replaces, page }) => {
+      const wanted = findNexusPage(page);
+      if (wanted === null) {
+        throw BAD_PAGE;
+      }
       await wait(800);
-      const taken = this.state.library.some((mod) => mod.key === localKey(fileLabel(path)));
-      const name = fileLabel(path) + (taken && !replace ? ' (2)' : '');
-      const key = localKey(name);
-      return this.install({ ...createFakeCatalog()[2], modioId: 0, name, author: '' }, key);
+      const old = this.state.library.find((mod) => mod.key === replaces);
+      const isTaken = this.state.library.some(
+        (mod) => mod !== old && mod.modioId <= 0 && mod.name === fileLabel(path),
+      );
+      const name = fileLabel(path) + (isTaken ? ' (2)' : '');
+      const key = old?.key ?? localKey(`${name} ${this.state.revision}`);
+      const source = { modioId: 0, fileId: 0, version: '', profileUrl: '', author: '' };
+      this.install({ ...createFakeCatalog()[2], ...source, name }, key);
+      return this.setPage(key, wanted || old?.page || '');
+    },
+    set_mod_page: ({ key, page }) => {
+      const wanted = findNexusPage(page);
+      if (wanted === null) {
+        throw BAD_PAGE;
+      }
+      return this.setPage(key, wanted);
     },
     import_game_mods: async () => {
       await wait(800);
       this.install(this.catalog[9] ?? createFakeCatalog()[9]);
-      return {
-        installed: [this.state.library.at(-1)?.name ?? ''],
-        leftOff: [],
-        failed: [],
-        notes: [],
-      };
+      return { ...NOTHING_DONE, installed: [this.state.library.at(-1)?.name ?? ''] };
     },
 
     search_catalog: async ({ query }) => {
@@ -640,6 +693,14 @@ class FakeBackend implements BackendBridge {
         : [...mods, { key, fileId, pinned: false, enabled: true, selected: null }],
     );
     return this.moveUnpinned(key, fileId);
+  }
+
+  private setPage(key: string, page: string): AppState {
+    return this.patch({
+      library: this.state.library.map((mod) =>
+        mod.key === key ? { ...mod, page: page || undefined } : mod,
+      ),
+    });
   }
 
   private addVersion(mod: LibraryMod): void {

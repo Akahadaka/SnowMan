@@ -16,7 +16,7 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 | You want to | Do this |
 |---|---|
 | Install a mod | **Online** > find it > **Install**. Dependencies come with it |
-| Install a file you downloaded | **Installed mods** > **Import** > **Import file…** (zip, rar, 7z or pak) |
+| Install a file you downloaded | **Installed mods** > **Import** > **Import file…** (zip, rar, 7z or pak), also for [mods from Nexus Mods](#mods-from-nexus-mods) |
 | Keep mods you got inside the game | **Installed mods** > **Import** > **Import mods from the game** |
 | Choose a mod's options | Click **options to choose** in its row. What the author says about them is shown beside them |
 | Change which mod wins | Move it down the list. Later mods win |
@@ -34,6 +34,18 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 You can close SnowMan's window while you play. SnowMan goes on without it, restores the game when the game closes,
 and then quits. Open SnowMan again to get the window back. If SnowMan or the PC stops in the middle, open SnowMan
 again and it finishes the job.
+
+## Mods from Nexus Mods
+
+SnowMan cannot download from Nexus Mods, but it installs what you download there yourself.
+
+1. Download the mod in your browser and choose **Installed mods** > **Import** > **Import file…**.
+2. Paste the address of the mod's page if you like. The mod's details then get the button **View on Nexus
+   Mods**, and friends who import your profile get the link. You can add, change or remove it later there.
+3. If you had an older version, choose it under **This is**. The new file takes its place in every profile,
+   with the same order, switch and options. If the new file cannot be installed, the old mod stays.
+
+SnowMan does not know whether a mod has a newer version there. Look at its page now and then.
 
 ## Going back to an earlier save
 
@@ -88,7 +100,13 @@ changes no game file.
 An imported profile has the same mods, versions, load order and options as the one that was shared.
 Nobody needs a mod.io account for it. SnowMan tells you about the exceptions:
 
-- Mods that were imported from a file. Send that file along, and let the others import it.
+- Mods that were imported from a file. SnowMan cannot download them. If you entered a mod's page on Nexus
+  Mods, the others get a link to it; send the files of the other ones along. It is best to import these
+  files before the profile: SnowMan recognises them and gives them the shared order and options. After an
+  import without them, get the files, import the code again and delete the first profile. A mod without a
+  page that was imported from a folder, or by an older SnowMan, cannot be recognised: enter its page or
+  import its file again before you share the profile.
+- Mods of yours from the same page as a shared one. SnowMan uses them, but asks you to compare the files.
 - Versions that the author has deleted. SnowMan then takes the newest one.
 - Mods with program code and complete game files stay off until each player turns them on.
 
@@ -109,7 +127,8 @@ another profile, changes it in every profile that has it, except where it is pin
 - If you subscribed to a mod in the game itself, the game uses its own copy and keeps that up to date.
   If that is another version than the one you pinned, **Start modded** stops and says so. Unsubscribe in
   the game, or unpin the mod.
-- Mods that you imported from a file have no other versions.
+- Mods that you imported from a file have no other versions. To update one, import the newer file and
+  choose under **This is** which mod it is a new version of.
 
 ## When the game is updated
 
@@ -121,7 +140,7 @@ SnowMan cannot see waiting updates from the Epic Games Store.
 
 ## Mods that start switched off
 
-- **Mods with program code** (`.dll`, `.asi`). They run as part of the game with full access to your
+- **Mods with program code** (`.dll`, `.asi`, `.addon`). They run as part of the game with full access to your
   PC, and antivirus software may block them. Only switch one on if you trust its author.
   Such a mod needs a loader, a DLL that starts it together with the game. If the download has one,
   SnowMan installs it too, also if it is in a folder of its own. If the loader is then listed as an
@@ -134,6 +153,21 @@ SnowMan cannot see waiting updates from the Epic Games Store.
 - **Mods that replace a complete game file.** They are often made for an old version of the game.
 
 Mods that cannot be installed (tools, save games, 3D sources) stay in the list with the reason.
+
+## ReShade and its add-ons
+
+Some mods, such as wider menus or DLSS, are add-ons for ReShade (`.addon`, `.addon64`). SnowMan installs them, but not
+ReShade itself: get that from <https://reshade.me> and install it for `SnowRunner.exe`, with DirectX 10/11/12.
+
+There are two versions of it, and only the one **with full add-on support** loads add-ons. The normal one skips them
+without a message. SnowMan tells them apart, and says beside **Start modded** if an add-on is on that will do nothing.
+
+Settings that you change in the game stay, also when you import a newer version of the add-on. If you installed ReShade
+yourself, SnowMan leaves its settings alone.
+
+A mod can also change the settings of the game itself, and those stay when you play without it. SnowMan does not put them
+back, as you may have changed them yourself. Luma, for example, saves its **Rendering Resolution** with the game's video
+settings: set it to native before you stop using Luma. A mod's readme usually says so.
 
 ## Logs
 
@@ -150,6 +184,7 @@ the profile.
 | Problem | What to do |
 |---|---|
 | A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version: mods with program code say so in their log, see **Logs** |
+| A ReShade add-on does nothing | Install the ReShade version **with full add-on support** from <https://reshade.me>, see [ReShade and its add-ons](#reshade-and-its-add-ons) |
 | Truck or map mods (.pak) do not show up | See whether **Settings** says that the game does not use the chosen mods folder |
 | **Waiting for the other game** | Close the other SnowRunner. SnowMan then tidies the Mods folder by itself |
 | The game does not start | Start vanilla. If that works, switch off half of the mods at a time to find the cause |

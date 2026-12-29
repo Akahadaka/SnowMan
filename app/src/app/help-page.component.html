@@ -32,6 +32,23 @@
       </p>
     </section>
 
+    <section aria-labelledby="help-reshade">
+      <h2 id="help-reshade" class="text-lg font-bold">ReShade and its add-ons</h2>
+      <p class="mt-1">
+        Some mods, such as wider menus or sharper upscaling, are add-ons for ReShade. ReShade itself
+        comes from its own website, in two versions, and only the one “with full add-on support”
+        loads them. Install it for SnowRunner.exe with DirectX 10/11/12. SnowMan says so beside
+        Start modded if an add-on is on and that version is missing.
+      </p>
+      <button
+        type="button"
+        class="btn btn-outline btn-sm mt-3"
+        (click)="store.openUrl(reshadePage)"
+      >
+        <app-icon name="external" /> Open reshade.me
+      </button>
+    </section>
+
     <section aria-labelledby="help-versions">
       <h2 id="help-versions" class="text-lg font-bold">Versions and pins</h2>
       <p class="mt-1">
@@ -59,8 +76,26 @@
         Co-op works best when every player has the same mods. Share on the Profiles page gives you a
         code or a file for the others. When they import it, SnowMan downloads the same versions and
         sets the same order and options. Mods that you pinned are pinned for them too; the others
-        can be updated by anyone, so pin what has to stay the same. Mods that were imported from a
-        file are the exception: send those files along.
+        can be updated by anyone, so pin what has to stay the same.
+      </p>
+      <p class="mt-2">
+        Mods that were imported from a file are the exception: the others have to fetch those files
+        themselves, best before they import the profile. SnowMan recognises a file that is the same.
+        For mods with a page on Nexus Mods they get a link; send the files of the other ones along.
+      </p>
+    </section>
+
+    <section aria-labelledby="help-nexus">
+      <h2 id="help-nexus" class="text-lg font-bold">Mods from Nexus Mods</h2>
+      <p class="mt-1">
+        SnowMan cannot download from Nexus Mods, but it installs what you download there: choose
+        “Import file” on the Installed page. If you paste the address of the mod’s page, its details
+        get a button that leads back to it, and friends who import your profile get the link too.
+      </p>
+      <p class="mt-2">
+        SnowMan does not know whether there is a newer version. When you have downloaded one, import
+        it and choose which mod it is a new version of. It then takes the place of the old one, with
+        the same order, switch and options.
       </p>
     </section>
 

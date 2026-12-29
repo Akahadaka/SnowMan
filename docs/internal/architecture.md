@@ -14,6 +14,9 @@ change both together.
 | `archive.rs` | Unpacks untrusted zip, RAR and 7z files |
 | `analyse.rs` | Chooses the install strategy from the files alone |
 | `proxy_loaders.rs`, `pe.rs` | Gives loaders of the same name different ones, from what the DLLs offer and the game needs |
+| `reshade.rs` | Tells the ReShade that loads add-ons from the one that does not |
+| `nexus_page.rs` | Checks the addresses of pages on Nexus Mods |
+| `shared_imports.rs` | Which imported mod here is the one of a shared profile |
 | `option_notes.rs` | Gives each option the readme of its own folder |
 | `merge.rs` | Three-way merge against the game's own file |
 | `deploy.rs`, `pak.rs` | Prepares, applies and restores a session |
@@ -45,6 +48,13 @@ up in no option is named in the plan's warnings, never dropped silently.
 `proxy_loaders.rs` settles loaders of the same name while a session is prepared, by the rules in
 [spec 22](../../plan/spec-22-loader-names.md). The plans keep the names that the authors chose.
 
+ReShade add-ons (`.addon`, `.addon64`) are only found by ReShade directly beside the program. Without
+shaders, the folder of the add-on is therefore the root. `App::reshade_problem` works out from the plans of
+the enabled mods and the game's folder whether the ReShade that the game will load takes add-ons;
+`watch_game` renews the answer. The marks in the DLL that tell the two builds apart are in
+[spec 19](../../plan/spec-19-nexus-pages-and-reshade-addons.md). Check them against new versions of ReShade with
+the ignored test `real_reshade`.
+
 Raise `PLAN_FORMAT` in `app.rs` when plans change. Installed mods are then analysed again at start-up,
 so nobody has to reinstall anything.
 
@@ -58,6 +68,9 @@ so nobody has to reinstall anything.
    the meantime, the file is left alone. The same goes for a `.dll`, `.asi` or `.exe` that is no longer
    the one SnowMan wrote. Other loose files are always put back, as the game may write to them.
 5. The journal is deleted last. If it exists at start-up, the session is restored first.
+
+ReShade makes `ReShade.ini` and other files itself. They are taken out and kept for the next session if ReShade came with
+a mod, but stay if the game loads a ReShade of the player's own.
 
 ## Two installations
 
@@ -195,12 +208,27 @@ keep `mods/<key>`. A version that no profile uses is taken out of `state.json` a
 `discarded`. `App::clean_up` deletes only what is on that list, holds the `files` lock and does
 nothing during a session, because the game folder can hold hard links to these files.
 
+## Imported mods
+
+A mod from a file has `modio_id` 0. Its `key` comes from the name of its first file and never changes; its `name` is
+that of the newest file. `local_id` is the number of its folder in the game's Mods folder, given once and different for
+every mod. `page` is its page on Nexus Mods, a note for the player: it identifies nothing, SnowMan never opens it by
+itself, and the record for the game leaves it out. `sha256` is the checksum of the imported file.
+
+`App::import_local` adds a file as a new mod or in the place of another imported one. `finish_install` refuses a file that
+cannot be installed if the old one could: the player may no longer have that. It also takes over the `.ini` files of
+ReShade add-ons.
+
 ## Shared profiles
 
 A code is `SNOWMAN1:` and the compressed `SharedProfile`; a `.snowman` file holds the same text. Each
 mod carries its mod.io file id, and the options are written out. A file id of 0 comes from an older
 code and means the newest file. `pinned` is missing in older codes, which means not pinned. Downloads by file id are public, so neither key nor catalogue is
 needed. `inspect_profile` compares a code with the library without downloading anything.
+
+Imported mods have the `id` 0 in a code, with `page` and `sha256`. `shared_imports.rs` finds them here, for the whole code
+at once: first by checksum, then by page if that leaves no doubt. Codes come from strangers, so `SharedMod::clean`
+drops every page and checksum that is not valid. The page becomes a button.
 
 ## Start
 
@@ -217,7 +245,7 @@ never white while WebView2 loads. Its colours must equal `base-100` in `tailwind
 
 ```sh
 cd app
-npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering|stuck|foreign
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering|stuck|foreign|reshade
 npx tauri dev              # the real app
 npm test && npm run lint && npm run format:check
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings

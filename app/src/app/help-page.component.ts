@@ -4,6 +4,7 @@ import { AppStateStore } from './app-state.store';
 import type { Strategy } from './backend.types';
 import { STRATEGY_LABELS, capitalise } from './display-format';
 import { IconComponent } from './icon.component';
+import { RESHADE_PAGE } from './launch-readiness';
 import { NotificationStore } from './notification.store';
 import { PromptDialogService } from './prompt-dialog.service';
 
@@ -22,7 +23,7 @@ const STRATEGY_HELP: { strategy: Strategy; text: string }[] = [
   },
   {
     strategy: 'gameDir',
-    text: 'Files that sit beside SnowRunner.exe, such as ReShade and its presets. They are copied in before the game starts and removed when it ends.',
+    text: 'Files that sit beside SnowRunner.exe, such as ReShade, its presets and its add-ons. They are copied in before the game starts and removed when it ends.',
   },
   {
     strategy: 'unsupported',
@@ -44,6 +45,7 @@ export class HelpPageComponent {
 
   protected readonly strategies = STRATEGY_HELP;
   protected readonly labels = STRATEGY_LABELS;
+  protected readonly reshadePage = RESHADE_PAGE;
   /** SnowMan is at work on the files in these phases, or restores them as soon as it can. */
   protected readonly canRestore = computed(
     () =>

@@ -46,6 +46,10 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 
 - Iteration 13: shared profiles name the exact mod.io file. Reason: co-op needs equal versions. (Importing no longer replaces other versions, see iteration 15.)
 - Iteration 13: "SnowMan" stands for Snow[Runner] Mod Man[ager]. The icon is a gear with a snowflake, not a snowman.
+- Iteration 19: no Nexus Mods integration, only a link to the page of an imported mod. Reason: 45 mods, and only Premium members can download through the API. Study in the planning repo, `research/nexus-mods`.
+- Iteration 19: a page never identifies a mod, and only a checksum proves that two players have the same file. Reason: one page can offer several files, and Nexus lets authors rename them.
+- Iteration 19: a missing or wrong ReShade is a warning, not a refusal. Reason: the add-on then does nothing but breaks nothing, and the texts that tell the builds apart could change.
+- Iteration 19: the game loads a mod.io `.pak` without a subscription (GXO Car on Epic). Open: whether it also loads an imported one, whose folder number mod.io does not know.
 - Epic's new launcher: its games are found through the installed programs of Windows, not `installations.jsonl`. Reason: that file is undocumented and only ever appended to. Entries for the whole PC (HKLM) are read too, but were never seen.
 - Iteration 15: each profile has its own version of a mod. Updates reach every profile, except where the mod is pinned; sharing carries the version, and the pin only if the sharer pinned it. Reason: the owner's decision, with npm as the example.
 - Iteration 15: choosing the newest version in the picker ends a pin. Reason: "pinned at the newest" would silently go stale; whoever wants that can pin it with one more click.

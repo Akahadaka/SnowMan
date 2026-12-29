@@ -42,13 +42,26 @@ import { profileFileName } from './profile-names';
             (focus)="codeBox.select()"
           ></textarea>
         </label>
-        @if (localMods().length) {
+        @if (linkedMods().length) {
+          <div class="flex items-start gap-2 text-sm">
+            <app-icon class="mt-0.5" name="external" />
+            <div class="min-w-0">
+              <p>Your friends get a link to these, and have to fetch them by hand:</p>
+              <ul class="mt-1 list-disc pl-5">
+                @for (mod of linkedMods(); track mod.key) {
+                  <li class="break-words">{{ mod.name | decodeEntities }}</li>
+                }
+              </ul>
+            </div>
+          </div>
+        }
+        @if (unlinkedMods().length) {
           <div class="flex items-start gap-2 text-sm">
             <app-icon class="mt-0.5 text-warning" name="alert" />
             <div class="min-w-0">
               <p>These came from files on your computer, so send those files along:</p>
               <ul class="mt-1 list-disc pl-5">
-                @for (mod of localMods(); track mod.key) {
+                @for (mod of unlinkedMods(); track mod.key) {
                   <li class="break-words">{{ mod.name | decodeEntities }}</li>
                 }
               </ul>
@@ -87,7 +100,9 @@ export class ProfileShareDialogComponent implements OnInit {
   private readonly notifications = inject(NotificationStore);
 
   protected readonly code = signal('');
-  protected readonly localMods = computed(() => {
+  protected readonly linkedMods = computed(() => this.localMods().filter((mod) => !!mod.page));
+  protected readonly unlinkedMods = computed(() => this.localMods().filter((mod) => !mod.page));
+  private readonly localMods = computed(() => {
     const keys = new Set(this.profile().mods.map((mod) => mod.key));
     const library = this.store.state()?.library ?? [];
     return library.filter((mod) => keys.has(mod.key) && mod.modioId <= 0);

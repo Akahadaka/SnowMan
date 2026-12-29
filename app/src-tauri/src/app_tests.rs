@@ -1,8 +1,11 @@
 use super::*;
 use crate::game_starter::tests::{foreign, older};
+use crate::library::LOCAL_ID_BASE;
+use crate::model::{FileByHand, ReshadeProblemKind};
 use crate::pak::tests::write_pak;
 use crate::pak::Pak;
 use crate::pe::tests::write_library;
+use crate::reshade::tests::{ADD_ON, NORMAL};
 use std::fs::File;
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
@@ -101,6 +104,21 @@ fn start(data: &Path, documents: &Path, pretend: &Arc<Mutex<Pretend>>) -> App {
     .unwrap()
 }
 
+impl App {
+    /// Imports a file in the place of the mod with its name, if there is one.
+    pub fn import_again(&self, path: &str) -> Result<AppState> {
+        let name = local_name(Path::new(path))?;
+        let find = |l: &Library| {
+            l.mods
+                .iter()
+                .find(|m| m.name == name)
+                .map(|m| m.key.clone())
+        };
+        let old = find(&lock(&self.library));
+        self.import_local(path, old.as_deref(), "")
+    }
+}
+
 impl World {
     /// SnowMan started again on the same data, as after a crash.
     pub fn restart(&self) -> App {
@@ -192,6 +210,8 @@ fn origin(modio_id: i64, file_id: i64) -> Origin {
         thumbnail_url: String::new(),
         profile_url: String::new(),
         tags: Vec::new(),
+        page: String::new(),
+        sha256: String::new(),
         record: None,
     }
 }
@@ -206,7 +226,7 @@ fn imports_deploys_and_restores() {
             ("Wild/[media]/classes/trucks/a.xml", "<Truck wild=\"1\"/>"),
         ],
     );
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     assert!(state.game_ready);
     let item = &state.library[0];
     assert_eq!(item.name, "Better Truck");
@@ -235,7 +255,7 @@ fn imports_deploys_and_restores() {
 
     // Nothing may change underneath a running game.
     assert!(w.app.remove_mod(&key, true).is_err());
-    assert!(w.app.import_local(&zip, true).is_err());
+    assert!(w.app.import_again(&zip).is_err());
     assert!(w.app.begin_session(true).is_err());
     assert!(w.app.preview_deploy().is_err());
 
@@ -261,7 +281,7 @@ fn a_restart_after_a_crash_restores_the_game() {
         "T.zip",
         &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
     );
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     w.app.begin_session(true).unwrap();
 
     let again = w.restart();
@@ -276,7 +296,7 @@ fn a_restart_after_a_crash_restores_the_game() {
 fn plans_are_renewed_when_the_game_is_updated() {
     let w = world();
     let zip = w.archive("T.zip", &[("b.xml", "<Truck x=\"1\"/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     write_pak(
         &w.dir.path().join("game/preload/paks/client/initial.pak"),
         &[
@@ -299,9 +319,9 @@ fn a_failed_import_leaves_the_old_version() {
         "T.zip",
         &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
     );
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     fs::write(&zip, "damaged").unwrap();
-    assert!(w.app.import_local(&zip, true).is_err());
+    assert!(w.app.import_again(&zip).is_err());
     assert!(w.folder(&state.library[0].key).join("files").is_dir());
     assert_eq!(w.app.state().library.len(), 1);
     let hidden = fs::read_dir(w.app.data.join("mods"))
@@ -337,7 +357,7 @@ fn local_mod_paks_get_a_number_and_a_record() {
     let w = world();
     let pak = w.dir.path().join("My truck.pak");
     write_pak(&pak, &[("classes\\trucks\\mine.xml", b"<Truck/>")]);
-    w.app.import_local(&pak.to_string_lossy(), true).unwrap();
+    w.app.import_again(&pak.to_string_lossy()).unwrap();
     w.app.begin_session(true).unwrap();
     let mods = w.dir.path().join("docs/Mods/.modio/mods");
     let id = *deploy::installed_ids(&mods).last().unwrap();
@@ -350,6 +370,74 @@ fn local_mod_paks_get_a_number_and_a_record() {
     assert_eq!(deploy::installed_ids(&mods), [5]);
 }
 
+/// Two mods whose keys give the same folder number.
+const TWINS: [&str; 2] = ["truck 196", "truck 2488"];
+
+impl World {
+    fn import_pak(&self, name: &str, text: &str) {
+        let pak = self.dir.path().join(format!("{name}.pak"));
+        write_pak(&pak, &[("classes\\trucks\\mine.xml", text.as_bytes())]);
+        self.app.import_again(&pak.to_string_lossy()).unwrap();
+    }
+
+    fn local_ids(&self) -> Vec<i64> {
+        lock(&self.app.library)
+            .mods
+            .iter()
+            .map(|m| m.local_id)
+            .collect()
+    }
+}
+
+#[test]
+fn imported_paks_never_share_a_folder() {
+    let w = world();
+    for name in TWINS {
+        w.import_pak(name, name);
+    }
+    let stored = |app: &App| -> Vec<Vec<u8>> {
+        let library = lock(&app.library).clone();
+        let files = library.mods.iter().zip(TWINS);
+        files
+            .map(|(m, name)| fs::read(app.mod_folder(m).join(format!("files/{name}.pak"))).unwrap())
+            .collect()
+    };
+    let before = stored(&w.app);
+    let ids = w.local_ids();
+    assert_eq!(ids, [949_798_131, 949_798_132]);
+
+    w.app.begin_session(true).unwrap();
+    let mods = w.dir.path().join("docs/Mods/.modio/mods");
+    assert_eq!(deploy::installed_ids(&mods), [5, ids[0], ids[1]]);
+    w.app.restore("").unwrap();
+    assert_eq!(deploy::installed_ids(&mods), [5]);
+    assert_eq!(stored(&w.app), before);
+}
+
+#[test]
+fn folder_numbers_stay_as_they_are() {
+    let w = world();
+    for name in TWINS {
+        w.import_pak(name, name);
+    }
+    let ids = w.local_ids();
+    let after =
+        |app: &App| -> Vec<i64> { lock(&app.library).mods.iter().map(|m| m.local_id).collect() };
+    // A new version, and a change of the plan.
+    w.import_pak(TWINS[1], "newer");
+    assert_eq!(w.local_ids(), ids);
+    w.app.remove_mod(&local_key(TWINS[0]), true).unwrap();
+    assert_eq!(w.local_ids(), ids[1..]);
+    assert_eq!(after(&w.restart()), ids[1..]);
+
+    // An older SnowMan does not know the field, and computes the number.
+    let file = w.app.data.join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    state["mods"][0].as_object_mut().unwrap().remove("localId");
+    fs::write(&file, state.to_string()).unwrap();
+    assert_eq!(after(&w.restart()), [949_798_131]);
+}
+
 #[test]
 fn a_shared_profile_reports_what_it_cannot_fetch() {
     let w = world();
@@ -357,24 +445,302 @@ fn a_shared_profile_reports_what_it_cannot_fetch() {
         "T.zip",
         &[("[media]/classes/trucks/a.xml", "<Truck x=\"1\"/>")],
     );
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     w.app.import_game_mods().unwrap();
     let id = w.app.state().active_profile_id;
     let code = w.app.export_profile(&id).unwrap();
+    w.app.remove_mod(&local_key("T"), true).unwrap();
     let preview = w.app.inspect_profile(&code).unwrap();
     let status: Vec<SharedModStatus> = preview.mods.iter().map(|m| m.status).collect();
     assert_eq!(preview.name, "Default");
     assert_eq!(
         status,
-        [SharedModStatus::Unavailable, SharedModStatus::Installed]
+        [SharedModStatus::ByHand, SharedModStatus::Installed]
     );
     let result = w.app.import_profile(&code, "Shared").unwrap();
     assert_eq!(result.installed, ["Game mod"]);
-    assert!(result.notes.is_empty());
-    assert_eq!(result.failed.len(), 1);
+    assert!(result.notes.is_empty() && result.failed.is_empty());
+    let missing = FileByHand {
+        name: "T".into(),
+        has_checksum: true,
+        ..FileByHand::default()
+    };
+    assert_eq!(result.to_fetch, [missing]);
     let state = w.app.state();
     assert_eq!(state.profiles.len(), 2);
     assert_ne!(state.active_profile_id, id);
+}
+
+const PAGE: &str = "https://www.nexusmods.com/snowrunner/mods/53";
+const OTHER_PAGE: &str = "https://www.nexusmods.com/snowrunner/mods/80";
+const MILD_AND_WILD: [(&str, &str); 2] = [
+    ("Mild/[media]/classes/trucks/a.xml", "<Truck mild=\"1\"/>"),
+    ("Wild/[media]/classes/trucks/a.xml", "<Truck wild=\"1\"/>"),
+];
+
+impl World {
+    /// Imports a file as a new mod. Returns its key.
+    fn import_new(&self, path: &str, page: &str) -> String {
+        let state = self.app.import_local(path, None, page).unwrap();
+        state.library.last().unwrap().key.clone()
+    }
+
+    fn library_mod(&self, key: &str) -> LibraryMod {
+        lock(&self.app.library).newest(key).unwrap().clone()
+    }
+}
+
+#[test]
+fn a_new_version_under_another_name_takes_the_place_of_the_old_one() {
+    let w = world();
+    let old = w.archive("Truck 1.0.zip", &MILD_AND_WILD);
+    let other = w.archive("Other.zip", &[(TRUCK, "<Truck/>")]);
+    let key = w.import_new(&old, PAGE);
+    w.import_new(&other, "");
+    let plan = w.library_mod(&key).plan;
+    let wild = plan.components.iter().find(|c| c.id.contains("wild"));
+    let wild = vec![wild.unwrap().id.clone()];
+    w.app.set_selection(&key, Some(&wild)).unwrap();
+    let first = w.app.state().active_profile_id;
+    let copy = |l: &mut Library| l.duplicate_profile(&first, "Copy");
+    w.app.edit(copy).unwrap();
+    w.app.set_enabled(&key, false).unwrap();
+    let before = w.app.state();
+    let (folder, was) = (w.folder(&key), w.library_mod(&key));
+
+    let new = w.archive("Truck 2.0.zip", &MILD_AND_WILD);
+    assert!(w.app.inspect_import(&new, "").unwrap().same_name.is_empty());
+    w.app.import_local(&new, Some(&key), "").unwrap();
+    let now = w.library_mod(&key);
+    assert_eq!(now.name, "Truck 2.0");
+    assert_eq!((&now.page, now.local_id), (&was.page, was.local_id));
+    assert_ne!(now.sha256, "");
+    assert!(!folder.exists());
+    let after = w.app.state();
+    assert_eq!(after.library.len(), 2);
+    let entries = |state: &AppState| serde_json::to_value(&state.profiles).unwrap();
+    assert_eq!(
+        entries(&after),
+        entries(&before),
+        "order, switch and options"
+    );
+    let found = w.app.inspect_import(&new, "").unwrap();
+    assert_eq!(found.same_name, [key.as_str()]);
+    assert!(w.app.inspect_import(&old, "").unwrap().same_name.is_empty());
+
+    // Another page, and a name that another mod has.
+    let folder = w.dir.path().join("newer");
+    fs::create_dir(&folder).unwrap();
+    let taken = w.archive("newer/Other.zip", &MILD_AND_WILD);
+    w.app.import_local(&taken, Some(&key), OTHER_PAGE).unwrap();
+    let now = w.library_mod(&key);
+    assert_eq!(
+        (now.name.as_str(), now.page.as_str()),
+        ("Other (2)", OTHER_PAGE)
+    );
+
+    // What cannot be installed does not replace what can.
+    let bad = w.archive("Bad.zip", &[("readme.txt", "hello")]);
+    let error = w.app.import_local(&bad, Some(&key), "").unwrap_err();
+    assert!(error.contains("Other (2)"), "{error}");
+    assert_eq!(w.library_mod(&key).name, "Other (2)");
+    assert!(w.folder(&key).join("files").is_dir());
+}
+
+#[test]
+fn a_new_mod_never_takes_the_place_of_another_one() {
+    let w = world();
+    w.app.import_game_mods().unwrap();
+    let old = w.archive("Truck.zip", &[(TRUCK, "<Truck v=\"1\"/>")]);
+    let new = w.archive("Truck 2.zip", &[(TRUCK, "<Truck v=\"2\"/>")]);
+    let key = w.import_new(&old, "");
+    w.app.import_local(&new, Some(&key), "").unwrap();
+    let was = w.library_mod(&key);
+    let again = w.import_new(&old, "");
+    assert_ne!(again, key);
+    assert_eq!(w.library_mod(&again).name, "Truck (2)");
+    let now = w.library_mod(&key);
+    assert_eq!((now.name, now.folder), (was.name, was.folder));
+
+    assert!(w.app.import_local(&new, Some("modio-5"), "").is_err());
+    assert!(w.app.import_local(&new, Some("gone"), "").is_err());
+    assert_eq!(w.app.state().library.len(), 3);
+}
+
+#[test]
+fn a_page_is_checked_stored_and_removed() {
+    let w = world();
+    w.app.import_game_mods().unwrap();
+    let zip = w.archive("Truck.zip", &[(TRUCK, "<Truck/>")]);
+    assert!(w.app.import_local(&zip, None, "https://evil.com/").is_err());
+    let key = w.import_new(&zip, "https://nexusmods.com/snowrunner/mods/053?tab=files");
+    assert_eq!(w.library_mod(&key).page, PAGE);
+
+    let look = |page: &str| w.app.inspect_import(&zip, page).unwrap();
+    assert_eq!(look(PAGE).same_page, [key.as_str()]);
+    assert!(look(OTHER_PAGE).same_page.is_empty() && look(OTHER_PAGE).page_error.is_empty());
+    assert!(look("  ").same_page.is_empty() && look("  ").page_error.is_empty());
+    assert!(!look("nexus").page_error.is_empty());
+
+    assert!(w.app.set_page(&key, "nexus").is_err());
+    w.app.set_page(&key, OTHER_PAGE).unwrap();
+    assert_eq!(w.library_mod(&key).page, OTHER_PAGE);
+    w.app.set_page(&key, " ").unwrap();
+    assert_eq!(w.library_mod(&key).page, "");
+    assert!(w.app.set_page("modio-5", PAGE).is_err());
+}
+
+#[test]
+fn a_page_that_is_changed_during_an_import_stays() {
+    let w = world();
+    let zip = w.archive("Truck.zip", &[(TRUCK, "<Truck/>")]);
+    let key = w.import_new(&zip, PAGE);
+    let origin = Origin {
+        key: key.clone(),
+        modio_id: 0,
+        ..origin(0, 0)
+    };
+    let fill = |_: &Path, files: &Path| {
+        w.app.set_page(&key, OTHER_PAGE)?;
+        archive::import(Path::new(&zip), files)
+    };
+    w.app.install(&origin, Reach::Update(None), fill).unwrap();
+    assert_eq!(w.library_mod(&key).page, OTHER_PAGE);
+}
+
+#[test]
+fn the_game_does_not_get_to_see_a_page() {
+    let w = world();
+    w.import_pak("mine", "x");
+    let key = local_key("mine");
+    w.app.set_page(&key, PAGE).unwrap();
+    assert_eq!(w.library_mod(&key).page, PAGE);
+    w.app.begin_session(true).unwrap();
+    let id = w.local_ids()[0];
+    let folder = w.dir.path().join(format!("docs/Mods/.modio/mods/{id}"));
+    let record = fs::read_to_string(folder.join("modio.json")).unwrap();
+    assert!(!record.contains("nexus"));
+    w.app.restore("").unwrap();
+}
+
+#[test]
+fn a_new_version_of_an_add_on_keeps_its_settings() {
+    let w = world();
+    let hud = |name: &str, ini: &str| w.archive(name, &[("Hud.addon64", name), ("Hud.ini", ini)]);
+    let key = w.import_new(&hud("Hud 1.zip", "size=1"), "");
+    let read = |key: &str| fs::read_to_string(w.folder(key).join("files/Hud.ini")).unwrap();
+    fs::write(w.folder(&key).join("files/Hud.ini"), "size=7").unwrap();
+    w.app
+        .import_local(&hud("Hud 2.zip", "size=1"), Some(&key), "")
+        .unwrap();
+    assert_eq!(read(&key), "size=7");
+    let code = fs::read_to_string(w.folder(&key).join("files/Hud.addon64")).unwrap();
+    assert_eq!(code, "Hud 2.zip");
+
+    // Of several parts with that file, only the one that is the same.
+    let parts = |name: &str, folders: [&str; 2]| {
+        let files = folders.map(|f| [(format!("{f}/x.addon64"), f), (format!("{f}/x.ini"), f)]);
+        let files: Vec<(&str, &str)> = files.iter().flatten().map(|(p, t)| (&**p, *t)).collect();
+        w.archive(name, &files)
+    };
+    let key = w.import_new(&parts("Parts 1.zip", ["Small", "Large"]), "");
+    let ini = |folder: &str| w.folder(&key).join(format!("files/{folder}/x.ini"));
+    fs::write(ini("Small"), "tuned").unwrap();
+    let new = parts("Parts 2.zip", ["Small", "Huge"]);
+    w.app.import_local(&new, Some(&key), "").unwrap();
+    assert_eq!(fs::read_to_string(ini("Small")).unwrap(), "tuned");
+    assert_eq!(fs::read_to_string(ini("Huge")).unwrap(), "Huge");
+
+    // The preset is the mod itself.
+    let preset = |name: &str, text: &str| w.archive(name, &[("ReShade.ini", text)]);
+    let key = w.import_new(&preset("Look 1.zip", "old"), "");
+    w.app
+        .import_local(&preset("Look 2.zip", "new"), Some(&key), "")
+        .unwrap();
+    let text = fs::read_to_string(w.folder(&key).join("files/ReShade.ini")).unwrap();
+    assert_eq!(text, "new");
+}
+
+#[test]
+fn a_friend_is_told_which_files_to_fetch() {
+    let (host, friend) = (world(), world());
+    let hud = |w: &World, version: &str| w.archive("Hud.zip", &[("Hud.addon64", version)]);
+    let truck = |w: &World| w.archive("Truck.zip", &MILD_AND_WILD);
+    let files = [hud(&host, "1"), truck(&host)];
+    let keys = [
+        host.import_new(&files[0], PAGE),
+        host.import_new(&files[1], ""),
+    ];
+    let folder = host.dir.path().join("Folder");
+    fs::create_dir_all(folder.join("[media]/classes/trucks")).unwrap();
+    fs::write(folder.join("[media]/classes/trucks/b.xml"), "<Truck/>").unwrap();
+    let folder = host.import_new(&folder.to_string_lossy(), OTHER_PAGE);
+    assert_eq!(host.library_mod(&folder).sha256, "");
+    host.app.set_enabled(&keys[0], true).unwrap();
+    let plan = host.library_mod(&keys[1]).plan;
+    let options = plan.components.iter().filter(|c| c.id.contains("wild"));
+    let wild: Vec<String> = options.map(|c| c.id.clone()).collect();
+    host.app.set_selection(&keys[1], Some(&wild)).unwrap();
+    host.app.edit(|l| l.move_mod(&keys[1], 0)).unwrap();
+    let code = host
+        .app
+        .export_profile(&host.app.state().active_profile_id)
+        .unwrap();
+
+    let look = |app: &App| -> Vec<(SharedModStatus, String, bool)> {
+        let mods = app.inspect_profile(&code).unwrap().mods;
+        mods.into_iter()
+            .map(|m| (m.status, m.page, m.has_checksum))
+            .collect()
+    };
+    let by_hand = |page: &str, has| (SharedModStatus::ByHand, page.to_string(), has);
+    assert_eq!(
+        look(&friend.app),
+        [
+            by_hand("", true),
+            by_hand(PAGE, true),
+            by_hand(OTHER_PAGE, false)
+        ]
+    );
+    let result = friend.app.import_profile(&code, "Too early").unwrap();
+    let missing: Vec<&str> = result.to_fetch.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(missing, ["Truck", "Hud", "Folder"]);
+    assert!(result.installed.is_empty() && result.failed.is_empty());
+
+    // The same file, and another one from the same page.
+    friend.import_new(&truck(&friend), "");
+    let own = friend.import_new(&hud(&friend, "2"), PAGE);
+    let status: Vec<_> = look(&friend.app).into_iter().map(|m| m.0).collect();
+    assert_eq!(
+        status,
+        [
+            SharedModStatus::Installed,
+            SharedModStatus::SamePage,
+            SharedModStatus::ByHand
+        ]
+    );
+    let result = friend.app.import_profile(&code, "Shared").unwrap();
+    assert_eq!(result.installed, ["Truck"]);
+    assert_eq!(result.left_off, ["Hud"], "program code stays off");
+    assert_eq!(result.to_fetch.len(), 1);
+    let to_compare = FileByHand {
+        name: "Hud".into(),
+        page: PAGE.into(),
+        has_checksum: true,
+        here: vec!["Hud".into()],
+    };
+    assert_eq!(result.to_compare, [to_compare]);
+    let state = friend.app.state();
+    let mods = &state.profiles.last().unwrap().mods;
+    let keys: Vec<&str> = mods.iter().map(|m| m.key.as_str()).collect();
+    assert_eq!(keys, [local_key("Truck").as_str(), own.as_str()]);
+    assert_eq!(mods[0].selected.as_deref(), Some(&*wild));
+
+    // Two of one page are here, and nothing says which one is meant.
+    friend.import_new(&hud(&friend, "3"), PAGE);
+    let result = friend.app.import_profile(&code, "Unclear").unwrap();
+    let hud = result.to_fetch.iter().find(|f| f.name == "Hud").unwrap();
+    assert_eq!(hud.here, ["Hud", "Hud (2)"]);
 }
 
 #[test]
@@ -395,14 +761,38 @@ fn names_in_any_script_get_their_own_key() {
 }
 
 #[test]
+fn the_name_of_a_download_from_nexus_loses_its_technical_end() {
+    for (file, name) in [
+        // As downloaded on 2026-12-29.
+        (
+            "SnowRunnerRadio V1.4.1 85 1.4.1 2026-12-11T17-03Z LA4yIQRdb.zip",
+            "SnowRunnerRadio V1.4.1",
+        ),
+        (
+            "Boots 2 Go 91 0.45-beta 2026-12-27T22-40Z aB3_x-9Qz (1).7z",
+            "Boots 2 Go 0.45-beta",
+        ),
+        (
+            "Radio 85 the best one 2026-12-11T17-03Z LA4yIQRdb.zip",
+            "Radio 85 the best one",
+        ),
+        ("Truck 85 1.4.1.zip", "Truck 85 1.4.1"),
+        ("Map 2026-12-11.zip", "Map 2026-12-11"),
+    ] {
+        assert_eq!(local_name(Path::new(file)).unwrap(), name, "{file}");
+    }
+}
+
+#[test]
 fn a_second_file_of_the_same_name_does_not_replace_the_first() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
-    assert_eq!(w.app.find_local_mod(&zip), None);
-    w.app.import_local(&zip, false).unwrap();
-    assert_eq!(w.app.find_local_mod(&zip).as_deref(), Some("T"));
-    w.app.import_local(&zip, false).unwrap();
-    let state = w.app.import_local(&zip, true).unwrap();
+    let same_name = || w.app.inspect_import(&zip, "").unwrap().same_name;
+    assert!(same_name().is_empty());
+    w.app.import_local(&zip, None, "").unwrap();
+    assert_eq!(same_name(), [local_key("T")]);
+    w.app.import_local(&zip, None, "").unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     let names: Vec<&str> = state.library.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(names, ["T", "T (2)"]);
 
@@ -417,7 +807,7 @@ fn a_second_file_of_the_same_name_does_not_replace_the_first() {
 fn an_update_does_not_change_which_profiles_have_the_mod() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     let key = state.library[0].key.clone();
     let first = state.active_profile_id;
     w.app
@@ -453,7 +843,7 @@ fn an_update_does_not_change_which_profiles_have_the_mod() {
 fn says_when_a_game_update_makes_a_mod_unusable_and_tries_again_later() {
     let w = world();
     let zip = w.archive("T.zip", &[("b.xml", "<Truck x=\"1\"/>")]);
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     let key = state.library[0].key.clone();
     let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
     let vanilla = fs::read(&pak).unwrap();
@@ -486,7 +876,7 @@ fn vanilla_is_without_the_games_own_mods_too() {
 fn an_interrupted_session_can_be_given_up() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     w.app.begin_session(true).unwrap();
     assert!(w.app.forget_session().is_err(), "not while it is open");
     w.app.set_session(SessionPhase::Idle, false, "");
@@ -547,7 +937,7 @@ fn a_profile_file_can_be_saved_and_opened() {
 fn takes_the_mods_out_when_steam_updates_the_game() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     // The way Steam lays out its library.
     let steamapps = w.dir.path().join("steamapps");
     let install = steamapps.join("common/SnowRunner");
@@ -606,7 +996,7 @@ fn takes_the_mods_out_when_steam_updates_the_game() {
 fn old_plans_are_renewed_without_a_session() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     let key = w.app.state().library[0].key.clone();
     let file = w.folder(&key).join("plan.json");
     let make_old = || {
@@ -638,7 +1028,7 @@ fn a_mod_installed_without_its_main_part_is_repaired_and_stays_on() {
             ("Without_Spotter/dinput8.dll", "loader"),
         ],
     );
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     let key = w.app.state().library[0].key.clone();
     w.app.set_enabled(&key, true).unwrap();
 
@@ -677,6 +1067,101 @@ fn a_mod_installed_without_its_main_part_is_repaired_and_stays_on() {
     assert!(!bin.join("mods").exists() && !bin.join("dinput8.dll").exists());
 }
 
+/// Why add-ons would do nothing, and in which mods.
+fn reshade_problem(app: &App) -> Option<(ReshadeProblemKind, Vec<String>)> {
+    app.state().reshade_problem.map(|p| (p.kind, p.mods))
+}
+
+#[test]
+fn says_which_reshade_an_add_on_misses() {
+    use ReshadeProblemKind::{Missing, NormalBuild};
+    let w = world();
+    let bin = w.dir.path().join("game/Sources/Bin");
+    let hud = [("Hud.addon64", "code"), ("Hud.ini", "size=1")];
+    let zip = w.archive("Hud.zip", &hud);
+    let key = w.app.import_again(&zip).unwrap().library[0].key.clone();
+    assert_eq!(reshade_problem(&w.app), None, "it starts switched off");
+    let state = w.app.set_enabled(&key, true).unwrap();
+    assert_eq!(state.reshade_problem.unwrap().kind, Missing);
+    let problem = |kind| Some((kind, vec!["Hud".to_string()]));
+
+    // The player installs ReShade while SnowMan runs.
+    fs::write(bin.join("dxgi.dll"), NORMAL).unwrap();
+    assert_eq!(reshade_problem(&w.app), problem(NormalBuild));
+    fs::write(bin.join("ReShade64.dll"), ADD_ON).unwrap();
+    assert_eq!(reshade_problem(&w.app), problem(NormalBuild));
+    fs::write(bin.join("dxgi.dll"), ADD_ON).unwrap();
+    assert_eq!(reshade_problem(&w.app), None);
+    fs::remove_file(bin.join("dxgi.dll")).unwrap();
+    fs::remove_file(bin.join("ReShade64.dll")).unwrap();
+
+    // One that comes with a mod counts while that mod is on, and replaces the one in the folder.
+    let text = |bytes: &'static [u8]| std::str::from_utf8(bytes).unwrap();
+    let import = |name: &str, bytes| {
+        let zip = w.archive(name, &[("dxgi.dll", text(bytes))]);
+        let state = w.app.import_again(&zip).unwrap();
+        state.library.last().unwrap().key.clone()
+    };
+    let shade = import("Shade.zip", ADD_ON);
+    assert_eq!(reshade_problem(&w.app), problem(Missing));
+    w.app.set_enabled(&shade, true).unwrap();
+    assert_eq!(reshade_problem(&w.app), None);
+    fs::write(bin.join("DXGI.dll"), NORMAL).unwrap();
+    assert_eq!(reshade_problem(&w.app), None);
+    w.app.set_enabled(&shade, false).unwrap();
+    assert_eq!(reshade_problem(&w.app), problem(NormalBuild));
+
+    // The start is not refused.
+    w.app.begin_session(true).unwrap();
+    assert!(bin.join("Hud.addon64").is_file());
+    w.app.restore("").unwrap();
+    assert!(!bin.join("Hud.addon64").exists() && bin.join("dxgi.dll").exists());
+}
+
+#[test]
+fn the_reshade_that_counts_is_the_one_that_a_session_would_load() {
+    let w = world();
+    let bin = w.dir.path().join("game/Sources/Bin");
+    let hud = w.archive("Hud.zip", &[("Hud.addon64", "code")]);
+    let key = w.import_new(&hud, "");
+    w.app.set_enabled(&key, true).unwrap();
+    // A newer one offers more. It is kept over the older one of a mod.
+    let library = |functions: &[&str], text: &[u8]| write_library(functions, &[], text);
+    let path = w.dir.path().join("Shade.zip");
+    let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+    zip.start_file("dxgi.dll", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&library(&["CreateDXGIFactory", "ReShadeVersion"], ADD_ON))
+        .unwrap();
+    zip.finish().unwrap();
+    let shade = w.import_new(&path.to_string_lossy(), "");
+    w.app.set_enabled(&shade, true).unwrap();
+    assert_eq!(reshade_problem(&w.app), None);
+    let newer = library(
+        &["CreateDXGIFactory", "CreateDXGIFactory2", "ReShadeVersion"],
+        NORMAL,
+    );
+    fs::write(bin.join("dxgi.dll"), &newer).unwrap();
+    let problem = reshade_problem(&w.app).unwrap();
+    assert_eq!(problem.0, ReshadeProblemKind::NormalBuild);
+    w.app.begin_session(true).unwrap();
+    assert_eq!(fs::read(bin.join("dxgi.dll")).unwrap(), newer);
+    w.app.restore("").unwrap();
+}
+
+#[test]
+fn tells_the_ui_when_reshade_appears() {
+    let w = world();
+    let zip = w.archive("Hud.zip", &[("Hud.addon64", "code")]);
+    let key = w.app.import_again(&zip).unwrap().library[0].key.clone();
+    w.app.set_enabled(&key, true).unwrap();
+    let before = w.app.what_to_watch();
+    assert_eq!(w.app.what_to_watch(), before);
+    let dll = w.dir.path().join("game/Sources/Bin/dxgi.dll");
+    fs::write(dll, ADD_ON).unwrap();
+    assert_ne!(w.app.what_to_watch(), before);
+}
+
 #[test]
 fn two_mods_with_a_loader_of_the_same_name_both_start() {
     let w = world();
@@ -706,7 +1191,7 @@ fn two_mods_with_a_loader_of_the_same_name_both_start() {
             zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
-        w.app.import_local(&path.to_string_lossy(), true).unwrap();
+        w.app.import_again(&path.to_string_lossy()).unwrap();
         loader
     };
     let loaders = [make("One.zip", "First"), make("Two.zip", "Second")];
@@ -950,7 +1435,7 @@ fn removing_from_one_profile_leaves_the_others() {
 fn a_library_from_before_there_were_versions_can_be_played() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/b.xml", "<B/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     let first = w.app.state().active_profile_id;
     w.install_version(1, Reach::Update(Some(&first)));
     // The way the version before this one kept it.
@@ -1006,7 +1491,7 @@ fn a_pin_and_a_subscription_in_the_game_exclude_each_other() {
 fn mods_are_analysed_again_when_the_game_changes() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     let plan = w
         .app
         .mod_folder(&w.app.state().library[0])
@@ -1093,10 +1578,10 @@ pub fn two_games() -> World {
     lock(&w.pretend).found = vec![steam, epic];
     w.app = w.restart();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     let pak = w.dir.path().join("Shared.pak");
     write_pak(&pak, &[("classes\\trucks\\mine.xml", b"<Truck/>")]);
-    w.app.import_local(&pak.to_string_lossy(), true).unwrap();
+    w.app.import_again(&pak.to_string_lossy()).unwrap();
     w
 }
 
@@ -2143,7 +2628,7 @@ fn a_pak_that_is_held_changes_no_plan() {
     let pak = paks.join("shared.pak");
     write_pak(&pak, &[("[media]\\classes\\trucks\\c.xml", b"<Truck/>")]);
     let zip = w.archive("T.zip", &[("c.xml", "<Truck x=\"1\"/>")]);
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     let plan = w.folder(&state.library[0].key).join("plan.json");
     let first = fs::read(&plan).unwrap();
     // As at a new start, which has not read the paks yet.
@@ -2332,7 +2817,7 @@ fn paks_that_cannot_be_opened_stop_nothing_that_does_not_need_them() {
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
     // Tools of the game, and folders, do not count at all.
     let tool = hold(&paks.join("editor.pak"));
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     let key = state.library[0].key.clone();
     let plan = w.folder(&key).join("plan.json");
     let first = fs::read(&plan).unwrap();
@@ -2344,7 +2829,7 @@ fn paks_that_cannot_be_opened_stop_nothing_that_does_not_need_them() {
     touch(&paks.join("shared_other.pak"));
     let held = hold(&paks.join("shared_other.pak"));
     let zip = w.archive("U.zip", &[("[media]/classes/trucks/b.xml", "<B/>")]);
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     let new = state.library.iter().find(|m| m.name == "U").unwrap();
     assert_eq!(new.plan.strategy, Strategy::PakOverlay);
     let new_plan = w.folder(&new.key).join("plan.json");
@@ -2367,7 +2852,7 @@ fn paks_that_cannot_be_opened_stop_nothing_that_does_not_need_them() {
     let initial = paks.join("initial.pak");
     touch(&initial);
     let _held = hold(&initial);
-    assert!(w.app.import_local(&zip, false).is_err());
+    assert!(w.app.import_local(&zip, None, "").is_err());
 }
 
 #[test]
@@ -2408,7 +2893,7 @@ fn an_incomplete_look_at_the_game_keeps_existing_plans() {
     assert_eq!(entry(), before);
     // A mod that was not here yet is analysed again later, without the player doing anything.
     let zip = w.archive("New.zip", &[("c.xml", "<Truck n=\"1\"/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     let strategy = || {
         let library = w.app.state().library;
         let new = library.iter().find(|m| m.name == "New").unwrap();
@@ -2442,7 +2927,7 @@ fn options_can_be_chosen_while_a_pak_is_held() {
     w.app.preview_deploy().unwrap();
     let held = hold(&pak);
     let zip = w.archive("T.zip", &[("a.xml", "<A/>"), ("Optional/b.xml", "<B/>")]);
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     let item = &state.library[0];
     let plan = || read_plan(&w.folder(&item.key)).unwrap();
     assert!(!plan().is_complete());
@@ -2550,7 +3035,7 @@ fn a_mod_that_was_installed_with_an_incomplete_look_is_analysed_again() {
     look();
     let held = hold(&pak);
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     let plan = w.folder(&state.library[0].key).join("plan.json");
     let first = fs::read(&plan).unwrap();
     look();
@@ -2753,7 +3238,7 @@ fn reads_the_logs_in_the_list_and_nothing_else() {
             ("dinput8.dll", "MZ"),
         ],
     );
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     assert_eq!(state.library[0].plan.strategy, Strategy::GameDir);
     let at = w.dir.path().join("game/Sources/Bin/mods/WalkMode");
     fs::create_dir_all(&at).unwrap();
@@ -2787,7 +3272,7 @@ fn two_versions_of_a_mod_are_one_owner_of_a_log() {
         ];
         let count = if name == "Walk Mode.zip" { 3 } else { 2 };
         let zip = w.archive(name, &files[..count]);
-        w.app.import_local(&zip, true).unwrap()
+        w.app.import_again(&zip).unwrap()
     };
     let walk = import("Walk Mode.zip", "mods/WalkMode.dll").library[0].clone();
     import("Other.zip", "mods/Other.dll");
@@ -2889,7 +3374,7 @@ impl World {
         }
         zip.finish().unwrap();
         let path = path.to_string_lossy();
-        self.app.import_local(&path, true).unwrap();
+        self.app.import_again(&path).unwrap();
     }
 }
 

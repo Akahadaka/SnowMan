@@ -40,6 +40,9 @@
           (input)="typeName(nameField.value)"
         />
       </label>
+      @for (line of preparation(); track line) {
+        <p class="text-sm">{{ line }}</p>
+      }
       <section aria-labelledby="shared-mods">
         <h3 id="shared-mods" class="text-sm font-semibold">{{ summary() }}</h3>
         <ul
@@ -48,7 +51,7 @@
           aria-labelledby="shared-mods"
         >
           @for (mod of shared.mods; track $index) {
-            <li class="flex items-baseline gap-2">
+            <li class="flex flex-wrap items-baseline gap-x-2">
               <span class="min-w-0 flex-1 truncate" [class.opacity-60]="!mod.enabled">
                 {{ mod.name | decodeEntities }}
                 <span class="text-xs text-base-content/70">
@@ -57,6 +60,13 @@
                 </span>
               </span>
               <span class="shrink-0 text-xs">{{ statusLabels[mod.status] }}</span>
+              @if (mod.status === 'byHand' || mod.status === 'samePage') {
+                <app-nexus-link
+                  class="basis-full empty:hidden"
+                  [page]="mod.page"
+                  [name]="mod.name"
+                />
+              }
             </li>
           }
         </ul>
@@ -64,12 +74,6 @@
       <p class="text-sm">
         This makes a new profile. Your other profiles keep the versions they have.
       </p>
-      @if (has('unavailable')) {
-        <p class="text-sm">
-          Mods that are not shared came from a file on the other player’s computer. Ask them for the
-          file and import it yourself.
-        </p>
-      }
     }
 
     @if (isImporting()) {

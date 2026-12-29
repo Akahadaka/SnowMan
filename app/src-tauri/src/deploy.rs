@@ -11,13 +11,15 @@ use crate::model::{DeployPreview, FileConflict, StoreId};
 use crate::pak::{normalise, patch, Content, Pak, PakEntry, PakSnapshot, Replacement};
 use crate::profile_config::{self, SavedKeys};
 use crate::proxy_loaders::{self, Loader};
+use crate::reshade;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 const JOURNAL: &str = "journal.json";
 /// Pak copies of our own, on the same drive as the game's mod folder, so that they can be linked.
@@ -103,11 +105,111 @@ fn stays_inside(path: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// Files for the game's own folder by their name there in lower case, with the mod that brings each.
+type GameFiles = BTreeMap<String, (usize, String, PathBuf)>;
+
+/// Keeps a loader apart, whose name is only settled when all mods are known.
+fn add_loader(loaders: &mut Vec<Loader>, writer: usize, name: String, source: PathBuf) {
+    // An option replaces the loader of its own mod.
+    loaders.retain(|l| l.writer != writer || !l.name.eq_ignore_ascii_case(&name));
+    loaders.push(Loader {
+        writer,
+        name,
+        source,
+    });
+}
+
+/// Gives each loader its name and adds it to the other files.
+fn settle_loaders(
+    loaders: Vec<Loader>,
+    mods: &[DeployMod],
+    bin: &Path,
+    game_files: &mut GameFiles,
+) -> proxy_loaders::Settled {
+    let libraries: Vec<PathBuf> = game_files
+        .values()
+        .map(|(_, _, source)| source.clone())
+        .filter(|source| is_library(source))
+        .collect();
+    let taken = game_files.keys().cloned().collect();
+    let mut settled = proxy_loaders::settle(loaders, mods, bin, &taken, &libraries);
+    for loader in std::mem::take(&mut settled.loaders) {
+        let place = (loader.writer, loader.name.clone(), loader.source);
+        game_files.insert(loader.name.to_lowercase(), place);
+    }
+    settled
+}
+
+type Stamp = (PathBuf, Option<(u64, SystemTime)>);
+/// All that the answer below depends on.
+type Question = (PathBuf, Vec<Stamp>, Vec<(usize, String, PathBuf)>);
+/// Settling reads whole programs, and the same is asked every few seconds.
+static LAST_ANSWER: Mutex<Option<(Question, BTreeMap<String, PathBuf>)>> = Mutex::new(None);
+
+/// The files directly beside the game's program during a session with these mods, by their names in
+/// lower case: its own, and those of the mods over them.
+pub fn files_beside_the_game(mods: &[DeployMod], bin: &Path) -> BTreeMap<String, PathBuf> {
+    let mut loaders = Vec::new();
+    let mut game_files = GameFiles::new();
+    for (at, item) in mods.iter().enumerate() {
+        for file in &item.files {
+            if let Target::Game { path } = &file.target {
+                let place = path.replace('\\', "/");
+                let source = item.root.join(&file.source);
+                if is_loader_dll(&place) {
+                    add_loader(&mut loaders, at, place, source);
+                } else {
+                    game_files.insert(place.to_lowercase(), (at, place, source));
+                }
+            }
+        }
+    }
+    let own: BTreeMap<String, PathBuf> = fs::read_dir(bin)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|f| (f.file_name().to_string_lossy().to_lowercase(), f.path()))
+        .collect();
+
+    let stamp = |path: &PathBuf| {
+        let info = fs::metadata(path).ok();
+        let stamp = info.and_then(|i| Some((i.len(), i.modified().ok()?)));
+        (path.clone(), stamp)
+    };
+    let sources = game_files.values().map(|(_, _, source)| source);
+    let libraries = own.values().chain(sources).filter(|p| is_library(p));
+    let stamps = libraries.chain(loaders.iter().map(|l| &l.source));
+    let places = loaders
+        .iter()
+        .map(|l| (l.writer, l.name.clone(), l.source.clone()))
+        .chain(game_files.values().cloned());
+    let question = (
+        bin.to_path_buf(),
+        stamps.map(stamp).collect(),
+        places.collect(),
+    );
+    let last = || LAST_ANSWER.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, answer)) = last().as_ref().filter(|(known, _)| *known == question) {
+        return answer.clone();
+    }
+
+    settle_loaders(loaders, mods, bin, &mut game_files);
+    let mut files = own;
+    files.extend(
+        game_files
+            .into_iter()
+            .map(|(name, (.., path))| (name, path)),
+    );
+    files.retain(|name, _| !name.contains('/'));
+    *last() = Some((question, files.clone()));
+    files
+}
+
 /// Reads all mods, settles conflicts and lists what has to change. Changes nothing.
 pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Result<Prepared> {
     let paks_folder = &game.paks;
     let mut edits: BTreeMap<String, BTreeMap<String, Edit>> = BTreeMap::new();
-    let mut game_files: BTreeMap<String, (usize, String, PathBuf)> = BTreeMap::new();
+    let mut game_files = GameFiles::new();
     let mut loaders: Vec<Loader> = Vec::new();
     let mut modio = Vec::new();
     let mut preview = DeployPreview::default();
@@ -183,13 +285,7 @@ pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Res
                     // Windows does not tell upper and lower case apart.
                     let place = path.replace('\\', "/");
                     if is_loader_dll(&place) {
-                        // An option replaces the loader of its own mod.
-                        loaders.retain(|l| l.writer != at || !l.name.eq_ignore_ascii_case(&place));
-                        loaders.push(Loader {
-                            writer: at,
-                            name: place,
-                            source,
-                        });
+                        add_loader(&mut loaders, at, place, source);
                         continue;
                     }
                     let old = game_files.insert(place.to_lowercase(), (at, place, source));
@@ -218,22 +314,7 @@ pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Res
         }
     }
 
-    let libraries: Vec<PathBuf> = game_files
-        .values()
-        .map(|(_, _, source)| source.clone())
-        .filter(|source| is_library(source))
-        .collect();
-    let settled = proxy_loaders::settle(
-        loaders,
-        mods,
-        &game.bin,
-        &game_files.keys().cloned().collect(),
-        &libraries,
-    );
-    for loader in settled.loaders {
-        let place = (loader.writer, loader.name.clone(), loader.source);
-        game_files.insert(loader.name.to_lowercase(), place);
-    }
+    let settled = settle_loaders(loaders, mods, &game.bin, &mut game_files);
     for (target, writers) in settled.conflicts {
         preview.conflicts.push(FileConflict {
             target,
@@ -540,6 +621,18 @@ pub struct Places<'a> {
 
 const RESHADE_LOGS: &str = "reshade-logs";
 
+/// Whether the game loads a ReShade that the player has installed, so that its files are the player's.
+fn keeps_players_reshade<T>(bin: &Path, game_files: &BTreeMap<String, T>) -> bool {
+    fs::read_dir(bin).is_ok_and(|files| {
+        files.flatten().any(|file| {
+            let name = file.file_name().to_string_lossy().to_lowercase();
+            is_loader_dll(&name)
+                && !game_files.contains_key(&name)
+                && reshade::build_of(&file.path()).is_some()
+        })
+    })
+}
+
 /// ReShade's log of the last session of an installation, which does not stay in its folder `bin`.
 pub fn kept_reshade_log(data: &Path, bin: &Path) -> PathBuf {
     let place = game::resolve(bin).to_string_lossy().to_lowercase();
@@ -680,7 +773,9 @@ pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
         writes.push((source.clone(), path));
     }
     // ReShade makes these itself. The settings are kept for the next session, the log for the reader.
-    if prepared.game_files.keys().any(|p| p.ends_with(".dll")) {
+    if prepared.game_files.keys().any(|p| p.ends_with(".dll"))
+        && !keeps_players_reshade(&places.game.bin, &prepared.game_files)
+    {
         for name in ["ReShade.log", "ReShade.ini", "ReShadePreset.ini"] {
             let path = places.game.bin.join(name);
             if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {

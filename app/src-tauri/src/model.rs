@@ -66,6 +66,10 @@ pub struct Installation {
     pub is_detected: bool,
 }
 
+fn is_zero(number: &i64) -> bool {
+    *number == 0
+}
+
 /// One installed version of a mod. Profiles can use different versions, so a key can occur twice.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +82,9 @@ pub struct LibraryMod {
     /// 0 for mods imported from disk.
     pub modio_id: i64,
     pub file_id: i64,
+    /// Names the folder in the game's Mods folder of a mod that has no number from mod.io. 0 if it has.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub local_id: i64,
     /// Its folder below `mods`. Empty in a library from before there were versions.
     #[serde(default)]
     pub folder: String,
@@ -91,6 +98,13 @@ pub struct LibraryMod {
     pub plan: InstallPlan,
     #[serde(default)]
     pub update_available: bool,
+    /// Where the player got an imported mod: its page on Nexus Mods, if they said so. Not the same as
+    /// `profile_url`, which the game gets to see.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page: String,
+    /// The checksum of the file that was imported. Folders have none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -162,6 +176,22 @@ pub enum GameUpdate {
     Running,
 }
 
+/// Why the ReShade add-ons that are switched on will do nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReshadeProblemKind {
+    Missing,
+    /// It is there, but the build of it that loads no add-ons.
+    NormalBuild,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReshadeProblem {
+    pub kind: ReshadeProblemKind,
+    /// The names of the mods that need it.
+    pub mods: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
@@ -182,6 +212,7 @@ pub struct AppState {
     pub game_update: GameUpdate,
     /// Why mods packed as `.pak` would not load, if so.
     pub mods_path_problem: String,
+    pub reshade_problem: Option<ReshadeProblem>,
     pub needs_restore: bool,
     /// The session's game is back to normal, and only the shared Mods folder is not.
     pub only_mods_folder_left: bool,
@@ -354,6 +385,36 @@ pub struct ImportResult {
     pub failed: Vec<ImportFailure>,
     /// What differs from the profile that was shared.
     pub notes: Vec<String>,
+    /// Mods of the shared profile that only the player can get.
+    pub to_fetch: Vec<FileByHand>,
+    /// Mods that are used because they come from the same page. They can be another file.
+    pub to_compare: Vec<FileByHand>,
+}
+
+/// An imported mod of another player.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileByHand {
+    /// What it is called there.
+    pub name: String,
+    /// Its page on Nexus Mods. Without one, only the other player has the file.
+    pub page: String,
+    /// Without one, it is only recognised by its page, and without that not at all.
+    pub has_checksum: bool,
+    /// The names of the mods here that come from the same page.
+    pub here: Vec<String>,
+}
+
+/// What importing a file would mean, before it is done.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportInspection {
+    pub name: String,
+    pub page_error: String,
+    /// The keys of the imported mods with the same name.
+    pub same_name: Vec<String>,
+    /// The keys of the imported mods from the same page.
+    pub same_page: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -362,17 +423,24 @@ pub enum SharedModStatus {
     /// In the same version.
     Installed,
     Download,
-    /// Comes from the other player's computer, so it cannot be downloaded.
-    Unavailable,
+    /// Another player imported it, and it is not here.
+    ByHand,
+    /// The same, but there is a mod here from the same page.
+    SamePage,
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SharedModPreview {
     pub name: String,
     pub version: String,
     pub pinned: bool,
     pub enabled: bool,
     pub status: SharedModStatus,
+    /// Its page on Nexus Mods, if it has one.
+    pub page: String,
+    /// Without one, it is only recognised by its page, and without that not at all.
+    pub has_checksum: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

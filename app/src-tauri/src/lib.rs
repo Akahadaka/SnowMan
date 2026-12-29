@@ -16,16 +16,19 @@ mod logs;
 mod merge;
 mod model;
 mod modio;
+mod nexus_page;
 mod option_notes;
 mod pak;
 mod pe;
 mod profile_config;
 mod proxy_loaders;
+mod reshade;
 mod save_folder;
 mod save_list;
 mod save_manager;
 mod save_store;
 mod secrets;
+mod shared_imports;
 mod unattended;
 
 use app::{App, Event, SessionGame};
@@ -33,8 +36,8 @@ use data_lock::DataLock;
 use error::{Context, Result};
 use game::{Computer, Start};
 use model::{
-    AppState, AutoStart, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportResult,
-    LogFile, LogText, ModDetails, ModVersions, SaveList, SavesStatus, Settings,
+    AppState, AutoStart, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportInspection,
+    ImportResult, LogFile, LogText, ModDetails, ModVersions, SaveList, SavesStatus, Settings,
     SharedProfilePreview, StoreId,
 };
 use std::path::{Path, PathBuf};
@@ -240,14 +243,28 @@ async fn update_all(app: Shared<'_>) -> Result<ImportResult> {
 }
 
 #[tauri::command]
-async fn import_local(app: Shared<'_>, path: String, replace: bool) -> Result<AppState> {
-    background(&app, move |a| a.import_local(&path, replace)).await
+async fn import_local(
+    app: Shared<'_>,
+    path: String,
+    replaces: Option<String>,
+    page: String,
+) -> Result<AppState> {
+    background(&app, move |a| {
+        a.import_local(&path, replaces.as_deref(), &page)
+    })
+    .await
 }
 
-/// The name of the installed mod that importing this file would replace.
+/// What importing this file, which comes from this page, would mean. Imports nothing.
 #[tauri::command]
-async fn find_local_mod(app: Shared<'_>, path: String) -> Result<Option<String>> {
-    background(&app, move |a| Ok(a.find_local_mod(&path))).await
+async fn inspect_import(app: Shared<'_>, path: String, page: String) -> Result<ImportInspection> {
+    background(&app, move |a| a.inspect_import(&path, &page)).await
+}
+
+/// Changes the page of an imported mod, or removes it if `page` is empty.
+#[tauri::command]
+async fn set_mod_page(app: Shared<'_>, key: String, page: String) -> Result<AppState> {
+    background(&app, move |a| a.set_page(&key, &page)).await
 }
 
 #[tauri::command]
@@ -753,7 +770,8 @@ pub fn run() {
             install_modio,
             update_all,
             import_local,
-            find_local_mod,
+            inspect_import,
+            set_mod_page,
             import_game_mods,
             search_catalog,
             catalog_status,

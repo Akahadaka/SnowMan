@@ -13,21 +13,24 @@ import type { SharedModStatus, SharedProfilePreview } from './backend.types';
 import { DecodeEntitiesPipe } from './decode-entities.pipe';
 import { DIALOGS } from './dialog.bridge';
 import { pluralise } from './display-format';
+import { describePreparation } from './files-by-hand';
 import { IconComponent } from './icon.component';
 import { ModalDialogComponent } from './modal-dialog.component';
+import { NexusLinkComponent } from './nexus-link.component';
 import { suggestCopyName } from './profile-names';
 
 const STATUS_LABELS: Readonly<Record<SharedModStatus, string>> = {
   installed: 'Already installed',
   download: 'To download',
-  unavailable: 'Not shared',
+  byHand: 'To fetch by hand',
+  samePage: 'Same page, maybe another file',
 };
-const STATUS_ORDER: SharedModStatus[] = ['download', 'installed', 'unavailable'];
+const STATUS_ORDER: SharedModStatus[] = ['download', 'installed', 'samePage', 'byHand'];
 
 /** Shows what a shared profile holds, then downloads it. `AppStateStore.openImport` opens it. */
 @Component({
   selector: 'app-profile-import-dialog',
-  imports: [DecodeEntitiesPipe, IconComponent, ModalDialogComponent],
+  imports: [DecodeEntitiesPipe, IconComponent, ModalDialogComponent, NexusLinkComponent],
   templateUrl: './profile-import-dialog.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -45,11 +48,12 @@ export class ProfileImportDialogComponent {
   protected readonly preview = signal<SharedProfilePreview | null>(null);
   protected readonly problem = signal('');
   protected readonly isImporting = computed(() => this.store.isPending('import_profile'));
+  protected readonly preparation = computed(() => describePreparation(this.preview()?.mods ?? []));
   protected readonly summary = computed(() => {
     const mods = this.preview()?.mods ?? [];
     const details = STATUS_ORDER.map((status) => ({
       count: mods.filter((mod) => mod.status === status).length,
-      label: STATUS_LABELS[status].toLowerCase(),
+      label: (status === 'samePage' ? 'from the same page' : STATUS_LABELS[status]).toLowerCase(),
     }))
       .filter(({ count }) => count > 0)
       .map(({ count, label }) => `${count} ${label}`)
@@ -67,10 +71,6 @@ export class ProfileImportDialogComponent {
         untracked(() => void this.inspect(code));
       }
     });
-  }
-
-  protected has(status: SharedModStatus): boolean {
-    return !!this.preview()?.mods.some((mod) => mod.status === status);
   }
 
   protected typeName(name: string): void {

@@ -359,7 +359,7 @@ fn a_game_that_is_started_again_too_early_keeps_its_save() {
 fn going_back_waits_for_the_session_and_leaves_the_profile_alone() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_again(&zip).unwrap();
     w.save(100);
     w.settle();
     let game = w.app.begin_session(true).unwrap();
@@ -393,7 +393,7 @@ fn copies_know_the_mods_that_they_were_played_with() {
         "Better Truck.zip",
         &[("[media]/classes/trucks/a.xml", "<A/>")],
     );
-    let state = w.app.import_local(&zip, true).unwrap();
+    let state = w.app.import_again(&zip).unwrap();
     let key = state.library[0].key.clone();
     w.save(100);
     w.settle();
