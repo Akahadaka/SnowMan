@@ -8,6 +8,7 @@ import {
   nameInstallations,
   planFor,
 } from './backend.fake-data';
+import { FakeLogs } from './backend.fake-logs';
 import type {
   AppState,
   BackendEvents,
@@ -75,10 +76,12 @@ class FakeBackend implements BackendBridge {
     string,
     ReturnType<typeof createFakeGameSettings> & { lastProfileId: string }
   >();
+  private readonly logs: FakeLogs;
   private readonly listeners = new Map<string, Set<(payload: never) => void>>();
 
   constructor(scenario: string) {
     this.state = createFakeState(scenario);
+    this.logs = new FakeLogs(scenario);
     this.catalog = scenario === 'empty' ? [] : createFakeCatalog();
     this.openedProfile = scenario === 'shared' ? SHARED_CODE : null;
     this.syncedAt = scenario === 'empty' ? 0 : Math.floor(Date.now() / 1000) - 7300;
@@ -442,6 +445,9 @@ class FakeBackend implements BackendBridge {
             merged: false,
           },
         ],
+        notes: [
+          'The loader of Walk Mode is installed as version.dll, because SnowMap needs the name dinput8.dll.',
+        ],
         warnings: ['“Season 4 Full Pak” was made for an older version of the game.'],
       };
     },
@@ -463,12 +469,9 @@ class FakeBackend implements BackendBridge {
     open_folder: () => null,
     open_url: () => null,
     open_steam_downloads: () => null,
-    read_log: () =>
-      Array.from(
-        { length: 40 },
-        (_, i) =>
-          `2026-01-12T18:${String(i).padStart(2, '0')}:07Z INFO  deploy: patched [media]\\classes\\trucks\\truck_${i}.xml in initial.pak`,
-      ).join('\n'),
+    list_logs: () => this.logs.list(this.state.settings.installPath),
+    read_log: ({ id }) => this.logs.read(id, this.state.settings.installPath),
+    show_log: () => null,
   };
 
   private emit<N extends keyof BackendEvents>(name: N, payload: BackendEvents[N]): void {

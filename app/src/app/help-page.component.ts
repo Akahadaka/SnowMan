@@ -1,4 +1,5 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { AppStateStore } from './app-state.store';
 import type { Strategy } from './backend.types';
 import { STRATEGY_LABELS, capitalise } from './display-format';
@@ -31,7 +32,7 @@ const STRATEGY_HELP: { strategy: Strategy; text: string }[] = [
 
 @Component({
   selector: 'app-help-page',
-  imports: [IconComponent],
+  imports: [IconComponent, RouterLink],
   templateUrl: './help-page.component.html',
   host: { class: 'flex h-full flex-col' },
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -43,8 +44,6 @@ export class HelpPageComponent {
 
   protected readonly strategies = STRATEGY_HELP;
   protected readonly labels = STRATEGY_LABELS;
-  protected readonly log = signal<string | null>(null);
-  protected readonly isLoadingLog = computed(() => this.store.isPending('read_log'));
   /** SnowMan is at work on the files in these phases, or restores them as soon as it can. */
   protected readonly canRestore = computed(
     () =>
@@ -66,22 +65,6 @@ export class HelpPageComponent {
       this.notifications.success(
         `${capitalise(what)} ${isOnlyModsFolder ? 'is' : 'are'} as before modding.`,
       );
-    }
-  }
-
-  protected async loadLog(): Promise<void> {
-    const log = await this.store.readLog();
-    if (log !== null) {
-      this.log.set(log);
-    }
-  }
-
-  protected async copyLog(text: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(text);
-      this.notifications.success('Log copied.');
-    } catch {
-      this.notifications.error('The clipboard is not available. Select the text and copy it.');
     }
   }
 }

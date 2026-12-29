@@ -21,6 +21,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 15 branch: feature/15-mod-versions (on top of 13)
 - Iteration 17 branch: feature/17-splash-screen
 - Iteration 16 branch: feature/16-two-installations (built; AC-14 with the real games is open)
+- Iteration 18 branch: feature/18-log-reader
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -37,6 +38,8 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 13: all state and file work moved to Rust; the Angular side only shows snapshots. Reason: crash recovery has to work without the UI.
 - Iteration 13: paks are patched by appending, never rewritten. Reason: they are up to 25 GB, and restoring is then a truncate.
 - Iteration 13: the analyser decides from files, not from readmes. Reason: of about 440 labelled mods, the file paths decide nearly all of them and the readmes disagree with their own archives.
+- Walk Mode fix: a loader in a folder of its own is an option, not part of the mod's base. Reason: Spotter and other loaders can do its work, and switching it off must not need any file work by the player.
+- Iteration 22: a loader is renamed only if the game, its functions and the author's own texts all agree. Reason: functions alone would turn the Ultimate ASI Loader into `version.dll`, with which the game from Steam crashes.
 - Iteration 13: new pak entries carry a current date (the game's own say 1980), so that the game can tell its cached copy is stale.
 
 - Iteration 13: shared profiles name the exact mod.io file. Reason: co-op needs equal versions. (Importing no longer replaces other versions, see iteration 15.)
@@ -46,6 +49,8 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 15: choosing the newest version in the picker ends a pin. Reason: "pinned at the newest" would silently go stale; whoever wants that can pin it with one more click.
 - Iteration 15: migration moves no files, and a version's folder is never replaced in place. Reason: nothing can then be interrupted halfway.
 - Iteration 15: a pinned mod whose copy in the game's own subscriptions is another version blocks the start. Reason: the game loads its own copy, so the pin would be broken silently.
+- Iteration 18: the UI may only read logs that the backend lists. Reason: a command that reads any path would hand every file of the player to a flaw in the UI.
+- Iteration 18: once a log has ten "not found" or "missing" lines that differ only in numbers, only the first is marked. Reason: CargoStrap writes about 200 of them in a quarter of an hour of normal play, which hid the one line that mattered.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.

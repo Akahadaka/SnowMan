@@ -310,6 +310,8 @@ pub struct DeployPreview {
     pub files: usize,
     pub paks: Vec<String>,
     pub conflicts: Vec<FileConflict>,
+    /// Problems between mods that SnowMan has solved.
+    pub notes: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -368,6 +370,35 @@ pub struct SharedModPreview {
     pub pinned: bool,
     pub enabled: bool,
     pub status: SharedModStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LogSource {
+    Snowman,
+    Mod,
+    Game,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LogFile {
+    /// Its full path. The UI hands it back to read the log.
+    pub id: String,
+    pub name: String,
+    pub source: LogSource,
+    /// Names of the mods it belongs to. Empty if that is not certain.
+    pub mods: Vec<String>,
+    pub size: u64,
+    /// Unix seconds.
+    pub modified: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogText {
+    pub text: String,
+    /// The log is so long that its beginning was left out.
+    pub is_truncated: bool,
 }
 
 /// What a shared profile holds, before anything is downloaded.

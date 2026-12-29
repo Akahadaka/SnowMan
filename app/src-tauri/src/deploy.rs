@@ -3,13 +3,14 @@
 //! Every change is written to a journal before it is made. Whatever interrupts a session (a crash, a
 //! power cut), the next start can still put the game back exactly as it was.
 
-use crate::analyse::{PlanFile, Target};
+use crate::analyse::{is_loader_dll, PlanFile, Target};
 use crate::error::{Context, Result};
 use crate::game::{self, GameFolders};
 use crate::merge::{merge_strings, merge_versions, same_content};
 use crate::model::{DeployPreview, FileConflict, StoreId};
 use crate::pak::{normalise, patch, Content, Pak, PakEntry, PakSnapshot, Replacement};
 use crate::profile_config::{self, SavedKeys};
+use crate::proxy_loaders::{self, Loader};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -103,9 +104,11 @@ fn stays_inside(path: &str) -> bool {
 }
 
 /// Reads all mods, settles conflicts and lists what has to change. Changes nothing.
-pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Result<Prepared> {
+pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Result<Prepared> {
+    let paks_folder = &game.paks;
     let mut edits: BTreeMap<String, BTreeMap<String, Edit>> = BTreeMap::new();
     let mut game_files: BTreeMap<String, (usize, String, PathBuf)> = BTreeMap::new();
+    let mut loaders: Vec<Loader> = Vec::new();
     let mut modio = Vec::new();
     let mut preview = DeployPreview::default();
 
@@ -179,6 +182,16 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
                     }
                     // Windows does not tell upper and lower case apart.
                     let place = path.replace('\\', "/");
+                    if is_loader_dll(&place) {
+                        // An option replaces the loader of its own mod.
+                        loaders.retain(|l| l.writer != at || !l.name.eq_ignore_ascii_case(&place));
+                        loaders.push(Loader {
+                            writer: at,
+                            name: place,
+                            source,
+                        });
+                        continue;
+                    }
                     let old = game_files.insert(place.to_lowercase(), (at, place, source));
                     if let Some((other, ..)) = old.filter(|(other, ..)| *other != at) {
                         preview.conflicts.push(FileConflict {
@@ -204,6 +217,32 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
             });
         }
     }
+
+    let libraries: Vec<PathBuf> = game_files
+        .values()
+        .map(|(_, _, source)| source.clone())
+        .filter(|source| is_library(source))
+        .collect();
+    let settled = proxy_loaders::settle(
+        loaders,
+        mods,
+        &game.bin,
+        &game_files.keys().cloned().collect(),
+        &libraries,
+    );
+    for loader in settled.loaders {
+        let place = (loader.writer, loader.name.clone(), loader.source);
+        game_files.insert(loader.name.to_lowercase(), place);
+    }
+    for (target, writers) in settled.conflicts {
+        preview.conflicts.push(FileConflict {
+            target,
+            mods: writers.iter().map(|&m| mods[m].name.clone()).collect(),
+            merged: false,
+        });
+    }
+    preview.notes = settled.notes;
+    preview.warnings.extend(settled.warnings);
 
     let mut paks = BTreeMap::new();
     for (pak_name, edits) in edits {
@@ -499,6 +538,16 @@ pub struct Places<'a> {
     pub called: &'a str,
 }
 
+const RESHADE_LOGS: &str = "reshade-logs";
+
+/// ReShade's log of the last session of an installation, which does not stay in its folder `bin`.
+pub fn kept_reshade_log(data: &Path, bin: &Path) -> PathBuf {
+    let place = game::resolve(bin).to_string_lossy().to_lowercase();
+    data.join(RESHADE_LOGS)
+        .join(format!("{:08x}", crc32fast::hash(place.as_bytes())))
+        .join("ReShade.log")
+}
+
 pub fn has_journal(data: &Path) -> bool {
     data.join(JOURNAL).is_file()
 }
@@ -630,23 +679,26 @@ pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
         });
         writes.push((source.clone(), path));
     }
-    // ReShade makes these itself. The settings are kept for the next session.
+    // ReShade makes these itself. The settings are kept for the next session, the log for the reader.
     if prepared.game_files.keys().any(|p| p.ends_with(".dll")) {
         for name in ["ReShade.log", "ReShade.ini", "ReShadePreset.ini"] {
             let path = places.game.bin.join(name);
             if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {
                 continue;
             }
-            let kept = name
-                .ends_with(".ini")
-                .then(|| places.data.join("reshade").join(name));
-            if let Some(kept) = kept.as_ref().filter(|k| k.is_file()) {
-                writes.push((kept.clone(), path.clone()));
-            }
+            let kept = if name.ends_with(".log") {
+                kept_reshade_log(places.data, &places.game.bin)
+            } else {
+                let kept = places.data.join("reshade").join(name);
+                if kept.is_file() {
+                    writes.push((kept.clone(), path.clone()));
+                }
+                kept
+            };
             ops.push(Op::File {
                 path,
                 backup: None,
-                source: kept,
+                source: Some(kept),
             });
         }
     }
@@ -859,8 +911,8 @@ fn drive_is_missing(path: &Path) -> bool {
         .is_some_and(|root| root.has_root() && !root.exists())
 }
 
-/// Keeps settings changed in the game (ReShade) with the mod, for next time.
-fn keep_settings(path: &Path, backup: Option<&Path>, source: &Path) {
+/// Keeps what ReShade wrote during the session: settings for next time, and its log to read.
+fn keep_written(path: &Path, backup: Option<&Path>, source: &Path) {
     let Ok(now) = fs::read(path) else { return };
     let same = |other: &Path| fs::read(other).is_ok_and(|bytes| bytes == now);
     // The same as the backup: an earlier attempt has already put the user's own file back.
@@ -914,8 +966,15 @@ fn undo(op: &Op, is_complete: bool, notes: &mut Vec<String>) -> Result<()> {
             let is_ini = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("ini"));
-            if let Some(source) = source.as_ref().filter(|_| is_ini && is_complete) {
-                keep_settings(path, backup.as_deref(), source);
+            let is_kept_log = source
+                .as_ref()
+                .and_then(|s| s.parent()?.parent())
+                .is_some_and(|folder| folder.ends_with(RESHADE_LOGS));
+            if let Some(source) = source
+                .as_ref()
+                .filter(|_| (is_ini || is_kept_log) && is_complete)
+            {
+                keep_written(path, backup.as_deref(), source);
             }
             // A deploy that was cut off can have left half a file, which is ours all the same.
             if let Some(source) = source.as_ref().filter(|_| is_complete) {

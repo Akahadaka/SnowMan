@@ -48,3 +48,10 @@ Nothing open. (Steam library folders are scanned since iteration 13.)
   SnowMan places paks in the game's mod.io folder and enables them itself. If the game turns out to
   remove mods that the account is not subscribed to, subscribe through the API (needs sign-in).
   _Raised during Iteration 13._
+
+## Logs
+
+- **Tell the player when a mod's log reports a problem**
+  After a modded session, look for errors in the logs that mods wrote during it, and say so on the
+  mod's row. Needs real logs first, to see how often the marking of lines is wrong.
+  _Raised during Iteration 18._

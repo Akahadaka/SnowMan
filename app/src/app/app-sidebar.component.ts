@@ -18,6 +18,7 @@ const NAVIGATION: NavigationItem[] = [
   { path: '/online', label: 'Online', icon: 'globe' },
   { path: '/profiles', label: 'Profiles', icon: 'layers' },
   { path: '/settings', label: 'Settings', icon: 'settings' },
+  { path: '/logs', label: 'Logs', icon: 'fileText' },
   { path: '/help', label: 'Help', icon: 'help' },
 ];
 

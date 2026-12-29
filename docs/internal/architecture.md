@@ -13,9 +13,11 @@ change both together.
 | `game.rs`, `game_index.rs` | Finds the game, sees Steam's updates of it, and lists what its paks contain |
 | `archive.rs` | Unpacks untrusted zip, RAR and 7z files |
 | `analyse.rs` | Chooses the install strategy from the files alone |
+| `proxy_loaders.rs`, `pe.rs` | Gives loaders of the same name different ones, from what the DLLs offer and the game needs |
 | `option_notes.rs` | Gives each option the readme of its own folder |
 | `merge.rs` | Three-way merge against the game's own file |
 | `deploy.rs`, `pak.rs` | Prepares, applies and restores a session |
+| `logs.rs` | Finds and reads the logs of SnowMan, of mods and of the game |
 | `profile_config.rs` | Switches mod.io paks on in the game's own `user_profile.cfg` |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 
@@ -25,6 +27,18 @@ change both together.
 groups files by the folder they were rooted at. Folders that write the same targets are variants,
 folders below another root are optional extras. The strategies are listed in
 [spec 13](../../plan/spec-13-snowrunner-mod-manager.md).
+
+Mods with program code are rooted at the folder that holds a loader (`dinput8.dll` and the like). Some
+authors put the loader in a folder of its own beside the mod, such as `Without_Spotter/dinput8.dll` next
+to `mods/WalkMode.dll`. `find_separate_loader` recognises this by code outside the loader's folder, in
+`mods`, `plugins` or `scripts`, or as an `.asi`. The loader is then an option that is on. Code that ends
+up in no option is named in the plan's warnings, never dropped silently.
+
+`proxy_loaders.rs` settles loaders of the same name while a session is prepared, by the rules in
+[spec 22](../../plan/spec-22-loader-names.md). The plans keep the names that the authors chose.
+
+Raise `PLAN_FORMAT` in `app.rs` when plans change. Installed mods are then analysed again at start-up,
+so nobody has to reinstall anything.
 
 ## How a session stays reversible
 
@@ -90,6 +104,19 @@ waits while a session is open.
 While a modded session waits for the game to start, two polls in a row that find a running update end
 the session and restore. That is safe while Steam downloads, because Steam replaces the files last and
 restoring leaves replaced paks alone.
+
+## Logs
+
+`logs.rs` lists `snowman.log`, the logs at and below the folder of `SnowRunner.exe`, and the game's own in
+`Documents/My Games/SnowRunner/base/logs`. A mod's log stays in the game folder after a session, because
+the folder it is in is only removed when empty. `ReShade.log` is removed, so restoring first copies it to
+`reshade-logs` in the data folder, with a folder for each installation. The list covers one installation: that of the
+open session, or else the active one.
+
+The UI names a log by its path, but `App::log_path` only accepts paths that are in a fresh list. Keep it
+that way: otherwise the UI could read any file. The page asks for the list every three seconds, and reads
+the log again only if its size or date has changed. All installed versions of a mod count as one owner of
+a log.
 
 ## Versions of a mod
 

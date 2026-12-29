@@ -65,6 +65,7 @@ Build a safe, profile-based SnowRunner mod manager for Windows first, with archi
   planned iterations 13 "Deployment planner + conflict checks" and 14 "Release hardening")
 - Iteration 15: Mod versions per profile, pinning, installing an older version
 - Iteration 16: Two installations of the game, Steam and Epic
+- Iteration 18: Log reader
 
 ## Planning File Conventions
 - `plan/overview.md`: master direction and governance

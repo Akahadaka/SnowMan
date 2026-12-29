@@ -240,6 +240,8 @@ export interface DeployPreview {
   files: number;
   paks: string[];
   conflicts: FileConflict[];
+  /** Problems between mods that SnowMan has solved. */
+  notes: string[];
   warnings: string[];
 }
 
@@ -277,6 +279,26 @@ export interface SharedProfilePreview {
     enabled: boolean;
     status: SharedModStatus;
   }[];
+}
+
+export type LogSource = 'snowman' | 'mod' | 'game';
+
+export interface LogFile {
+  /** Its full path. Hand it back to read the log. */
+  id: string;
+  name: string;
+  source: LogSource;
+  /** Names of the mods it belongs to. Empty if that is not certain. */
+  mods: string[];
+  size: number;
+  /** Unix seconds. */
+  modified: number;
+}
+
+export interface LogText {
+  text: string;
+  /** The log is so long that its beginning was left out. */
+  isTruncated: boolean;
 }
 
 /** Command name → [arguments, result]. Failures reject with a readable string. */
@@ -339,7 +361,11 @@ export interface Commands {
   open_folder: [{ which: 'game' | 'data' | 'mods' | 'saveBackups' | 'mod'; key?: string }, null];
   open_url: [{ url: string }, null];
   open_steam_downloads: [void, null];
-  read_log: [void, string];
+  list_logs: [void, LogFile[]];
+  /** Only for logs that `list_logs` returns. */
+  read_log: [{ id: string }, LogText];
+  /** Selects the log in Explorer. */
+  show_log: [{ id: string }, null];
 }
 
 /** Events the backend emits. */

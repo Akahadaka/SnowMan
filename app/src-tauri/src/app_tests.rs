@@ -1,7 +1,9 @@
 use super::*;
 use crate::pak::tests::write_pak;
 use crate::pak::Pak;
+use crate::pe::tests::write_library;
 use std::fs::File;
+use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::sync::Arc;
 
@@ -618,6 +620,109 @@ fn old_plans_are_renewed_without_a_session() {
 }
 
 #[test]
+fn a_mod_installed_without_its_main_part_is_repaired_and_stays_on() {
+    let w = world();
+    let zip = w.archive(
+        "Walk.zip",
+        &[
+            ("mods/Walk.dll", "walk"),
+            ("mods/Walk/Walk.ini", "[walk]"),
+            ("Without_Spotter/dinput8.dll", "loader"),
+        ],
+    );
+    w.app.import_local(&zip, true).unwrap();
+    let key = w.app.state().library[0].key.clone();
+    w.app.set_enabled(&key, true).unwrap();
+
+    // SnowMan 0.x with plan format 2 only knew about the loader.
+    let file = w.folder(&key).join("plan.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let version = saved["game"].as_str().unwrap();
+    let (rest, _) = version.rsplit_once('-').unwrap();
+    saved["game"] = format!("{rest}-2").into();
+    let plan = &mut saved["plan"];
+    plan["components"][0]["files"] = json!([
+        {"source": "Without_Spotter/dinput8.dll", "target": {"type": "game", "path": "dinput8.dll"}}
+    ]);
+    plan["components"].as_array_mut().unwrap().truncate(1);
+    let old: InstallPlan = serde_json::from_value(plan.clone()).unwrap();
+    fs::write(&file, saved.to_string()).unwrap();
+    let file_id = w.app.state().library[0].file_id;
+    w.app
+        .edit(|l| {
+            l.renew_plan(&key, file_id, old.summary());
+            Ok(())
+        })
+        .unwrap();
+
+    w.app.renew_old_plans();
+    w.app.begin_session(true).unwrap();
+    let bin = w.dir.path().join("game/Sources/Bin");
+    for (path, content) in [
+        ("mods/Walk.dll", "walk"),
+        ("mods/Walk/Walk.ini", "[walk]"),
+        ("dinput8.dll", "loader"),
+    ] {
+        assert_eq!(fs::read_to_string(bin.join(path)).unwrap(), content);
+    }
+    w.app.restore("").unwrap();
+    assert!(!bin.join("mods").exists() && !bin.join("dinput8.dll").exists());
+}
+
+#[test]
+fn two_mods_with_a_loader_of_the_same_name_both_start() {
+    let w = world();
+    let bin = w.dir.path().join("game/Sources/Bin");
+    let functions = ["DirectInput8Create", "VerQueryValueW"];
+    let game = write_library(
+        &[],
+        &[
+            ("DINPUT8.dll", &functions[..1]),
+            ("VERSION.dll", &functions[1..]),
+        ],
+        b"",
+    );
+    fs::write(bin.join("SnowRunner.exe"), game).unwrap();
+    let make = |name: &str, mark: &str| {
+        let loader = write_library(&[functions[0], functions[1], mark], &[], b"");
+        let path = w.dir.path().join(name);
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (entry, bytes) in [
+            ("dinput8.dll", loader.as_slice()),
+            ("mods/part.dll", mark.as_bytes()),
+            ("Readme.txt", b"Or rename it to version.dll"),
+        ] {
+            let entry = entry.replace("part", mark);
+            zip.start_file(entry, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        w.app.import_local(&path.to_string_lossy(), true).unwrap();
+        loader
+    };
+    let loaders = [make("One.zip", "First"), make("Two.zip", "Second")];
+    for item in w.app.state().library {
+        w.app.set_enabled(&item.key, true).unwrap();
+    }
+
+    let preview = w.app.preview_deploy().unwrap();
+    assert!(preview.conflicts.is_empty(), "{:?}", preview.conflicts);
+    assert_eq!(preview.notes.len(), 1);
+    w.app.begin_session(true).unwrap();
+    let mut found = ["dinput8.dll", "version.dll"].map(|n| fs::read(bin.join(n)).unwrap());
+    found.sort();
+    let mut expected = loaders;
+    expected.sort();
+    assert_eq!(found, expected);
+    assert!(bin.join("mods/First.dll").is_file() && bin.join("mods/Second.dll").is_file());
+
+    w.app.restore("").unwrap();
+    let left: Vec<_> = fs::read_dir(&bin).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1, "only the game is left");
+}
+
+#[test]
 fn a_shared_file_is_found_without_a_key_or_catalogue() {
     let w = world();
     let wanted: SharedMod = serde_json::from_str(
@@ -1054,6 +1159,10 @@ impl World {
     }
 }
 
+fn own_log(app: &App) -> String {
+    fs::read_to_string(app.data.join("snowman.log")).unwrap_or_default()
+}
+
 /// Ends the session if the test fails, or its other threads would go on for ever.
 struct EndOnPanic<'a>(&'a App);
 
@@ -1313,7 +1422,7 @@ fn the_other_game_does_not_end_the_wait_for_the_own_one() {
         assert_eq!(w.prints(), during);
         let told = "The Epic game was started, not";
         w.run(&["epic"]);
-        assert_eq!(w.app.read_log().matches(told).count(), 1);
+        assert_eq!(own_log(&w.app).matches(told).count(), 1);
 
         w.run(&["epic", "steam"]);
         assert_eq!(w.app.session().phase, SessionPhase::Running);
@@ -1474,7 +1583,7 @@ fn restore_now_leaves_the_shared_folder_to_the_other_game() {
     assert_eq!(w.app.session().phase, SessionPhase::Idle);
     assert_eq!(w.prints(), before);
     let tidied = "Everything is back to normal.";
-    assert_eq!(w.app.read_log().matches(tidied).count(), 1);
+    assert_eq!(own_log(&w.app).matches(tidied).count(), 1);
 }
 
 #[test]
@@ -2121,7 +2230,7 @@ fn a_game_that_starts_between_two_attempts_does_not_end_the_wait() {
         // Steam syncs the profile file, so that restoring it fails at first.
         let held = hold(&w.dir.path().join("saves/user_profile.cfg"));
         w.set_running(&[]);
-        while !w.app.read_log().contains("Cannot read the game's profile") {
+        while !own_log(&w.app).contains("Cannot read the game's profile") {
             assert_ne!(w.app.session().phase, SessionPhase::Idle);
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -2623,4 +2732,108 @@ fn the_state_carries_the_wording_for_each_game() {
     assert_eq!(w.app.state().session.phrase, "the Steam game");
     w.app.restore("").unwrap();
     assert_eq!(w.app.state().session.phrase, "the Epic game");
+}
+
+#[test]
+fn reads_the_logs_in_the_list_and_nothing_else() {
+    let w = world();
+    let zip = w.archive(
+        "Walk Mode.zip",
+        &[
+            ("mods/WalkMode.dll", "MZ"),
+            ("mods/WalkMode/WalkMode.ini", "[keys]"),
+            ("dinput8.dll", "MZ"),
+        ],
+    );
+    let state = w.app.import_local(&zip, true).unwrap();
+    assert_eq!(state.library[0].plan.strategy, Strategy::GameDir);
+    let at = w.dir.path().join("game/Sources/Bin/mods/WalkMode");
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("WalkMode.log"), "unknown game version").unwrap();
+
+    let logs = w.app.list_logs();
+    let log = logs.iter().find(|l| l.name == "WalkMode.log").unwrap();
+    assert_eq!(log.mods, ["Walk Mode"]);
+    assert_eq!(
+        w.app.read_log(&log.id).unwrap().text,
+        "unknown game version"
+    );
+    let own = logs.iter().find(|l| l.name == "snowman.log").unwrap();
+    assert!(w.app.read_log(&own.id).unwrap().text.contains("started"));
+
+    let other = w.dir.path().join("data/state.json");
+    assert!(other.is_file());
+    assert!(w.app.read_log(&other.to_string_lossy()).is_err());
+    let detour = at.join("..\\WalkMode\\WalkMode.log");
+    assert!(w.app.read_log(&detour.to_string_lossy()).is_err());
+}
+
+#[test]
+fn two_versions_of_a_mod_are_one_owner_of_a_log() {
+    let w = world();
+    let import = |name: &str, dll: &str| {
+        let files = [
+            ("dinput8.dll", "MZ"),
+            (dll, "MZ"),
+            ("mods/Shared/data.ini", "[a]"),
+        ];
+        let count = if name == "Walk Mode.zip" { 3 } else { 2 };
+        let zip = w.archive(name, &files[..count]);
+        w.app.import_local(&zip, true).unwrap()
+    };
+    let walk = import("Walk Mode.zip", "mods/WalkMode.dll").library[0].clone();
+    import("Other.zip", "mods/Other.dll");
+    // Another profile keeps an older version, from before the mod was renamed.
+    let mut old = walk.clone();
+    old.file_id = walk.file_id - 1;
+    old.name = "Walking".into();
+    old.folder = "walk-mode-old".into();
+    let mods = w.dir.path().join("data/mods");
+    fs::create_dir_all(mods.join(&old.folder)).unwrap();
+    fs::copy(
+        mods.join(&walk.folder).join("plan.json"),
+        mods.join(&old.folder).join("plan.json"),
+    )
+    .unwrap();
+    w.app
+        .edit(|l| {
+            l.mods.push(old);
+            Ok(())
+        })
+        .unwrap();
+
+    let at = w.dir.path().join("game/Sources/Bin/mods");
+    fs::create_dir_all(at.join("Shared")).unwrap();
+    fs::write(at.join("WalkMode.log"), "by name").unwrap();
+    fs::write(at.join("Shared/session.log"), "by folder").unwrap();
+    let logs = w.app.list_logs();
+    for name in ["WalkMode.log", "session.log"] {
+        let log = logs.iter().find(|l| l.name == name).unwrap();
+        assert_eq!(log.mods, ["Walk Mode"], "{name}");
+    }
+}
+
+#[test]
+fn the_logs_are_those_of_the_session_or_else_of_the_active_game() {
+    let w = two_games();
+    fs::write(w.dir.path().join("game/Sources/Bin/steam.log"), "s").unwrap();
+    fs::write(w.dir.path().join("epic/en_us/Sources/Bin/epic.log"), "e").unwrap();
+    let listed = || -> Vec<String> {
+        let logs = w.app.list_logs().into_iter().map(|l| l.name);
+        logs.filter(|n| n != "snowman.log").collect()
+    };
+    assert_eq!(listed(), ["steam.log"]);
+    w.app.begin_session(true).unwrap();
+    // As after a crash that also damaged the list: the session belongs to a game that is not active.
+    let activate = |at: usize| {
+        let change = |l: &mut Library| {
+            l.active_installation = l.installations[at].id.clone();
+            Ok(())
+        };
+        w.app.edit(change).unwrap();
+    };
+    activate(1);
+    assert_eq!(listed(), ["steam.log"]);
+    w.app.restore("").unwrap();
+    assert_eq!(listed(), ["epic.log"]);
 }

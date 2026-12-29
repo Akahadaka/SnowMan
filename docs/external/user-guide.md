@@ -85,23 +85,41 @@ SnowMan cannot see waiting updates from the Epic Games Store.
 
 - **Mods with program code** (`.dll`, `.asi`). They run as part of the game with full access to your
   PC, and antivirus software may block them. Only switch one on if you trust its author.
+  Such a mod needs a loader, a DLL that starts it together with the game. If the download has one,
+  SnowMan installs it too, also if it is in a folder of its own. If the loader is then listed as an
+  option, leave it on, unless another loader already does its work. If SnowMan cannot tell where a file
+  with program code belongs, it leaves it out and says so in the mod's details.
+  If two mods bring different loaders with the same file name, SnowMan installs one of them under another
+  name that it also works with. **Check conflicts** shows this under **Solved by SnowMan**. If
+  none of them can get another name, this is listed as a conflict, and the lower mod wins. If two mods
+  bring the same loader, the newer one is used for both where SnowMan can tell.
 - **Mods that replace a complete game file.** They are often made for an old version of the game.
 
 Mods that cannot be installed (tools, save games, 3D sources) stay in the list with the reason.
+
+## Logs
+
+**Logs** shows what SnowMan, your mods and the game wrote down, so there is no need to look for the
+files. SnowMan names the mod that a log belongs to when it can tell. Lines that look like a problem are
+marked, and **Only problems** hides the rest. The page follows a log while the game writes to it.
+
+Mods make their logs while you play, so a mod that never ran has none. Of a very long log, only the
+last part is shown. If you have the game on both Steam and Epic, the logs of mods are those of the game chosen above
+the profile.
 
 ## Troubleshooting
 
 | Problem | What to do |
 |---|---|
-| A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version |
+| A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version: mods with program code say so in their log, see **Logs** |
 | Truck or map mods (.pak) do not show up | See whether **Settings** says that the game does not use the chosen mods folder |
 | **Waiting for the other game** | Close the other SnowRunner. SnowMan then tidies the Mods folder by itself |
 | The game does not start | Start vanilla. If that works, switch off half of the mods at a time to find the cause |
 | Epic reports a **Cloud sync conflict** when you start modded | Choose **Use local saves**, unless you have played on another PC since. SnowMan has just switched your mods on in a file that Epic syncs with your saves. With the cloud copy, .pak mods may not load |
 | **Restore game files** is offered | Something kept a game file open. Close the game and click it |
-| Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let Steam verify the game |
-| Files still look wrong | Steam: Properties > Installed Files > Verify. SnowMan notices the new files |
-| Asking for help | **Help** shows the log. Include it |
+| Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let the store verify the game |
+| Files still look wrong | Steam: Properties > Installed Files > Verify. Epic has a Verify button too, in the options of the game in your library. SnowMan notices the new files |
+| Asking for help | Include the log of the mod, or SnowMan's own. **Logs** > **Copy** or **Show in folder** |
 
 SnowMan copies your save games before every modded session, and keeps the last 10 copies for each account. They are
 in its data folder, under `backups/saves`. Copies made by an older SnowMan lie there without a folder of their own, and are

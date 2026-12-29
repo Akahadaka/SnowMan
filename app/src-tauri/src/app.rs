@@ -1,6 +1,6 @@
 //! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
 
-use crate::analyse::{ComponentKind, InstallPlan, Strategy, GAME_EDITS};
+use crate::analyse::{ComponentKind, InstallPlan, Strategy, Target, GAME_EDITS};
 use crate::archive;
 use crate::catalog::Catalog;
 use crate::deploy::{self, DeployMod, InUse, JournalGame, Places, Prepared};
@@ -12,17 +12,18 @@ use crate::installations::{
     SavedInstallation,
 };
 use crate::library::{read_profile_code, version_folder, Library, Reach, SharedMod, SharedOutcome};
+use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
-    ImportResult, Installation, LaunchMode, LibraryMod, ModDetails, ModVersion, ModVersions,
-    Profile, Session, SessionPhase, Settings, SharedModPreview, SharedModStatus,
+    ImportResult, Installation, LaunchMode, LibraryMod, LogFile, LogText, ModDetails, ModVersion,
+    ModVersions, Profile, Session, SessionPhase, Settings, SharedModPreview, SharedModStatus,
     SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
 use crate::secrets::{self, Secret};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -383,8 +384,65 @@ impl App {
             .and_then(|mut f| writeln!(f, "{time}  {line}"));
     }
 
-    pub fn read_log(&self) -> String {
-        fs::read_to_string(self.data.join("snowman.log")).unwrap_or_default()
+    /// The logs of SnowMan, of mods and of the game.
+    pub fn list_logs(&self) -> Vec<LogFile> {
+        let library = lock(&self.library).clone();
+        let folders = game::folders(&self.game_of_session().settings.install_path);
+        let places = LogPlaces {
+            data: self.data.clone(),
+            bin: folders.ok().map(|f| f.bin),
+            documents: self.documents.clone(),
+        };
+        // All versions of a mod count as one: any of them can have written the log.
+        let mut mods: BTreeMap<&str, ModFiles> = BTreeMap::new();
+        for item in &library.mods {
+            let Some(files) = self.files_in_game_folder(item) else {
+                continue;
+            };
+            let newest = library.newest(&item.key).unwrap_or(item);
+            let known = mods.entry(&item.key).or_insert_with(|| ModFiles {
+                name: newest.name.clone(),
+                readme: String::new(),
+                files: Vec::new(),
+            });
+            known.files.extend(files);
+            known.readme.push_str(&item.plan.readme);
+            known.readme.push('\n');
+        }
+        let mods: Vec<ModFiles> = mods.into_values().collect();
+        logs::list(&places, &mods)
+    }
+
+    /// What a version of a mod puts beside the game's program. Only such mods can write logs.
+    fn files_in_game_folder(&self, item: &LibraryMod) -> Option<Vec<String>> {
+        let mut components = item.plan.components.iter();
+        if !components.any(|c| c.strategy == Strategy::GameDir) {
+            return None;
+        }
+        let files = read_plan(&self.mod_folder(item))?
+            .plan
+            .components
+            .into_iter()
+            .flat_map(|c| c.files)
+            .filter_map(|f| match f.target {
+                Target::Game { path } => Some(path),
+                _ => None,
+            })
+            .collect();
+        Some(files)
+    }
+
+    /// Only finds listed logs, so that the UI cannot ask for any other file.
+    pub fn log_path(&self, id: &str) -> Result<PathBuf> {
+        self.list_logs()
+            .into_iter()
+            .find(|log| log.id == id)
+            .map(|log| PathBuf::from(log.id))
+            .ok_or_else(|| "This log no longer exists.".into())
+    }
+
+    pub fn read_log(&self, id: &str) -> Result<LogText> {
+        logs::read(&self.log_path(id)?)
     }
 
     // ----- state
@@ -2033,7 +2091,7 @@ impl App {
         let (settings, folders) = self.game()?;
         let switched_off = self.renew_plans(&folders)?;
         let mods = self.deploy_mods()?;
-        let prepared = deploy::prepare(&mods, &folders.paks, settings.smart_merge)?;
+        let prepared = deploy::prepare(&mods, &folders, settings.smart_merge)?;
         let notes = deploy::describe_game_copies(&prepared, &settings.mods_path, false);
         let pinned = deploy::describe_game_copies(&prepared, &settings.mods_path, true);
         let mut preview = prepared.preview;
@@ -2156,12 +2214,15 @@ impl App {
             ));
         }
         let mods = self.deploy_mods()?;
-        let prepared = deploy::prepare(&mods, &folders.paks, settings.smart_merge)?;
+        let prepared = deploy::prepare(&mods, folders, settings.smart_merge)?;
         self.log(&format!(
             "Deploying {} mod(s), {} file(s)",
             mods.len(),
             prepared.preview.files
         ));
+        for note in &prepared.preview.notes {
+            self.log(note);
+        }
         // The game would play its own version, which it keeps up to date.
         let pinned = deploy::describe_game_copies(&prepared, &settings.mods_path, true);
         if !pinned.is_empty() {
@@ -2763,7 +2824,7 @@ fn local_key(name: &str) -> String {
 /// What plans are made for. `None` while a pak cannot be opened.
 fn game_version(folders: &GameFolders) -> Result<Option<String>> {
     /// Raise this when plans hold something new, so that installed mods get it too.
-    const PLAN_FORMAT: u32 = 2;
+    const PLAN_FORMAT: u32 = 3;
     let content = game_index::content_of(&folders.paks)?;
     // A new version of SnowMan may know better, too.
     let snowman = env!("CARGO_PKG_VERSION");
