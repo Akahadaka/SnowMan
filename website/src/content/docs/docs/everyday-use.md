@@ -5,7 +5,7 @@ description: Where to find each thing in SnowMan, from installing mods to sharin
 
 | You want to | Do this |
 |---|---|
-| Install a mod | **Online** > find it > **Install**. Dependencies come with it |
+| Install a mod | **Online** > find it > **Install**. The mods it needs come with it |
 | Install a file you downloaded | **Installed mods** > **Import** > **Import file…** (zip, rar, 7z or pak) |
 | Keep mods you got inside the game | **Installed mods** > **Import** > **Import mods from the game** |
 | Choose a mod's options | Click **options to choose** in its row. What the author says about them is shown beside them |

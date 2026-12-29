@@ -47,3 +47,14 @@ what SnowMan does and whether to trust it with their game, and the documentation
 3. What the download button does until the first release.
 4. The licence.
 5. Leave for the deploy identity in the Google project, and for the first live deploy.
+6. Ready-made profiles as downloads: in this iteration or the next one. See below.
+
+## Follow-up: ready-made profiles
+
+Six profiles that players can download and open in SnowMan (idea of the owner, prepared in `research/starter-profiles` of the planning
+repo). Not part of this iteration's criteria: nobody has played them yet, and without a release nobody can open them.
+
+- A page at `/profiles/`, built from the `.snowman` files themselves, so that the lists of mods cannot differ from the downloads.
+- It shows the date they were made, which mods contain program code and stay off, and links to mod.io and the authors. It uses no pictures
+  of mod authors.
+- It goes live only after the owner has played them.

@@ -16,12 +16,14 @@
   "dependencies": {
     "@astrojs/markdown-remark": "7.4.0",
     "@astrojs/starlight": "0.43.4",
+    "@fontsource-variable/archivo": "6.0.1",
     "astro": "7.5.4",
     "vanilla-cookieconsent": "3.3.1"
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
     "node-html-parser": "9.0.25",
+    "playwright-core": "1.66.1",
     "prettier": "3.10.3",
     "prettier-plugin-astro": "1.1.2",
     "typescript": "5.9.3"

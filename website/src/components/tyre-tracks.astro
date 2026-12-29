@@ -1,0 +1,113 @@
+---
+import { drawTracks, TREAD_LENGTH, type TrackOptions } from './tyre-tracks';
+
+interface Props extends TrackOptions {
+  /** Names the drawing. It has to be unique on the page. */
+  id: string;
+  width: number;
+  height: number;
+}
+
+const { id, width, height, ...options } = Astro.props;
+const { beds, treads, snow } = drawTracks(options);
+const { tyreWidth } = options;
+
+// One piece of tread, in half tyre widths: [along, across]. The lugs are drawn to fit TREAD_LENGTH. The other half of the tyre is its mirror image.
+const PERIOD = TREAD_LENGTH * 2;
+const LUGS = [
+  [
+    [0, -0.04],
+    [0.23, -0.04],
+    [0.52, -0.38],
+    [0.52, -0.57],
+    [0.3, -0.57],
+  ],
+  [
+    [0.33, -0.66],
+    [0.58, -0.66],
+    [0.61, -1],
+    [0.29, -1],
+  ],
+  [
+    [0.03, -0.66],
+    [0.22, -0.66],
+    [0.19, -0.9],
+    [0.02, -0.9],
+  ],
+];
+const mirrored = LUGS.map((lug) => lug.map(([along, across]) => [along + PERIOD / 2, -across]));
+
+/** The outlines of all lugs as one path. `scale` makes each lug smaller around its own middle. */
+const outline = (scale: number) =>
+  [...LUGS, ...mirrored]
+    .map((lug) => {
+      const middle = [0, 1].map((axis) => lug.reduce((sum, p) => sum + p[axis], 0) / lug.length);
+      const corners = lug.map((point) =>
+        point
+          .map((value, axis) => (middle[axis] + (value - middle[axis]) * scale) * (tyreWidth / 2))
+          .map((value) => value.toFixed(1))
+          .join(' '),
+      );
+      return `M${corners.join('L')}z`;
+    })
+    .join('');
+---
+
+<svg
+  class="tracks"
+  viewBox={`0 0 ${width} ${height}`}
+  width={width}
+  height={height}
+  aria-hidden="true"
+  focusable="false"
+>
+  <defs>
+    <g id={id}>
+      <path class="wall" d={outline(1)}></path>
+      <path class="floor" d={outline(0.8)}></path>
+    </g>
+  </defs>
+  {beds.map((path) => (
+    <path class="bed" d={path} stroke-width={tyreWidth * 1.08} />
+  ))}
+  {treads.map((transform) => (
+    <use href={`#${id}`} transform={transform} />
+  ))}
+  {snow.map(({ size, path }) => (
+    <path class="snow" d={path} stroke-width={size} />
+  ))}
+</svg>
+
+<style>
+  .tracks {
+    display: block;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .bed {
+    fill: none;
+    stroke: var(--track-bed);
+  }
+
+  .wall {
+    fill: var(--track-wall);
+  }
+
+  .floor {
+    fill: var(--track-floor);
+  }
+
+  .snow {
+    fill: none;
+    stroke: var(--snow);
+    stroke-linecap: round;
+  }
+
+  /* Fresh snow has the colour of the page, which high contrast mode of Windows takes away. */
+  @media (forced-colors: active) {
+    .tracks {
+      display: none;
+    }
+  }
+</style>
