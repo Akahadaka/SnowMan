@@ -545,10 +545,25 @@ pub struct SavesStatus {
     pub notice: Option<SaveNotice>,
 }
 
+/// A small file in the folder of a game from Epic, which starts SnowMan together with that game.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpicStarter {
+    pub installation_id: String,
+    /// As in [`Installation`].
+    pub name: String,
+    pub is_on: bool,
+    /// Why the switch cannot be used, for the player. Empty if it can. A game that has to be closed first
+    /// is not named here, as that does not last: changing the switch then fails with it.
+    pub problem: String,
+}
+
 /// Ways to have SnowMan copy saves also when the player starts the game elsewhere.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoStart {
     pub steam_launch_option: String,
     pub is_started_with_windows: bool,
+    /// One for each installation from Epic.
+    pub epic_starters: Vec<EpicStarter>,
 }

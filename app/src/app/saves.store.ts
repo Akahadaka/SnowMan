@@ -38,7 +38,7 @@ export class SavesStore {
   /** The value of `wantedFolder` that led to the list that is shown. */
   private shownFolder: string | null = null;
   /** What the list depended on in the state of the app when it was asked for. */
-  private context = { installation: '', rest: '' };
+  private context = { installation: '', rest: '', autoStart: '' };
 
   readonly goingBack = computed(() => this.status()?.goingBack ?? null);
   readonly notice = computed(() => this.status()?.notice ?? null);
@@ -136,6 +136,11 @@ export class SavesStore {
     return this.followAutoStart('start_with_windows', { enabled });
   }
 
+  /** For an installation from Epic. */
+  setStartWithGame(installationId: string, isWanted: boolean): Promise<boolean> {
+    return this.followAutoStart('start_with_game', { installationId, isWanted });
+  }
+
   // Plumbing
 
   private async listen(): Promise<void> {
@@ -149,6 +154,10 @@ export class SavesStore {
   private followApp(): void {
     const before = this.context;
     this.context = this.readContext();
+    // Not before a page has asked for it.
+    if (this.autoStart() && this.context.autoStart !== before.autoStart) {
+      void this.loadAutoStart();
+    }
     if (this.context.installation !== before.installation) {
       this.wantedFolder = null;
     } else if (this.context.rest === before.rest) {
@@ -157,12 +166,16 @@ export class SavesStore {
     this.refreshOpenPage();
   }
 
-  /** The warnings about mods depend on the profile, and whether the game runs on the session. */
-  private readContext(): { installation: string; rest: string } {
+  /**
+   * The warnings about mods depend on the profile, and whether the game runs on the session. The
+   * ways to start with a game depend on the session too, and on the installations.
+   */
+  private readContext(): typeof this.context {
     const state = this.app.state();
     return {
       installation: state?.activeInstallationId ?? '',
       rest: `${state?.activeProfileId}/${state?.session.phase}`,
+      autoStart: JSON.stringify([state?.session.phase, state?.installations]),
     };
   }
 
@@ -232,7 +245,7 @@ export class SavesStore {
     return true;
   }
 
-  private async followAutoStart<N extends 'auto_start' | 'start_with_windows'>(
+  private async followAutoStart<N extends 'auto_start' | 'start_with_windows' | 'start_with_game'>(
     name: N,
     ...params: CommandParams<N>
   ): Promise<boolean> {

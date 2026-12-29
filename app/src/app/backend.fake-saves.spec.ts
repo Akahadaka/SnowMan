@@ -165,6 +165,28 @@ describe('the saves of the development fake', () => {
     expect((await (await start('empty')).list()).folders).toEqual([]);
   });
 
+  it('can be copied whenever the game from Epic starts', async () => {
+    const { invoke } = await start('two');
+    const { epicStarters } = await invoke('auto_start');
+    expect(epicStarters).toEqual([
+      { installationId: 'epic', name: 'Epic', isOn: false, problem: '' },
+    ]);
+    const change = { installationId: 'epic', isWanted: true };
+    expect((await invoke('start_with_game', change)).epicStarters[0].isOn).toBe(true);
+    expect((await invoke('auto_start')).epicStarters[0].isOn).toBe(true);
+    vi.useRealTimers();
+    expect((await (await start('')).invoke('auto_start')).epicStarters).toEqual([]);
+  });
+
+  it('cannot be if the game has a version.dll of somebody else', async () => {
+    const { invoke } = await start('foreign');
+    const { problem } = (await invoke('auto_start')).epicStarters[0];
+    expect(problem).toContain('version.dll');
+    await expect(
+      invoke('start_with_game', { installationId: 'epic', isWanted: true }),
+    ).rejects.toBe(problem);
+  });
+
   it('are copied or not, also while no game is chosen', async () => {
     const { invoke } = await start('choose');
     const { settings } = await invoke('get_state');

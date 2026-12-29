@@ -256,7 +256,7 @@ describe('SavesStore', () => {
 
   it('asks for the ways to start with the game, and changes one', async () => {
     const { backend, store } = setUp();
-    const autoStart = { steamLaunchOption: 'cmd', isStartedWithWindows: false };
+    const autoStart = { steamLaunchOption: 'cmd', isStartedWithWindows: false, epicStarters: [] };
     backend
       .on('auto_start', () => autoStart)
       .on('start_with_windows', ({ enabled }: { enabled: boolean }) => ({
@@ -267,5 +267,19 @@ describe('SavesStore', () => {
     expect(store.autoStart()).toEqual(autoStart);
     await store.setStartWithWindows(true);
     expect(store.autoStart()?.isStartedWithWindows).toBe(true);
+  });
+
+  it('switches the start with a game from Epic', async () => {
+    const { backend, store } = setUp();
+    backend.on('start_with_game', ({ isWanted }: { isWanted: boolean }) => ({
+      steamLaunchOption: '',
+      isStartedWithWindows: false,
+      epicStarters: [{ installationId: 'epic', name: 'Epic', isOn: isWanted, problem: '' }],
+    }));
+    expect(await store.setStartWithGame('epic', true)).toBe(true);
+    expect(backend.callsTo('start_with_game')).toEqual([
+      { installationId: 'epic', isWanted: true },
+    ]);
+    expect(store.autoStart()?.epicStarters[0].isOn).toBe(true);
   });
 });

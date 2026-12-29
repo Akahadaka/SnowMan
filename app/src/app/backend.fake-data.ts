@@ -271,7 +271,7 @@ export function createFakeState(scenario: string): AppState {
   const installations =
     scenario === 'setup'
       ? []
-      : scenario === 'two' || scenario === 'choose' || isWaiting
+      : ['two', 'choose', 'foreign'].includes(scenario) || isWaiting
         ? [...FAKE_INSTALLATIONS]
         : scenario === 'copies'
           ? FAKE_COPIES

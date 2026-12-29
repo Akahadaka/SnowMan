@@ -1,4 +1,5 @@
 use super::*;
+use crate::game_starter::tests::{foreign, older};
 use crate::pak::tests::write_pak;
 use crate::pak::Pak;
 use crate::pe::tests::write_library;
@@ -2843,4 +2844,289 @@ fn the_logs_are_those_of_the_session_or_else_of_the_active_game() {
     assert_eq!(listed(), ["steam.log"]);
     w.app.restore("").unwrap();
     assert_eq!(listed(), ["epic.log"]);
+}
+
+// ----- starting with the game from Epic
+
+impl World {
+    fn epic_bin(&self) -> PathBuf {
+        self.dir.path().join("epic/en_us/Sources/Bin")
+    }
+
+    /// What stands for the program of SnowMan.
+    fn program(&self) -> PathBuf {
+        let program = self.dir.path().join("SnowMan.exe");
+        fs::write(&program, "").unwrap();
+        program
+    }
+
+    fn set_starter(&self, is_wanted: bool) -> Result<()> {
+        let id = self.id_of(StoreId::Epic);
+        self.app.start_with_game(&id, is_wanted, &self.program())
+    }
+
+    /// Whether the starter is on, and what keeps the player from changing that.
+    fn starter(&self) -> (bool, String) {
+        let list = self.app.epic_starters();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].installation_id, self.id_of(StoreId::Epic));
+        assert_eq!(list[0].name, "Epic");
+        (list[0].is_on, list[0].problem.clone())
+    }
+
+    /// Installs a mod with a loader.
+    fn add_loader(&self, name: &str, file: &str, bytes: &[u8]) {
+        let path = self.dir.path().join(format!("{name}.zip"));
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        for (entry, bytes) in [
+            (file, bytes),
+            (&format!("mods/{name}.dll"), name.as_bytes()),
+            ("Readme.txt", b"Or rename it to version.dll"),
+        ] {
+            zip.start_file(entry, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        let path = path.to_string_lossy();
+        self.app.import_local(&path, true).unwrap();
+    }
+}
+
+#[test]
+fn a_game_from_epic_can_start_snowman() {
+    let w = two_games();
+    let before = w.prints();
+    assert_eq!(w.starter(), (false, String::new()));
+    w.set_starter(true).unwrap();
+    assert_eq!(w.starter(), (true, String::new()));
+    let mut now = w.prints();
+    now[1]
+        .retain(|path, _| !path.ends_with("snowman-starter.txt") && !path.ends_with("version.dll"));
+    assert_eq!(now, before);
+    assert!(w.restart().epic_starters()[0].is_on, "read from the disk");
+    w.set_starter(false).unwrap();
+    assert_eq!(w.starter(), (false, String::new()));
+    assert_eq!(w.prints(), before);
+
+    let steam = w.id_of(StoreId::Steam);
+    for id in [&steam, "gone"] {
+        assert!(w.app.start_with_game(id, true, &w.program()).is_err());
+    }
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn a_version_dll_of_another_program_is_a_problem_to_show() {
+    let w = two_games();
+    fs::write(w.epic_bin().join("version.dll"), foreign()).unwrap();
+    let before = w.prints();
+    let (is_on, problem) = w.starter();
+    assert!(!is_on && problem.contains("version.dll"));
+    assert_eq!(w.set_starter(true), Err(problem));
+    w.app.renew_starters(&w.program());
+    assert_eq!(w.prints(), before);
+    fs::remove_file(w.epic_bin().join("SnowRunner.exe")).unwrap();
+    assert!(w.starter().1.contains("SnowRunner.exe"), "the game is gone");
+}
+
+#[test]
+fn the_starter_stays_as_it_is_while_the_game_is_open() {
+    let w = two_games();
+    w.set_starter(true).unwrap();
+    let library = w.epic_bin().join("version.dll");
+    fs::write(&library, older()).unwrap();
+    let is_untouched = || fs::read(&library).unwrap() == older();
+    for running in [&["epic"][..], &["steam", "epic"], &["refused"]] {
+        w.set_running(running);
+        for is_wanted in [true, false] {
+            let refused = Err("Close the game first.".to_string());
+            assert_eq!(w.set_starter(is_wanted), refused);
+        }
+        w.app.renew_starters(&w.program());
+        assert!(is_untouched());
+        assert_eq!(w.starter(), (true, String::new()));
+    }
+    // Its session, before the game runs.
+    w.set_running(&[]);
+    w.switch_to(StoreId::Epic);
+    for modded in [true, false] {
+        w.app.begin_session(modded).unwrap();
+        assert!(w.set_starter(false).is_err());
+        w.app.renew_starters(&w.program());
+        assert!(is_untouched());
+        assert_eq!(w.starter(), (true, String::new()));
+        w.app.restore("").unwrap();
+    }
+    // The other game says nothing about this one.
+    w.switch_to(StoreId::Steam);
+    w.app.begin_session(true).unwrap();
+    w.set_running(&["steam"]);
+    w.app.renew_starters(&w.program());
+    assert!(!is_untouched());
+    w.set_starter(false).unwrap();
+    assert_eq!(w.starter(), (false, String::new()));
+    w.set_running(&[]);
+    w.app.restore("").unwrap();
+}
+
+/// Copies the game into another folder.
+fn copy_game(w: &World, name: &str) -> PathBuf {
+    let copy = w.dir.path().join(name);
+    for file in [
+        "preload/paks/client/initial.pak",
+        "Sources/Bin/SnowRunner.exe",
+    ] {
+        let to = copy.join(file);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(w.dir.path().join("game").join(file), to).unwrap();
+    }
+    copy
+}
+
+/// The two games, and a copy that the player has added as one from Epic, with its starter on. Returns
+/// the folder and the id of the copy, which is the active one.
+fn copy_with_a_starter() -> (World, PathBuf, String) {
+    let w = two_games();
+    let copy = copy_game(&w, "copy");
+    let path = copy.to_string_lossy();
+    let state = w.app.add_installation(&path, StoreId::Epic).unwrap();
+    let id = state.active_installation_id;
+    w.app.start_with_game(&id, true, &w.program()).unwrap();
+    (w, copy, id)
+}
+
+fn is_only_the_game_in(install: &Path) -> bool {
+    fs::read_dir(install.join("Sources/Bin")).unwrap().count() == 1
+}
+
+#[test]
+fn a_starter_goes_with_the_installation_that_leaves_the_list() {
+    let (w, copy, id) = copy_with_a_starter();
+    let list = w.app.epic_starters();
+    assert!(list.len() == 2 && list.iter().all(|s| s.name.starts_with("Epic (")));
+    assert!(list.iter().all(|s| s.is_on == (s.installation_id == id)));
+    w.app.remove_installation(&id).unwrap();
+    assert!(is_only_the_game_in(&copy));
+}
+
+#[test]
+fn a_starter_goes_when_its_game_is_no_longer_from_epic() {
+    let (w, copy, _) = copy_with_a_starter();
+    let mut settings = w.app.settings();
+    settings.launch_mode = LaunchMode::Direct;
+    w.app.update_settings(settings.clone()).unwrap();
+    assert!(!is_only_the_game_in(&copy), "it is still from Epic");
+    settings.store = StoreId::Other;
+    w.app.update_settings(settings).unwrap();
+    assert!(is_only_the_game_in(&copy));
+}
+
+#[test]
+fn a_starter_goes_when_its_installation_gets_another_folder() {
+    let (w, copy, id) = copy_with_a_starter();
+    let second = copy_game(&w, "second");
+    let path = second.to_string_lossy();
+    w.app.change_installation_folder(&id, &path).unwrap();
+    assert!(is_only_the_game_in(&copy));
+
+    // The settings can change the folder too.
+    w.app.start_with_game(&id, true, &w.program()).unwrap();
+    let mut settings = w.app.settings();
+    settings.install_path = copy.to_string_lossy().into();
+    w.app.update_settings(settings).unwrap();
+    assert!(is_only_the_game_in(&second));
+}
+
+#[test]
+fn an_installation_stays_as_it_is_while_its_starter_cannot_go() {
+    let (w, copy, id) = copy_with_a_starter();
+    let second = copy_game(&w, "second");
+    let settings = Settings {
+        store: StoreId::Other,
+        ..w.app.settings()
+    };
+    let exe = copy.join("Sources/Bin/SnowRunner.exe");
+    let exe = exe.to_string_lossy();
+    let attempts: [&dyn Fn() -> Result<AppState>; 3] = [
+        &|| w.app.remove_installation(&id),
+        &|| {
+            w.app
+                .change_installation_folder(&id, &second.to_string_lossy())
+        },
+        &|| w.app.update_settings(settings.clone()),
+    ];
+    for attempt in attempts {
+        w.set_running(&[&exe]);
+        assert_eq!(attempt().err().as_deref(), Some("Close the game first."));
+        w.set_running(&[]);
+        let library = File::options()
+            .read(true)
+            .share_mode(1)
+            .open(copy.join("Sources/Bin/version.dll"))
+            .unwrap();
+        let error = attempt().err().unwrap();
+        assert!(error.contains("cannot change its files"), "{error}");
+        drop(library);
+        let item = lock(&w.app.library).installation(&id).cloned().unwrap();
+        assert!(item.store == StoreId::Epic && Path::new(&item.install_path) == copy);
+    }
+    // Without a starter there is nothing to wait for.
+    w.app.start_with_game(&id, false, &w.program()).unwrap();
+    w.set_running(&[&exe]);
+    w.app.remove_installation(&id).unwrap();
+}
+
+#[test]
+fn a_mod_takes_the_place_of_the_starter_for_a_session() {
+    let functions = ["DirectInput8Create", "VerQueryValueW"];
+    let [first, second] = ["First", "Second"]
+        .map(|mark| write_library(&[functions[0], functions[1], mark], &[], b""));
+    // One that brings the name itself, and two of which one gets it.
+    for name in ["version.dll", "dinput8.dll"] {
+        let w = two_games();
+        let game = write_library(
+            &[],
+            &[
+                ("DINPUT8.dll", &functions[..1]),
+                ("VERSION.dll", &functions[1..]),
+            ],
+            b"",
+        );
+        fs::write(w.epic_bin().join("SnowRunner.exe"), game).unwrap();
+        w.switch_to(StoreId::Epic);
+        w.add_loader("First", name, &first);
+        if name == "dinput8.dll" {
+            w.add_loader("Second", name, &second);
+        }
+        for item in w.app.state().library {
+            w.app.set_enabled(&item.key, true).unwrap();
+        }
+        let expected = w.app.preview_deploy().unwrap();
+        assert!(expected.conflicts.is_empty());
+        w.set_starter(true).unwrap();
+        let before = w.prints();
+        let preview = w.app.preview_deploy().unwrap();
+        assert!(preview.conflicts.is_empty(), "{:?}", preview.conflicts);
+        assert_eq!(preview.warnings, expected.warnings);
+        assert_eq!(preview.notes, expected.notes);
+
+        for is_crash in [false, true] {
+            w.app.begin_session(true).unwrap();
+            let library = fs::read(w.epic_bin().join("version.dll")).unwrap();
+            assert!(library == first || library == second);
+            assert_eq!(w.starter(), (true, String::new()), "it comes back");
+            assert!(w.set_starter(false).is_err());
+            if is_crash {
+                kill(&w.app);
+                assert_eq!(w.starter(), (true, String::new()));
+                assert!(w.set_starter(false).is_err(), "not restored yet");
+                assert!(w.restart().recover().is_none());
+            } else {
+                w.app.restore("").unwrap();
+            }
+            assert_eq!(w.prints(), before);
+            assert_eq!(w.starter(), (true, String::new()));
+        }
+    }
 }

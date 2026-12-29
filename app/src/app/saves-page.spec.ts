@@ -21,6 +21,7 @@ import panelSource from './going-back-panel.component.ts?raw';
 import helpHtml from './help-page.component.html?raw';
 import { PromptDialogService } from './prompt-dialog.service';
 import { SaveAutoStartComponent } from './save-auto-start.component';
+import autoStartSource from './save-auto-start.component.ts?raw';
 import rowHtml from './save-copy-row.component.html?raw';
 import { SavesPageComponent } from './saves-page.component';
 import pageHtml from './saves-page.component.html?raw';
@@ -528,6 +529,48 @@ describe('copying whenever the player plays', () => {
     await store['toggleWindows'](checkbox);
     expect(checkbox.checked).toBe(false);
     expect(backend.callsTo('start_with_windows')).toEqual([{ enabled: true }]);
+  });
+
+  it('leaves the switch of a game as it was if that is refused', async () => {
+    const { backend, providers } = await setUp();
+    backend.on('start_with_game', () => Promise.reject('Close the game first.'));
+    const { store } = createStore(SaveAutoStartComponent, backend, providers);
+    const checkbox = { checked: true } as HTMLInputElement;
+    await store['toggleGame']('epic', checkbox);
+    expect(checkbox.checked).toBe(false);
+    expect(backend.callsTo('start_with_game')).toEqual([
+      { installationId: 'epic', isWanted: true },
+    ]);
+  });
+
+  it('looks again when the games or the session change', async () => {
+    const { backend, providers, saves } = await setUp();
+    backend.on('auto_start', () => ({
+      steamLaunchOption: '',
+      isStartedWithWindows: false,
+      epicStarters: [],
+    }));
+    backend.emit('state-changed', { ...running, revision: 10 });
+    expect(backend.callsTo('auto_start')).toHaveLength(0);
+    createStore(SaveAutoStartComponent, backend, providers).store.ngOnInit();
+    await settle();
+    expect(saves.autoStart()).not.toBeNull();
+    backend.emit('state-changed', { ...createTestState(), revision: 11 });
+    const both = createTestState([], { installations: [steamGame, epicGame], revision: 12 });
+    backend.emit('state-changed', both);
+    backend.emit('state-changed', { ...both, revision: 13 });
+    expect(backend.callsTo('auto_start')).toHaveLength(3);
+  });
+
+  it('says what the switch for Epic does, and why it cannot be used', () => {
+    const text = autoStartSource.replace(/\s+/g, ' ');
+    expect(text).toContain('Start with the game from');
+    expect(text).toContain('{{ starter.problem }}');
+    for (const html of [text, helpHtml.replace(/\s+/g, ' ')]) {
+      expect(html).toContain('version.dll');
+      expect(html).toContain('Nothing runs while you do not play');
+      expect(html).toContain('antivirus');
+    }
   });
 
   it('is offered on the Saves page and in Settings', () => {

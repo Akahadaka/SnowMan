@@ -202,15 +202,14 @@ chooses the last option. All are off by default; the Saves page and Settings off
 |---|---|---|---|
 | **Steam launch option** | Steam, offered first | The player pastes one line, which SnowMan shows with a Copy button, into the game's properties | The line runs through `cmd`, so that the game also starts when SnowMan was moved or removed |
 | **Start with Windows** | Anyone, offered last | Waits without a window for the game | One more program that always runs |
-| **Starter in the game folder** | Epic, later | A small DLL beside `SnowRunner.exe` that only starts SnowMan | See below |
+| **Starter in the game folder** | Epic, since iteration 23 | A small DLL beside `SnowRunner.exe` that only starts SnowMan | See below |
 
 - Such a session copies saves but has no mods: those must be in place before the game starts.
 - SnowMan finds out by itself which game runs, so a background start is told nothing and does not switch the
   active installation. It never opens a window by itself. One without a game to follow gives up after 10
   minutes, unless it was started with Windows.
 - The uninstaller removes the entry for starting with Windows. An update keeps the choice.
-- **The DLL is not in this iteration.** It needs checks in the real game first: which file name the game accepts, that
-  ReShade still works, and what Windows Defender says. Until then Epic players have Start with Windows.
+- **The starter DLL** has a spec of its own: [spec 23](spec-23-epic-starter.md).
 
 ## Where it goes in the code
 

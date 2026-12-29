@@ -1,5 +1,6 @@
 use super::*;
 use crate::analyse::PlanFile;
+use crate::game_starter::tests::older;
 use crate::pe::tests::write_library;
 
 const DINPUT: &[&str] = &["DirectInput8Create"];
@@ -624,4 +625,39 @@ fn real_loaders() {
         names(&world, &settled),
         ["Cargo: powrprof.dll", "Walk: dinput8.dll"]
     );
+}
+
+#[test]
+fn the_starter_of_snowman_counts_as_absent() {
+    let mut world = World::new();
+    fs::write(world.bin().join("version.dll"), older()).unwrap();
+    // Another library in the folder gets the mod's file too.
+    let write_other = |world: &World, function| {
+        let other = write_library(&[], &[("version.dll", &[function])], b"");
+        fs::write(world.bin().join("Other.dll"), other).unwrap();
+    };
+    write_other(&world, "VerQueryValueW");
+    world.add("Map", "dinput8.dll", &asi_loader(&[]), "");
+    world.add("Walk", "dinput8.dll", &walk(), WALK_README);
+    let settled = world.settle();
+    assert_eq!(
+        names(&world, &settled),
+        ["Map: dinput8.dll", "Walk: version.dll"]
+    );
+    assert_eq!(settled.notes.len(), 1);
+    assert!(settled.warnings.is_empty() && settled.conflicts.is_empty());
+    write_other(&world, "VerFindFileW");
+    let settled = world.settle();
+    assert_eq!(
+        names(&world, &settled),
+        ["Map: dinput8.dll", "Walk: winmm.dll"]
+    );
+
+    // A mod that brings the name itself.
+    let mut world = World::new();
+    fs::write(world.bin().join("version.dll"), older()).unwrap();
+    world.add("Cargo", "version.dll", &cargo(), CARGO_README);
+    let settled = world.settle();
+    assert_eq!(names(&world, &settled), ["Cargo: version.dll"]);
+    assert!(settled.notes.is_empty() && settled.warnings.is_empty());
 }

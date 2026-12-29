@@ -51,8 +51,8 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * the game), `shared` (started by opening a shared profile), `two` (Steam and Epic, Steam in use),
  * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
  * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored),
- * `recovering` (SnowMan was interrupted while it went back to a save), or `stuck` (the same, but it
- * cannot finish that).
+ * `recovering` (SnowMan was interrupted while it went back to a save), `stuck` (the same, but it
+ * cannot finish that), or `foreign` (as `two`, and the Epic game has a version.dll of its own).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -493,6 +493,8 @@ class FakeBackend implements BackendBridge {
     dismiss_save_notice: () => this.saves.dismiss(),
     auto_start: () => this.saves.getAutoStart(),
     start_with_windows: ({ enabled }) => this.saves.startWithWindows(enabled),
+    start_with_game: ({ installationId, isWanted }) =>
+      this.saves.startWithGame(installationId, isWanted),
   };
 
   private emit<N extends keyof BackendEvents>(name: N, payload: BackendEvents[N]): void {

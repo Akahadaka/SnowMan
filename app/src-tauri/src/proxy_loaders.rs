@@ -9,6 +9,7 @@ use crate::analyse::Target;
 use crate::archive::decode_text;
 use crate::deploy::DeployMod;
 use crate::game::PROCESS_NAME;
+use crate::game_starter::is_starter;
 use crate::pe::{self, Needs};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -414,13 +415,15 @@ pub fn settle(
         names.entry(loader.key()).or_default().push(loader);
     }
     let taken: HashSet<String> = taken.iter().chain(names.keys()).cloned().collect();
-    let is_free = |name: &str| !taken.contains(name) && !bin.join(name).exists();
+    // SnowMan's own starter makes way for a mod, as SnowMan runs during the session anyway.
+    let is_there = |path: &Path| path.exists() && !is_starter(path);
+    let is_free = |name: &str| !taken.contains(name) && !is_there(&bin.join(name));
 
     let mut groups = Vec::new();
     for (name, loaders) in names {
         let own_path = bin.join(&name);
-        let is_there = own_path.is_file();
-        if loaders.len() == 1 && !is_there {
+        let has_own = own_path.is_file() && is_there(&own_path);
+        if loaders.len() == 1 && !has_own {
             settled.loaders.extend(loaders);
             continue;
         }
@@ -431,7 +434,7 @@ pub fn settle(
         let mut group = Group {
             name,
             entries,
-            own: Program::read(&own_path).filter(|_| is_there),
+            own: Program::read(&own_path).filter(|_| has_own),
         };
         let is_occupied = group.own.is_some() && group.find_own().is_none();
         if group.entries.len() > 1 || is_occupied {
