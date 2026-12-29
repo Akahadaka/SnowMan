@@ -58,9 +58,18 @@ What you undo is kept as a copy too, marked **Undone**, so you can change your m
   save had not visited yet, and SnowMan removes it again.
 - This is about saves on this PC. What going back does for guests in co-op is unknown.
 
-If you start the game from Steam instead of from SnowMan, SnowMan can start along with it, without a window, and quit after
-the game. See **Copy saves whenever you play** on the Saves page: one line to paste into Steam, or a switch
-for starting with Windows. Both are off unless you choose them. Such a session has no mods.
+If you start the game from Steam or Epic instead of from SnowMan, SnowMan can start along with it, without a window, and
+quit after the game. Such a session has no mods. See **Copy saves whenever you play** on the Saves page. Everything there
+is off unless you choose it:
+
+- **Steam:** one line to paste into the game's launch options.
+- **Epic:** the switch **Start with the game from Epic**. It puts a small file (`version.dll`) into the game's folder, with a
+  text file (`snowman-starter.txt`) that says where SnowMan is. All it does is start SnowMan together with the game. Nothing
+  runs while you do not play. Switching it off removes both files, and so does uninstalling SnowMan. Close the game before
+  you use the switch. An antivirus program may ask about the file, because it runs as part of the game. If the folder
+  already has a `version.dll` from somebody else, SnowMan leaves that alone and the switch cannot be used.
+- **Any store:** the switch **Start with Windows**. SnowMan then always runs and waits for the game. You do not need it if
+  you use one of the other two.
 
 ## The game on both Steam and Epic
 

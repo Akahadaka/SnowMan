@@ -429,11 +429,23 @@ export interface SavesStatus {
   notice: SaveNotice | null;
 }
 
+/** A small file in the folder of a game from Epic, which starts SnowMan together with that game. */
+export interface EpicStarter {
+  installationId: string;
+  /** As in `Installation`. */
+  name: string;
+  isOn: boolean;
+  /** Why the switch cannot be used, for the player. Empty if it can. */
+  problem: string;
+}
+
 /** Ways to have SnowMan copy saves also when the player starts the game elsewhere. */
 export interface AutoStart {
   /** The line for Steam's launch options. Empty if no installation is from Steam. */
   steamLaunchOption: string;
   isStartedWithWindows: boolean;
+  /** One for each installation from Epic. */
+  epicStarters: EpicStarter[];
 }
 
 /** Command name → [arguments, result]. Failures reject with a readable string. */
@@ -517,6 +529,8 @@ export interface Commands {
   dismiss_save_notice: [void, SavesStatus];
   auto_start: [void, AutoStart];
   start_with_windows: [{ enabled: boolean }, AutoStart];
+  /** Only for installations from Epic. */
+  start_with_game: [{ installationId: string; isWanted: boolean }, AutoStart];
 }
 
 /** Events the backend emits. */

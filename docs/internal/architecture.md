@@ -25,6 +25,7 @@ change both together.
 | `save_list.rs` | What the Saves page shows of each copy |
 | `save_watch.rs` | The part of `App` that connects saves with games and sessions |
 | `unattended.rs` | When SnowMan without a window may quit; starting with the game or Windows |
+| `game_starter.rs`, `starter/starter.rs` | Has the game from Epic start SnowMan: puts the DLL in place, and the DLL itself |
 | `data_lock.rs` | Only one SnowMan uses the data folder |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 
@@ -119,6 +120,22 @@ a SnowMan that runs as administrator, and two of them would delete each other's 
 The file `start-with-windows` in the data folder holds the player's wish. The setup runs the old uninstaller during an
 update, which removes the entry in Windows, so SnowMan writes it again at its next start.
 
+## Starting with the game from Epic
+
+The design and its reasons are in [spec 23](../../plan/spec-23-epic-starter.md). In short:
+
+- `build.rs` compiles `starter/starter.rs` into a `version.dll`, and `game_starter.rs` contains the result. It is not part of the
+  crate, so `cargo fmt` and Clippy do not look at it: run `rustfmt --edition 2021 starter/starter.rs`.
+- Whether the switch is on is read from the disk. A starter is recognised by its export `SnowManStarter`, so that name must
+  never change. Any other `version.dll` is left alone.
+- **The DLL runs inside the game.** Loading a library or starting a program in `DllMain` can hang the game, and so can holding
+  a lock while loading one.
+- `App::require_closed` guards every change of these files. `App::edit_installation` takes the starter out when a folder is no longer
+  listed as a game from Epic, because no switch would show it any more. Every change of an installation's store or folder,
+  and its removal, has to go through it.
+- During a modded session a mod can have the place of `version.dll`. The text file beside it then tells that the switch is on.
+- The uninstaller runs `SnowMan.exe --remove-starters`, which needs neither a window nor the data lock.
+
 ## Finding the game
 
 `game::detect` lists every installation it finds, and checks the files on disk before it does.
@@ -200,7 +217,7 @@ never white while WebView2 loads. Its colours must equal `base-100` in `tailwind
 
 ```sh
 cd app
-npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering|stuck
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering|stuck|foreign
 npx tauri dev              # the real app
 npm test && npm run lint && npm run format:check
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings

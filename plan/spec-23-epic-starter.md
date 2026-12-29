@@ -26,28 +26,34 @@ Tested with the real Epic game on 2026-12-28 (`starter-dll` in the planning repo
   In `SnowRunner.exe` it starts the program named in `snowman-starter.txt` beside it, with `--background`, and does nothing
   else. It does so in a thread, because Windows forbids starting programs while it loads a DLL. If the text or the
   program is missing, the game starts as usual.
+- It holds no lock while it loads the original: another library may ask for a version while Windows loads it, and the game
+  would then hang.
 - **Building:** `build.rs` compiles it with the same compiler into one file without dependencies, and SnowMan contains
   it. There is nothing extra to install, sign or ship.
 - **Recognising it:** the DLL exports `SnowManStarter`. Any other `version.dll` is somebody else's, and is never replaced
   or deleted by the switch. SnowMan says so instead.
 - **The switch** is off by default, one for each installation from Epic, under **Copy saves whenever you play**. What is on
-  is read from the disk, not stored.
-- While that game runs or has a mod session, the switch is refused: "Close the game first."
+  is read from the disk, not stored. While a mod has the place of `version.dll`, the text file says whether it is on.
+- While that game runs or has a mod session, the switch is refused. If it runs, the message is "Close the game first."
+- **Leaving the list:** if an installation is removed, or gets another store or folder, SnowMan first removes the starter from the
+  old folder, because no switch would show it any more. If that is not possible, for example because the game runs, the
+  change is refused.
 - **Renewing:** at its start SnowMan replaces an older starter of its own, and corrects the path if the program it names no longer
   exists. Not while the game runs or a session is open.
 - **Mods:** a mod may bring a `version.dll`, or a loader that is moved to that name (spec 22). The starter then counts as absent: the
   mod's file replaces it for the session, and restoring puts it back. SnowMan runs during such a session anyway.
-- **Uninstalling** SnowMan removes its starters. An update keeps them.
+- **Uninstalling** SnowMan removes its starters, but not one that starts another SnowMan that still exists. An update keeps them.
 - SnowMan starts the game itself: the starter then starts a second SnowMan, which finds the first and ends. No window opens.
 - For Steam nothing changes: it has the launch option, and `version.dll` was never tried there.
 
 ## Acceptance criteria and tests
 
 - **AC-01** The built DLL has all functions of Windows' `version.dll`, and `SnowManStarter`. A program that uses `version.dll` gets
-  the right answers through it (test with a real process).
+  the right answers through it (test with a real process). It does not hang if another library asks at the same time.
 - **AC-02** A program called `SnowRunner.exe` starts the named program once, with `--background`. One with another name does not. A
   missing text or program does no harm.
-- **AC-03** The switch puts two files in and takes exactly these out. A foreign `version.dll` is never touched.
+- **AC-03** The switch puts two files in and takes exactly these out. A foreign `version.dll` is never touched. They
+  also go when the installation is removed, or gets another store or folder.
 - **AC-04** Refused while the game runs or during its session. A game folder that cannot be written gives a clear message.
 - **AC-05** Renewing: an older starter and a dead path are corrected, a living path of another SnowMan is left alone.
 - **AC-06** A modded session with a mod that brings `version.dll`, and one whose loader is moved: the mod works, and the starter is there again

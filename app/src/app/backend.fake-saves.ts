@@ -204,6 +204,8 @@ export class FakeSaves {
   /** The one that the last save was put back in. */
   private doneFolder: SaveFolder | null = null;
   private isStartedWithWindows = false;
+  /** The ids of the games from Epic that start SnowMan. */
+  private readonly starters = new Set<string>();
   private wasIdle = true;
   private growth: ReturnType<typeof setInterval> | undefined;
 
@@ -335,17 +337,51 @@ export class FakeSaves {
   }
 
   getAutoStart(): AutoStart {
-    const hasSteam = this.getState().installations.some((game) => game.store === 'steam');
+    const { installations } = this.getState();
+    const hasSteam = installations.some((game) => game.store === 'steam');
     return {
       steamLaunchOption: hasSteam
         ? 'cmd /c (if exist "C:\\Users\\driver\\AppData\\Local\\SnowMan\\SnowMan.exe" start "" "C:\\Users\\driver\\AppData\\Local\\SnowMan\\SnowMan.exe" --background) & %command%'
         : '',
       isStartedWithWindows: this.isStartedWithWindows,
+      epicStarters: installations
+        .filter((game) => game.store === 'epic')
+        .map(({ id, name }) => ({
+          installationId: id,
+          name,
+          isOn: this.starters.has(id),
+          problem:
+            this.scenario === 'foreign'
+              ? 'The game’s folder already has a version.dll that is not from SnowMan.'
+              : '',
+        })),
     };
   }
 
   startWithWindows(isEnabled: boolean): AutoStart {
     this.isStartedWithWindows = isEnabled;
+    return this.getAutoStart();
+  }
+
+  startWithGame(installationId: string, isWanted: boolean): AutoStart {
+    const starter = this.getAutoStart().epicStarters.find(
+      (entry) => entry.installationId === installationId,
+    );
+    if (!starter) {
+      throw 'This game is not from Epic.';
+    }
+    if (starter.problem) {
+      throw starter.problem;
+    }
+    const { phase, game } = this.getState().session;
+    if (phase !== 'idle' && game === starter.name) {
+      throw 'Close the game first.';
+    }
+    if (isWanted) {
+      this.starters.add(installationId);
+    } else {
+      this.starters.delete(installationId);
+    }
     return this.getAutoStart();
   }
 

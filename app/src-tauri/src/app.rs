@@ -7,6 +7,7 @@ use crate::deploy::{self, DeployMod, InUse, JournalGame, Places, Prepared};
 use crate::error::{Context, Result};
 use crate::game::{self, Computer, GameFolders};
 use crate::game_index::{self, GameIndex};
+use crate::game_starter;
 use crate::installations::{
     find_profile_file, is_inside, is_store_shared, name_of, phrase_of, store_name,
     SavedInstallation,
@@ -14,10 +15,10 @@ use crate::installations::{
 use crate::library::{read_profile_code, version_folder, Library, Reach, SharedMod, SharedOutcome};
 use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
-    AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
-    ImportResult, Installation, LaunchMode, LibraryMod, LogFile, LogText, ModDetails, ModVersion,
-    ModVersions, Profile, SavesStatus, Session, SessionPhase, Settings, SharedModPreview,
-    SharedModStatus, SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
+    AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, EpicStarter, GameUpdate,
+    ImportFailure, ImportResult, Installation, LaunchMode, LibraryMod, LogFile, LogText,
+    ModDetails, ModVersion, ModVersions, Profile, SavesStatus, Session, SessionPhase, Settings,
+    SharedModPreview, SharedModStatus, SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
 use crate::secrets::{self, Secret};
@@ -542,7 +543,8 @@ impl App {
     pub fn update_settings(&self, settings: Settings) -> Result<AppState> {
         let _files = lock(&self.files);
         self.require_idle()?;
-        self.edit(|l| l.change_settings(settings))?;
+        let active = lock(&self.library).active_installation.clone();
+        self.edit_installation(&active, |l| l.change_settings(settings.clone()))?;
         self.fill_in_profile_file()?;
         Ok(self.state())
     }
@@ -585,21 +587,44 @@ impl App {
         Ok(self.state())
     }
 
-    /// Follows a game that the player has moved. Changes no file of any game.
+    /// Follows a game that the player has moved. Changes no file of any game, except for the starter.
     pub fn change_installation_folder(&self, id: &str, install_path: &str) -> Result<AppState> {
         let install_path = game::text(Some(PathBuf::from(install_path.trim())));
         let _files = lock(&self.files);
         self.require_idle()?;
-        self.edit(|l| l.change_folder(id, &install_path))?;
+        self.edit_installation(id, |l| l.change_folder(id, &install_path))?;
         self.fill_in_profile_file()?;
         Ok(self.state())
     }
 
-    /// Takes an installation out of the list. Changes no file of any game.
+    /// Takes an installation out of the list. Changes no file of any game, except for the starter.
     pub fn remove_installation(&self, id: &str) -> Result<AppState> {
         let _files = lock(&self.files);
         self.require_idle()?;
-        self.edit(|l| l.remove_installation(id))
+        self.edit_installation(id, |l| l.remove_installation(id))
+    }
+
+    /// Changes an installation. If its folder is then no longer that of a game from Epic, SnowMan's starter
+    /// is removed from it first: nothing could switch that off any more. The caller holds `files`.
+    fn edit_installation(
+        &self,
+        id: &str,
+        change: impl Fn(&mut Library) -> Result<()>,
+    ) -> Result<AppState> {
+        let mut next = lock(&self.library).clone();
+        let item = next.installation(id).cloned();
+        change(&mut next)?;
+        if let Some(item) = item {
+            let keeps_switch = next.installations.iter().any(|i| {
+                i.store == StoreId::Epic && game::is_same_game(&i.install_path, &item.install_path)
+            });
+            let bin = game::folders(&item.install_path).map(|f| f.bin);
+            if let Some(bin) = bin.ok().filter(|b| !keeps_switch && game_starter::is_in(b)) {
+                self.require_closed(&item)?;
+                game_starter::take_out(&bin)?;
+            }
+        }
+        self.edit(change)
     }
 
     /// The game makes its profile file when it first runs, which can be after SnowMan found it.
@@ -618,6 +643,99 @@ impl App {
             Ok(())
         })
         .map(|_| ())
+    }
+
+    // ----- starting with the game from Epic
+
+    /// The switches for the games from Epic, as they are on the disk.
+    pub fn epic_starters(&self) -> Vec<EpicStarter> {
+        let list = lock(&self.library).installations.clone();
+        list.iter()
+            .filter(|item| item.store == StoreId::Epic)
+            .map(|item| {
+                let (is_on, problem) = match game::folders(&item.install_path) {
+                    // A mod can have its place until the game is restored.
+                    Ok(folders) if self.has_session_of(item) => {
+                        (game_starter::has_text(&folders.bin), String::new())
+                    }
+                    Ok(folders) => (
+                        game_starter::is_in(&folders.bin),
+                        game_starter::find_problem(&folders.bin).into(),
+                    ),
+                    Err(problem) => (false, problem),
+                };
+                EpicStarter {
+                    installation_id: item.id.clone(),
+                    name: name_of(&list, item.store, &item.install_path),
+                    is_on,
+                    problem,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether an installation has a session that is not over, or still has to be restored.
+    fn has_session_of(&self, item: &SavedInstallation) -> bool {
+        if self.require_idle().is_ok() {
+            return false;
+        }
+        let path = self.game_of_session().settings.install_path;
+        // Without a name it can be any.
+        path.is_empty() || game::is_same_folder(&path, &item.install_path)
+    }
+
+    /// The caller holds `files`, so that no session begins meanwhile.
+    fn require_closed(&self, item: &SavedInstallation) -> Result<()> {
+        let is_it = |program: &Option<PathBuf>| {
+            let is_inside = |program| is_inside(program, &item.install_path);
+            program.as_deref().is_none_or(is_inside)
+        };
+        if (self.computer.running)().iter().any(is_it) {
+            return Err("Close the game first.".into());
+        }
+        if self.has_session_of(item) {
+            return self.require_idle();
+        }
+        Ok(())
+    }
+
+    /// Switches on or off that a game from Epic starts SnowMan, which is `program`.
+    pub fn start_with_game(&self, id: &str, is_wanted: bool, program: &Path) -> Result<()> {
+        let _files = lock(&self.files);
+        let item = lock(&self.library).installation(id).cloned();
+        let item = item.ok_or("That installation is no longer in the list.")?;
+        if item.store != StoreId::Epic {
+            return Err("This game is not from Epic.".into());
+        }
+        self.require_closed(&item)?;
+        let bin = game::folders(&item.install_path)?.bin;
+        if is_wanted {
+            game_starter::put_in(&bin, program)?;
+        } else {
+            game_starter::take_out(&bin)?;
+        }
+        let what = if is_wanted { "now" } else { "no longer" };
+        self.log(&format!(
+            "The game in {} {what} starts SnowMan",
+            item.install_path
+        ));
+        Ok(())
+    }
+
+    /// Brings the starters up to date after a new version of SnowMan, or a move of its `program`.
+    pub fn renew_starters(&self, program: &Path) {
+        let _files = lock(&self.files);
+        let list = lock(&self.library).installations.clone();
+        for item in list.iter().filter(|i| self.require_closed(i).is_ok()) {
+            let Ok(folders) = game::folders(&item.install_path) else {
+                continue;
+            };
+            match game_starter::renew(&folders.bin, program) {
+                Ok(true) => self.log(&format!("Renewed the starter in {}", item.install_path)),
+                Ok(false) => {}
+                Err(error) => self.log(&error),
+            }
+        }
     }
 
     // ----- the session

@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 pub const BACKGROUND: &str = "--background";
 /// Has it wait for the next game too, for as long as Windows runs.
 pub const STAY: &str = "--stay";
+/// Removes what starts SnowMan from the games' folders, and does nothing else. For the uninstaller, see
+/// `installer-hooks.nsh`.
+const REMOVE_STARTERS: &str = "--remove-starters";
 /// How long a start without a window waits for a game. Steam can update the game first.
 const WAIT_FOR_GAME: Duration = Duration::from_secs(600);
 
@@ -16,6 +19,7 @@ const WAIT_FOR_GAME: Duration = Duration::from_secs(600);
 pub struct Arguments {
     pub is_background: bool,
     pub must_stay: bool,
+    pub must_remove_starters: bool,
     /// Profile files to open.
     pub files: Vec<PathBuf>,
 }
@@ -28,6 +32,7 @@ impl Arguments {
             match argument.to_str() {
                 Some(BACKGROUND) => read.is_background = true,
                 Some(STAY) => read.must_stay = true,
+                Some(REMOVE_STARTERS) => read.must_remove_starters = true,
                 // One that a later version knows.
                 Some(text) if text.starts_with("--") => {}
                 _ => read.files.push(argument),
@@ -240,6 +245,7 @@ mod tests {
         assert!(both.is_background && !both.must_stay);
         assert_eq!(both.files, [PathBuf::from("C:\\Co-op.snowman")]);
         assert!(read(&["--background", "--stay"]).must_stay);
+        assert!(!both.must_remove_starters && read(&["--remove-starters"]).must_remove_starters);
     }
 
     #[test]

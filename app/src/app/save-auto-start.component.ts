@@ -44,6 +44,36 @@ import { SavesStore } from './saves.store';
         </div>
       </div>
     }
+    @if (saves.autoStart()?.epicStarters; as starters) {
+      @for (starter of starters; track starter.installationId) {
+        <label class="flex items-start gap-3" [class.cursor-pointer]="!starter.problem">
+          <input
+            #withGame
+            type="checkbox"
+            role="switch"
+            class="toggle toggle-primary toggle-sm mt-0.5 shrink-0"
+            [checked]="starter.isOn"
+            [disabled]="!!starter.problem"
+            (change)="toggleGame(starter.installationId, withGame)"
+          />
+          <span class="min-w-0 break-words">
+            <span class="font-semibold"
+              >Start with the game from {{ starters.length > 1 ? starter.name : 'Epic' }}</span
+            >
+            @if (starter.problem) {
+              <span class="block text-sm font-semibold">{{ starter.problem }}</span>
+            }
+            @if ($first) {
+              <span class="block text-sm text-base-content/80">
+                Puts a small file (version.dll) into the game’s folder, which starts SnowMan without
+                a window whenever the game starts. Nothing runs while you do not play. Switching it
+                off removes the file. An antivirus program may ask about it.
+              </span>
+            }
+          </span>
+        </label>
+      }
+    }
     <label class="flex cursor-pointer items-start gap-3">
       <input
         #withWindows
@@ -83,10 +113,18 @@ export class SaveAutoStartComponent implements OnInit {
     }
   }
 
-  /** The switch follows the store, so a refused change never leaves it showing the wrong state. */
+  protected async toggleGame(installationId: string, checkbox: HTMLInputElement): Promise<void> {
+    await this.saves.setStartWithGame(installationId, this.takeChoice(checkbox));
+  }
+
   protected async toggleWindows(checkbox: HTMLInputElement): Promise<void> {
+    await this.saves.setStartWithWindows(this.takeChoice(checkbox));
+  }
+
+  /** The switch follows the store, so a refused change never leaves it showing the wrong state. */
+  private takeChoice(checkbox: HTMLInputElement): boolean {
     const isOn = checkbox.checked;
     checkbox.checked = !isOn;
-    await this.saves.setStartWithWindows(isOn);
+    return isOn;
   }
 }

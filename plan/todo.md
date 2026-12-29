@@ -11,9 +11,8 @@ Nothing open. (Steam library folders are scanned since iteration 13.)
 
 ## Save Management
 
-- **Start with the game from Epic**
-  A small DLL beside `SnowRunner.exe` that only starts SnowMan. Needs checks in the real game first, see section 8 of
-  spec 14.
+- ~~**Start with the game from Epic**~~
+  Built in iteration 23, see `plan/spec-23-epic-starter.md`.
   _Raised during Iteration 14._
 
 ## mod.io Metadata and Updates

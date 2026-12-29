@@ -9,6 +9,7 @@ mod deploy;
 mod error;
 mod game;
 mod game_index;
+mod game_starter;
 mod installations;
 mod library;
 mod logs;
@@ -36,7 +37,7 @@ use model::{
     LogFile, LogText, ModDetails, ModVersions, SaveList, SavesStatus, Settings,
     SharedProfilePreview, StoreId,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::window::Color;
@@ -465,6 +466,7 @@ fn describe_auto_start(app: &App) -> Result<AutoStart> {
             String::new()
         },
         is_started_with_windows: WindowsStart::new(&app.data).is_on(),
+        epic_starters: app.epic_starters(),
     })
 }
 
@@ -488,6 +490,20 @@ async fn start_with_windows(
     let mut watchman = watchman.lock().unwrap_or_else(PoisonError::into_inner);
     watchman.set_stay(enabled);
     Ok(described)
+}
+
+/// For an installation from Epic: whether the game starts SnowMan, wherever the player starts it.
+#[tauri::command]
+async fn start_with_game(
+    app: Shared<'_>,
+    installation_id: String,
+    is_wanted: bool,
+) -> Result<AutoStart> {
+    background(&app, move |a| {
+        a.start_with_game(&installation_id, is_wanted, &own_program()?)?;
+        describe_auto_start(a)
+    })
+    .await
 }
 
 /// Brings the window to the front, or makes one if SnowMan runs without.
@@ -616,8 +632,32 @@ fn create_app(handle: &tauri::AppHandle, data: PathBuf) -> Result<Arc<App>> {
     .map(Arc::new)
 }
 
+/// What the uninstaller asks for. It needs neither a window nor the data for itself, so it works beside a
+/// SnowMan that runs.
+fn remove_starters(identifier: &str) -> Result<()> {
+    let program = own_program()?;
+    let user = std::env::var_os("APPDATA").map(|folder| PathBuf::from(folder).join(identifier));
+    let mut folders = sandbox()
+        .or(user)
+        .map_or(Vec::new(), |data| game_starter::list_folders(&data));
+    // The list is missing if another user uninstalls. A sandbox never touches the real games by itself.
+    if sandbox().is_none() {
+        let found = game::detect(Path::new(""));
+        folders.extend(found.into_iter().map(|game| game.install_path));
+    }
+    game_starter::remove_all(&folders, &program);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    let arguments = Arguments::read(std::env::args_os().skip(1).map(PathBuf::from));
+    if arguments.must_remove_starters {
+        // The uninstaller goes on whatever happens.
+        let _ = remove_starters(&context.config().identifier);
+        return;
+    }
     tauri::Builder::default()
         // Two copies would both try to change the game.
         .plugin(tauri_plugin_single_instance::init(
@@ -639,8 +679,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|tauri| {
-            let arguments = Arguments::read(std::env::args_os().skip(1).map(PathBuf::from));
+        .setup(move |tauri| {
             let data = data_folder(tauri.handle())?;
             // Usually another SnowMan was found before this. It cannot be if it runs as administrator.
             let Some(lock) = DataLock::take(&data, QUITTING)? else {
@@ -675,6 +714,10 @@ pub fn run() {
                     app.log(&error);
                 }
                 app.finish_interrupted_session();
+                match own_program() {
+                    Ok(program) => app.renew_starters(&program),
+                    Err(error) => app.log(&error),
+                }
                 app.clean_up();
                 app.renew_old_plans();
             });
@@ -740,9 +783,10 @@ pub fn run() {
             delete_save_copy,
             dismiss_save_notice,
             auto_start,
-            start_with_windows
+            start_with_windows,
+            start_with_game
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("SnowMan could not be started")
         .run(|handle, event| {
             // The last window was closed. A code means that SnowMan itself wants to quit.

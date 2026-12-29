@@ -202,7 +202,7 @@ chooses the last option. All are off by default; the Saves page and Settings off
 |---|---|---|---|
 | **Steam launch option** | Steam, offered first | The player pastes one line, which SnowMan shows with a Copy button, into the game's properties | The line runs through `cmd`, so that the game also starts when SnowMan was moved or removed |
 | **Start with Windows** | Anyone, offered last | Waits without a window for the game | One more program that always runs |
-| **Starter in the game folder** | Epic, later | A small DLL beside `SnowRunner.exe` that only starts SnowMan | See below |
+| **Starter in the game folder** | Epic, since iteration 23 | A small DLL beside `SnowRunner.exe` that only starts SnowMan | See below |
 
 - Such a session copies saves but has no mods: those must be in place before the game starts.
 - SnowMan finds out by itself which game runs, so a background start is told nothing and does not switch the
