@@ -761,6 +761,29 @@ fn names_in_any_script_get_their_own_key() {
 }
 
 #[test]
+fn the_name_of_a_download_from_nexus_loses_its_technical_end() {
+    for (file, name) in [
+        // As downloaded on 2026-12-29.
+        (
+            "SnowRunnerRadio V1.4.1 85 1.4.1 2026-12-11T17-03Z LA4yIQRdb.zip",
+            "SnowRunnerRadio V1.4.1",
+        ),
+        (
+            "Boots 2 Go 91 0.45-beta 2026-12-27T22-40Z aB3_x-9Qz (1).7z",
+            "Boots 2 Go 0.45-beta",
+        ),
+        (
+            "Radio 85 the best one 2026-12-11T17-03Z LA4yIQRdb.zip",
+            "Radio 85 the best one",
+        ),
+        ("Truck 85 1.4.1.zip", "Truck 85 1.4.1"),
+        ("Map 2026-12-11.zip", "Map 2026-12-11"),
+    ] {
+        assert_eq!(local_name(Path::new(file)).unwrap(), name, "{file}");
+    }
+}
+
+#[test]
 fn a_second_file_of_the_same_name_does_not_replace_the_first() {
     let w = world();
     let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);

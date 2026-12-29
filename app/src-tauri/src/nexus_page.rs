@@ -1,8 +1,10 @@
 //! Addresses of mods on Nexus Mods. SnowMan only opens these pages in the browser; it never contacts
-//! Nexus itself.
+//! Nexus itself. Also tidies the names of files that come from there.
 
 use crate::error::Result;
+use regex::Regex;
 use reqwest::Url;
+use std::sync::LazyLock;
 
 const PAGES: &str = "https://www.nexusmods.com/snowrunner/mods/";
 
@@ -34,6 +36,24 @@ fn number(address: &Url) -> Option<u32> {
     let is_number = digits.chars().all(|c| c.is_ascii_digit());
     let number: u32 = digits.parse().ok().filter(|_| is_number)?;
     (number > 0).then_some(number)
+}
+
+/// The number of the mod, its version, the time and a code, and what a browser adds to a second download.
+/// A version with spaces cannot be told from the name, so it stays with the number.
+static DOWNLOAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(.+?)(?: \d+ (\S+))? \d{4}-\d\d-\d\dT\d\d-\d\dZ [A-Za-z0-9_-]+(?: \(\d+\))?$")
+        .expect("valid pattern")
+});
+
+/// Only the name and version of a file that Nexus named, and any other name as it is.
+pub fn tidy_file_name(name: &str) -> String {
+    let Some(parts) = DOWNLOAD.captures(name) else {
+        return name.to_string();
+    };
+    match parts.get(2).map(|version| version.as_str()) {
+        Some(version) if !parts[1].contains(version) => format!("{} {version}", &parts[1]),
+        _ => parts[1].to_string(),
+    }
 }
 
 #[cfg(test)]

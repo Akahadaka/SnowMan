@@ -39,7 +39,7 @@ in 3 to 6 months: 21 of the 45 were added since late September 2026.
 - **The page is a note, not an identity.** One page can offer a main file, extras and old versions, so
   two mods may have the same page. SnowMan never replaces a mod because the pages match; it only
   suggests it.
-- **No guessing from file names.** Nexus changed how it names downloads, and the names can be edited.
+- **No guessing of pages from file names.** Nexus changed how it names downloads, and the names can be edited.
 
 ### Importing
 
@@ -298,14 +298,21 @@ Built in the three steps above. All criteria that can be tested without Nexus an
 - The warning about ReShade asks the code that settles loaders in a session, as a newer own ReShade stays in place.
 - A shared mod with neither page nor checksum can never be recognised. SnowMan says so, instead of advising to import
   the code again.
-- **Not done (AC-13):** no mod from Nexus was imported, as downloading needs an account, and no add-on ran in the real
-  game. The file lists in the tests are those that Nexus shows for the three mods.
+- Complete sessions ran in the real app with a stand-in for the game (`e2e/session.mjs` in the planning repo): SnowRunner
+  Radio from Nexus (put in place, but the stand-in does not run it), a small add-on made for the test, and both
+  builds of ReShade 6.9.1. ReShade's log agreed with every
+  warning: the normal build skipped the add-on, the full one loaded it. All files were put back.
+- That download showed how Nexus names files now (`<name> <mod> <version> <time>Z <code>.zip`). SnowMan leaves the
+  technical end out of the mod's name.
+- **Not done (AC-13):** no add-on from Nexus was tried, and none of this ran in the real game.
+  The file lists in the tests are those that Nexus shows for the three mods.
 - The advice about files to fetch is above the list of mods in the import dialog, not above its button: below the list
   it was out of sight.
 
 ## Still to check by hand
 
-- The forms of a mod's address in a browser, as Nexus refuses automated visits. Search results also
+- A mod's address in a browser is `https://www.nexusmods.com/snowrunner/mods/85` (seen 2026-12-29). Search results also
   mention a short form, `nexusmods.com/mods/<text>`. If players get to see that one, accept it as well.
-- That the game loads paks which the account is not subscribed to (open since spec 13). It decides
+- The game loads a mod.io pak that the account is not subscribed to: the GXO Car on Epic, 2026-12-28. Still open: whether it
+  also loads one under a folder number that mod.io does not know, as imported files get. It decides
   whether `.pak` imports, and with them step 1, are worth anything.

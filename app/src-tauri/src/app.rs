@@ -3088,6 +3088,7 @@ fn local_name(source: &Path) -> Result<String> {
         text(source.file_stem())
     }
     .ok_or("Choose a mod archive or folder.")?;
+    let name = nexus_page::tidy_file_name(&name);
     if GENERIC.contains(&name.to_lowercase().as_str()) {
         if let Some(parent) = text(source.parent().and_then(Path::file_name)) {
             return Ok(format!("{parent} - {name}"));
