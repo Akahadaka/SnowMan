@@ -1,0 +1,7 @@
+[
+  { "name": "app_opened", "start_mode": "window", "stores": "both", "mod_count": "6_20" },
+  { "name": "mod_installed", "mod_source": "modio", "outcome": "ok" },
+  { "name": "game_started", "store": "steam", "mods": "with", "outcome": "ok" },
+  { "name": "save_restored", "outcome": "failed" },
+  { "name": "problem_met", "area": "restore_game" }
+]
