@@ -135,7 +135,14 @@ fn knows_whose_log_it_is() {
 #[test]
 fn lists_the_kept_reshade_log_until_there_is_a_new_one() {
     let w = world();
-    let kept = w.put("data/reshade/ReShade.log", "kept");
+    w.bin("SnowRunner.exe");
+    let bin = w.places.bin.as_ref().unwrap();
+    let kept = kept_reshade_log(&w.places.data, bin);
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, "kept").unwrap();
+    let other = kept_reshade_log(&w.places.data, &w.dir.path().join("other/Sources/Bin"));
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(other, "of another installation").unwrap();
     let find = || -> Vec<LogFile> {
         let logs = w.list(&[]).into_iter();
         logs.filter(|l| l.name == "ReShade.log").collect()

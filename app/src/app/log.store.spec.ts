@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { AppStateStore } from './app-state.store';
 import { TestBridge, createStore, deferred } from './backend.test-bridge';
+import { createTestState, epicGame, steamGame } from './backend.test-data';
 import type { LogFile, LogText } from './backend.types';
 import { LogStore } from './log.store';
 
@@ -18,7 +20,12 @@ function setUp(files: LogFile[]) {
   const backend = new TestBridge()
     .on('list_logs', () => [...files])
     .on('read_log', ({ id }: { id: string }) => text(`text of ${id}`));
-  return { backend, ...createStore(LogStore, backend) };
+  const app = createStore(AppStateStore, backend).store;
+  return {
+    app,
+    backend,
+    ...createStore(LogStore, backend, [{ provide: AppStateStore, useValue: app }]),
+  };
 }
 
 describe('LogStore', () => {
@@ -110,6 +117,29 @@ describe('LogStore', () => {
     await store.refresh();
     expect(store.selected()?.id).toBe('kept');
     expect(store.content()?.text).toBe('text of kept');
+  });
+
+  it('does not take the log of another game for one that has moved', async () => {
+    const files = [file('steam', { name: 'WalkMode.log' }), file('own', { source: 'snowman' })];
+    const { app, backend, store } = setUp(files);
+    const both = createTestState([], { installations: [steamGame, epicGame], revision: 1 });
+    backend.on('get_state', () => both);
+    await app.load();
+    await store.refresh();
+    await store.select('steam');
+    expect(store.game()).toBe('the Steam game');
+
+    backend.emit('state-changed', {
+      ...both,
+      activeInstallationId: epicGame.id,
+      session: { ...both.session, game: epicGame.name, phrase: epicGame.phrase },
+      revision: 2,
+    });
+    files[0] = file('epic', { name: 'WalkMode.log' });
+    files[1] = file('own', { source: 'snowman', modified: 900 });
+    await store.refresh();
+    expect(store.game()).toBe('the Epic game');
+    expect(store.selected()?.id).toBe('own');
   });
 
   it('keeps the numbers of lines when the beginning of a long log drops out', async () => {

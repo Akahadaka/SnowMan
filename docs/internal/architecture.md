@@ -9,6 +9,7 @@ change both together.
 | `lib.rs` | Tauri commands, one instance only, no exit during a modded session |
 | `app.rs` | Ties the rest together; testable without a window |
 | `library.rs` | Settings, profiles, mods, profile codes (`state.json`) |
+| `installations.rs` | The list of installations: merging what is found, switching, names |
 | `game.rs`, `game_index.rs` | Finds the game, sees Steam's updates of it, and lists what its paks contain |
 | `archive.rs` | Unpacks untrusted zip, RAR and 7z files |
 | `analyse.rs` | Chooses the install strategy from the files alone |
@@ -50,6 +51,30 @@ so nobody has to reinstall anything.
    the one SnowMan wrote. Other loose files are always put back, as the game may write to them.
 5. The journal is deleted last. If it exists at start-up, the session is restored first.
 
+## Two installations
+
+The rules and their reasons are in [spec 16](../../plan/spec-16-two-installations.md). In short:
+
+- `Library::installations` is the truth. `Library::settings` is the view of the active one together with the global
+  settings. It is refreshed after each change, and written to `state.json` so that an older SnowMan can read the file.
+- A session belongs to one installation from start to end. `App::begin_session` copies its settings into a
+  `SessionGame`; nothing in a session asks which installation is active. The journal names the store and folder too.
+- `game::running_games` gives the path of every `SnowRunner.exe`. It uses `QueryFullProcessImageNameW`, because the usual
+  ways give nothing for a game that runs as administrator. A game counts as *another* one only if its path is certainly in
+  another listed installation. `phrase_of` is the one place that makes names for messages ("the Steam game"). Everything else counts as the session's own, which only makes SnowMan wait longer.
+- Both stores use the same Mods folder. `deploy::restore` is told what other running games use (`InUse`) and leaves those
+  steps in the journal. The session is then in the phase `Waiting`, and `App::finish_waiting` ends it when no SnowRunner
+  runs. Every way of ending a session has to lead there, or the phase never ends.
+- `App` gets what it knows about the computer through `game::Computer`, so tests never see the real games.
+
+Plans belong to a state of the game. `game_index::version_of` (sizes and dates) is cheap and tells the polling thread that
+something changed. `game_index::content_of` (names, sizes and checksums from the directories of the paks) is what plans
+are stamped with. Steam and Epic have the same content, so switching analyses nothing again. While a pak cannot be opened,
+no existing plan is replaced, because an incomplete look could switch mods off. A mod installed then is stamped
+`incomplete` and analysed again once every pak can be read.
+
+Save backups go to `backups/saves/<store>-<account>`, 10 in each.
+
 ## Finding the game
 
 `game::detect` lists every installation it finds, and checks the files on disk before it does.
@@ -85,7 +110,8 @@ restoring leaves replaced paks alone.
 `logs.rs` lists `snowman.log`, the logs at and below the folder of `SnowRunner.exe`, and the game's own in
 `Documents/My Games/SnowRunner/base/logs`. A mod's log stays in the game folder after a session, because
 the folder it is in is only removed when empty. `ReShade.log` is removed, so restoring first copies it to
-`reshade` in the data folder.
+`reshade-logs` in the data folder, with a folder for each installation. The list covers one installation: that of the
+open session, or else the active one.
 
 The UI names a log by its path, but `App::log_path` only accepts paths that are in a fresh list. Keep it
 that way: otherwise the UI could read any file. The page asks for the list every three seconds, and reads
@@ -130,7 +156,7 @@ never white while WebView2 loads. Its colours must equal `base-100` in `tailwind
 
 ```sh
 cd app
-npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy
 npx tauri dev              # the real app
 npm test && npm run lint && npm run format:check
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings

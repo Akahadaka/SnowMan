@@ -90,7 +90,7 @@ import { ModalDialogComponent } from './modal-dialog.component';
       } @else {
         <p class="flex items-center gap-2 py-6" role="status">
           <span class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
-          Comparing the active mods with the game files…
+          Comparing the active mods with the files of {{ store.activeGame() }}…
         </p>
       }
       <button dialogActions type="button" class="btn btn-primary btn-sm" (click)="closed.emit()">
@@ -103,14 +103,14 @@ import { ModalDialogComponent } from './modal-dialog.component';
 export class DeployPreviewDialogComponent implements OnInit {
   readonly closed = output<void>();
 
+  protected readonly store = inject(AppStateStore);
   protected readonly preview = signal<DeployPreview | null>(null);
   protected readonly summary = computed(() => {
     const preview = this.preview();
     const files = pluralise(preview?.files ?? 0, 'file');
     const paks = preview?.paks.length ? ` in ${preview.paks.join(', ')}` : '';
-    return `Start modded would change ${files}${paks}.`;
+    return `Start modded would change ${files} of ${this.store.activeGame()}${paks}.`;
   });
-  private readonly store = inject(AppStateStore);
   private isOpen = true;
 
   constructor() {

@@ -1,6 +1,7 @@
 import type { LogFile, LogText } from './backend.types';
 
-const BIN = 'D:\\SteamLibrary\\steamapps\\common\\SnowRunner\\Sources\\Bin';
+/** Stands for the folder of the game's program, which depends on the installation. */
+const BIN = '<bin>';
 const DATA = 'C:\\Users\\driver\\AppData\\Roaming\\com.akahadaka.snowman';
 const GAME_LOGS = 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\logs';
 const GROWTH_MS = 4000;
@@ -46,7 +47,8 @@ export class FakeLogs {
     );
   }
 
-  list(): LogFile[] {
+  /** `installPath` is that of the installation in use, or empty. */
+  list(installPath: string): LogFile[] {
     const now = Math.floor(Date.now() / 1000);
     const own = this.ownLog();
     return [
@@ -58,9 +60,13 @@ export class FakeLogs {
         size: own.length,
         modified: now - 400,
       },
-      ...[...this.texts].map(([id, text], index): LogFile => {
+      ...[...this.texts].flatMap(([place, text], index): LogFile[] => {
+        if (!installPath && place.startsWith(BIN)) {
+          return [];
+        }
+        const id = place.replace(BIN, `${installPath}\\Sources\\Bin`);
         const name = id.split('\\').at(-1) ?? id;
-        return {
+        const file: LogFile = {
           id,
           name,
           source: id.startsWith(GAME_LOGS) || name === 'HFFBSDK.log' ? 'game' : 'mod',
@@ -68,12 +74,14 @@ export class FakeLogs {
           size: text.length,
           modified: Math.floor(this.startedAt / 1000) - 60 - index * 5000,
         };
+        return [file];
       }),
     ];
   }
 
-  read(id: string): LogText {
-    const text = id.endsWith('snowman.log') ? this.ownLog() : this.texts.get(id);
+  read(id: string, installPath: string): LogText {
+    const place = id.replace(`${installPath}\\Sources\\Bin`, BIN);
+    const text = id.endsWith('snowman.log') ? this.ownLog() : this.texts.get(place);
     if (text === undefined) {
       throw 'This log no longer exists.';
     }

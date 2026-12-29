@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
 import { AppStateStore } from './app-state.store';
+import { capitalise } from './display-format';
+import { describeInstallation } from './installations';
 import { IconComponent, type IconName } from './icon.component';
 import { PromptDialogService } from './prompt-dialog.service';
 import { SessionPanelComponent } from './session-panel.component';
@@ -32,6 +34,11 @@ export class AppSidebarComponent {
   protected readonly navigation = NAVIGATION;
   protected readonly profiles = computed(() => this.store.state()?.profiles ?? []);
   protected readonly activeProfileId = computed(() => this.store.state()?.activeProfileId ?? '');
+  protected readonly describeInstallation = describeInstallation;
+  /** With one installation in use there is nothing to choose, so its name is enough. */
+  protected readonly onlyGame = computed(() =>
+    this.store.installations().length === 1 ? this.store.activeInstallation() : null,
+  );
   protected readonly isLaunching = computed(() => this.store.isPending('launch_game'));
 
   /** Steam installs the update before it starts the game, over the modded files. */
@@ -46,11 +53,21 @@ export class AppSidebarComponent {
     }
   }
 
+  /** The arrow keys change a closed selector at once, so a refused choice must not stay in it. */
+  protected async selectGame(select: HTMLSelectElement): Promise<void> {
+    if (!(await this.store.selectInstallation(select.value))) {
+      select.value = this.store.activeInstallation()?.id ?? '';
+    }
+  }
+
   protected async forgetSession(): Promise<void> {
+    const game = this.store.sessionGame();
+    const isOnlyModsFolder = !!this.store.state()?.onlyModsFolderLeft;
     const isConfirmed = await this.prompts.confirm({
-      title: 'Give up on restoring?',
-      message:
-        'Only do this if restoring keeps failing, for example because the drive with the game is gone. SnowMan undoes what it still can and forgets the rest, so mods may stay in the game files. Afterwards, let Steam verify the files of the game.',
+      title: `Give up on restoring ${isOnlyModsFolder ? 'the Mods folder' : game}?`,
+      message: isOnlyModsFolder
+        ? `Only do this if restoring keeps failing. SnowMan removes what it still can and forgets the rest, so files of mods may stay in the Mods folder, which all your SnowRunner games use. ${capitalise(game)} itself is back to normal.`
+        : `Only do this if restoring keeps failing, for example because the drive with the game is gone. SnowMan undoes what it still can and forgets the rest, so mods may stay in the game files. Afterwards, let the store verify the files of ${game}.`,
       confirmLabel: 'Give up on restoring',
       isDangerous: true,
     });

@@ -8,6 +8,7 @@ mod deploy;
 mod error;
 mod game;
 mod game_index;
+mod installations;
 mod library;
 mod logs;
 mod merge;
@@ -20,11 +21,12 @@ mod profile_config;
 mod proxy_loaders;
 mod secrets;
 
-use app::{App, Event};
+use app::{App, Event, SessionGame};
 use error::{Context, Result};
+use game::{Computer, Start};
 use model::{
-    AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, DetectedGame, ImportResult,
-    LaunchMode, LogFile, LogText, ModDetails, ModVersions, Settings, SharedProfilePreview,
+    AppState, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportResult, LogFile,
+    LogText, ModDetails, ModVersions, Settings, SharedProfilePreview, StoreId,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,8 +56,41 @@ async fn get_state(app: Shared<'_>) -> Result<AppState> {
 }
 
 #[tauri::command]
-async fn detect_games(app: Shared<'_>) -> Result<Vec<DetectedGame>> {
-    background(&app, |a| Ok(a.detect_games())).await
+async fn detect_games(app: Shared<'_>) -> Result<AppState> {
+    background(&app, App::detect_games).await
+}
+
+#[tauri::command]
+async fn select_installation(app: Shared<'_>, id: String) -> Result<AppState> {
+    background(&app, move |a| a.select_installation(&id)).await
+}
+
+/// Also makes it the active one. A folder that is listed already is only made active.
+#[tauri::command]
+async fn add_installation(
+    app: Shared<'_>,
+    install_path: String,
+    store: StoreId,
+) -> Result<AppState> {
+    background(&app, move |a| a.add_installation(&install_path, store)).await
+}
+
+/// For a game that the player has moved. Everything else about the installation stays.
+#[tauri::command]
+async fn change_installation_folder(
+    app: Shared<'_>,
+    id: String,
+    install_path: String,
+) -> Result<AppState> {
+    background(&app, move |a| {
+        a.change_installation_folder(&id, &install_path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_installation(app: Shared<'_>, id: String) -> Result<AppState> {
+    background(&app, move |a| a.remove_installation(&id)).await
 }
 
 #[tauri::command]
@@ -260,29 +295,43 @@ async fn preview_deploy(app: Shared<'_>) -> Result<DeployPreview> {
 /// Resolves once the game has been told to start; the rest of the session arrives as events.
 #[tauri::command]
 async fn launch_game(app: Shared<'_>, modded: bool) -> Result<AppState> {
-    let state = background(&app, move |a| {
-        a.begin_session(modded)?;
-        if let Err(error) = start_game(&a.settings()) {
-            a.restore("The game could not be started.")?;
-            return Err(error);
-        }
-        Ok(a.state())
+    let begun = background(&app, move |a| {
+        let game = a.begin_session(modded)?;
+        let result = start_game(&game.settings).map_err(|error| {
+            a.restore("The game could not be started.")
+                .err()
+                .map_or(error.clone(), |problem| format!("{error} {problem}"))
+        });
+        Ok((game, result.map(|()| a.state())))
     })
-    .await?;
-    follow(Arc::clone(&app), modded, false);
-    Ok(state)
+    .await;
+    match begun {
+        Ok((game, result)) => {
+            // Also after a failure: it ends at once unless something is left to do.
+            follow(Arc::clone(&app), game, modded);
+            result
+        }
+        Err(error) => {
+            let app = Arc::clone(&app);
+            std::thread::spawn(move || app.finish_failed_start());
+            Err(error)
+        }
+    }
 }
 
-fn follow(app: Arc<App>, modded: bool, already_running: bool) {
-    std::thread::spawn(move || app.follow_game(modded, already_running));
+fn follow(app: Arc<App>, game: SessionGame, modded: bool) {
+    std::thread::spawn(move || app.follow_game(&game, modded, false));
+}
+
+/// Has the shared Mods folder tidied once the other game is closed, if that is what is left.
+fn tidy_later(app: Arc<App>) {
+    std::thread::spawn(move || app.finish_waiting());
 }
 
 fn start_game(settings: &Settings) -> Result<()> {
-    if settings.launch_mode == LaunchMode::Store {
-        if let Some(url) = game::launch_url(settings) {
-            return tauri_plugin_opener::open_url(url, None::<&str>)
-                .context(|| "The store client could not be opened");
-        }
+    if let Start::Address(url) = game::how_to_start(settings) {
+        return tauri_plugin_opener::open_url(url, None::<&str>)
+            .context(|| "The store client could not be opened");
     }
     let folders = game::folders(&settings.install_path)?;
     std::process::Command::new(folders.exe())
@@ -294,7 +343,9 @@ fn start_game(settings: &Settings) -> Result<()> {
 
 #[tauri::command]
 async fn restore_game(app: Shared<'_>) -> Result<AppState> {
-    background(&app, |a| a.restore("The game files are back to normal.")).await
+    let result = background(&app, |a| a.restore("")).await;
+    tidy_later(Arc::clone(&app));
+    result
 }
 
 #[tauri::command]
@@ -404,6 +455,7 @@ fn create_app(handle: &tauri::AppHandle) -> Result<Arc<App>> {
         data,
         documents,
         service,
+        Computer::default(),
         Box::new(move |event| {
             // Fails only while the window is closing, when nobody is listening any more.
             let _ = match event {
@@ -442,9 +494,7 @@ pub fn run() {
             let catalog = Arc::clone(&app);
             std::thread::spawn(move || catalog.refresh_old_catalog());
             std::thread::spawn(move || {
-                if app.recover() {
-                    app.follow_game(true, true);
-                }
+                app.finish_interrupted_session();
                 app.clean_up();
                 app.renew_old_plans();
             });
@@ -462,6 +512,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             detect_games,
+            select_installation,
+            add_installation,
+            change_installation_folder,
+            remove_installation,
             update_settings,
             create_profile,
             rename_profile,

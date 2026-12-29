@@ -3,6 +3,22 @@
 export type StoreId = 'steam' | 'epic' | 'other';
 export type LaunchMode = 'store' | 'direct';
 
+/** One copy of the game on this computer. */
+export interface Installation {
+  id: string;
+  store: StoreId;
+  installPath: string;
+  /** For lists: "Steam", "Epic" or "Other", with the folder where that alone does not tell which. */
+  name: string;
+  /** For sentences: "the Steam game", or "the game in D:\\Folder" if it is from no store. */
+  phrase: string;
+  /** The game is there now. */
+  isFound: boolean;
+  /** SnowMan found it by itself, so its store is known and it cannot be removed while it is there. */
+  isDetected: boolean;
+}
+
+/** The values of the active installation, and those that count for all of them. */
 export interface Settings {
   installPath: string;
   store: StoreId;
@@ -87,12 +103,20 @@ export interface Profile {
   mods: ProfileMod[];
 }
 
-export type SessionPhase = 'idle' | 'deploying' | 'starting' | 'running' | 'restoring';
+/**
+ * `waiting`: the session's game is restored. The Mods folder, which all installations share, waits
+ * for the other game to close.
+ */
+export type SessionPhase = 'idle' | 'deploying' | 'starting' | 'running' | 'restoring' | 'waiting';
 
 export interface Session {
   phase: SessionPhase;
   modded: boolean;
   message: string;
+  /** Name of the installation it belongs to, or of the active one. Empty if there is none. */
+  game: string;
+  /** What sentences call it: "the Steam game", or "the game" if there is none. */
+  phrase: string;
 }
 
 export interface AccountState {
@@ -109,6 +133,9 @@ export type GameUpdate = 'none' | 'waiting' | 'running';
 export interface AppState {
   /** Grows with every snapshot. Events and command results can arrive out of order. */
   revision: number;
+  installations: Installation[];
+  /** Empty until the player has chosen one of several. */
+  activeInstallationId: string;
   settings: Settings;
   profiles: Profile[];
   activeProfileId: string;
@@ -123,15 +150,10 @@ export interface AppState {
   gameUpdate: GameUpdate;
   /** The last session could not put the game's files back; `restore_game` tries again. */
   needsRestore: boolean;
+  /** The session's game is back to normal, and only the shared Mods folder is not. */
+  onlyModsFolderLeft: boolean;
   dataPath: string;
   appVersion: string;
-}
-
-export interface DetectedGame {
-  store: StoreId;
-  installPath: string;
-  modsPath: string;
-  profileConfigPath: string;
 }
 
 export interface CatalogMod {
@@ -282,7 +304,15 @@ export interface LogText {
 /** Command name → [arguments, result]. Failures reject with a readable string. */
 export interface Commands {
   get_state: [void, AppState];
-  detect_games: [void, DetectedGame[]];
+  /** Looks for the game again and updates the list. */
+  detect_games: [void, AppState];
+  select_installation: [{ id: string }, AppState];
+  /** Makes it the active one. A folder that is already listed is just made active. */
+  add_installation: [{ installPath: string; store: StoreId }, AppState];
+  /** For a game that was moved, unless it was detected and is still there. The rest stays. */
+  change_installation_folder: [{ id: string; installPath: string }, AppState];
+  remove_installation: [{ id: string }, AppState];
+  /** Changes the active installation and the global settings. */
   update_settings: [{ settings: Settings }, AppState];
   create_profile: [{ name: string }, AppState];
   rename_profile: [{ id: string; name: string }, AppState];

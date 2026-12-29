@@ -1,19 +1,23 @@
 //! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
 
-use crate::analyse::{ComponentKind, InstallPlan, PlanFile, Strategy, Target, GAME_EDITS};
+use crate::analyse::{ComponentKind, InstallPlan, Strategy, Target, GAME_EDITS};
 use crate::archive;
 use crate::catalog::Catalog;
-use crate::deploy::{self, DeployMod, Places, Prepared};
+use crate::deploy::{self, DeployMod, InUse, JournalGame, Places, Prepared};
 use crate::error::{Context, Result};
-use crate::game::{self, GameFolders};
+use crate::game::{self, Computer, GameFolders};
 use crate::game_index::{self, GameIndex};
+use crate::installations::{
+    find_profile_file, is_inside, is_store_shared, name_of, phrase_of, store_name,
+    SavedInstallation,
+};
 use crate::library::{read_profile_code, version_folder, Library, Reach, SharedMod, SharedOutcome};
 use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, GameUpdate, ImportFailure,
-    ImportResult, LibraryMod, LogFile, LogText, ModDetails, ModVersion, ModVersions, Session,
-    SessionPhase, Settings, SharedModPreview, SharedModStatus, SharedProfilePreview, TaskPhase,
-    TaskProgress,
+    ImportResult, Installation, LaunchMode, LibraryMod, LogFile, LogText, ModDetails, ModVersion,
+    ModVersions, Profile, Session, SessionPhase, Settings, SharedModPreview, SharedModStatus,
+    SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
 use crate::secrets::{self, Secret};
@@ -23,6 +27,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -33,14 +38,88 @@ const MAX_LOG: u64 = 1 << 20;
 const MAX_PROFILE_FILE: u64 = 1 << 20;
 /// How often to look whether the game or an update of it runs.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 2000 });
+/// Pause between attempts to restore files that something still holds.
+const RETRY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
 const GAME_IS_UPDATED: &str = "Steam is updating SnowRunner, which replaces the modded files, so the mods were taken out first. Let Steam finish, then press Start modded again. If Steam starts the game by itself, close it: it runs without your mods.";
 
-/// What [`App::watch_game_version`] has seen of the game.
+const EPIC_CLOUD: &str = "If Epic reports a cloud sync conflict, choose “Use local saves”, unless you have played on another PC since.";
+
+/// What [`App::watch_game_version`] has seen: the folder of the paks, and their sizes and dates.
+type Seen = Option<(PathBuf, String)>;
+
 #[derive(Default)]
 pub struct GameWatch {
-    seen: Option<String>,
+    seen: Seen,
     /// The version that the plans were last renewed for.
-    renewed: Option<String>,
+    renewed: Seen,
+}
+
+/// The installation that a session belongs to, from its beginning to its end.
+#[derive(Clone, Debug, Default)]
+pub struct SessionGame {
+    /// Tells one session from the next.
+    number: u64,
+    pub settings: Settings,
+    name: String,
+    /// "the Steam game".
+    phrase: String,
+    /// What the player has to know until the game has started.
+    advice: String,
+}
+
+impl SessionGame {
+    /// For the beginning of a sentence.
+    fn capital(&self) -> String {
+        capitalise(&self.phrase)
+    }
+
+    fn is_back_to_normal(&self) -> String {
+        format!("The files of {} are back to normal.", self.phrase)
+    }
+
+    /// Without a store that is known, any other copy can belong to the same one.
+    fn is_surely_of_another_store(&self, other: StoreId) -> bool {
+        let own = self.settings.store;
+        ![own, other].contains(&StoreId::Other) && own != other
+    }
+}
+
+/// The session as the UI sees it, and what it is about.
+#[derive(Default)]
+struct Current {
+    session: Session,
+    game: Option<SessionGame>,
+    /// A failed start left it to be followed, which nobody does yet.
+    is_unfollowed: bool,
+}
+
+/// The SnowRunners that run, seen from a session.
+struct Running {
+    /// One of them is the session's own, or cannot be told from it.
+    is_own: bool,
+    /// One of them certainly is.
+    is_certain: bool,
+    /// What messages call them, each once.
+    names: Vec<String>,
+    /// The same without the session's own.
+    others: Vec<String>,
+    in_use: InUse,
+}
+
+impl Running {
+    fn is_none(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+/// How far a session could be undone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Undone {
+    Fully,
+    /// Except for what another game that runs uses too.
+    ButShared,
+    /// Not at all, because the session's own game runs.
+    Nothing,
 }
 
 pub enum Event {
@@ -58,7 +137,16 @@ pub struct App {
     secret_service: String,
     library: Mutex<Library>,
     credentials: Mutex<Credentials>,
-    session: Mutex<Session>,
+    computer: Computer,
+    current: Mutex<Current>,
+    /// Number of the last session.
+    last_session: AtomicU64,
+    /// Held by the one thread that waits for the other game.
+    waiter: Mutex<()>,
+    /// Games were found while a session kept the list from being corrected.
+    is_correction_due: AtomicBool,
+    /// A plan was made or kept without knowing all of the game.
+    is_look_due: AtomicBool,
     pub catalog: Catalog,
     /// Keys being installed right now.
     busy: Mutex<HashSet<String>>,
@@ -76,9 +164,72 @@ pub struct App {
 /// The full plan with its file lists, kept beside the mod's files.
 #[derive(Serialize, Deserialize)]
 struct SavedPlan {
-    /// Identifies the game version the plan was made for.
+    /// Identifies the game version the plan was made for, or is [`INCOMPLETE`].
     game: String,
     plan: InstallPlan,
+}
+
+/// Stands for the game version in a plan that was made while a pak could not be opened. It equals no
+/// version, so the mod is analysed again as soon as all can be.
+const INCOMPLETE: &str = "incomplete";
+
+impl SavedPlan {
+    fn is_complete(&self) -> bool {
+        self.game != INCOMPLETE
+    }
+
+    /// Whether every file is there that the plan mentions.
+    fn has_files(&self, files: &Path) -> bool {
+        let mut wanted = self.plan.components.iter().flat_map(|c| &c.files);
+        wanted.all(|file| files.join(&file.source).is_file())
+    }
+
+    fn save(&self, folder: &Path) -> Result<()> {
+        let bytes = serde_json::to_vec(self).context(|| "Cannot save the mod's plan")?;
+        deploy::write_atomic(&folder.join("plan.json"), &bytes)
+    }
+}
+
+/// Why a mod is not replaced on the strength of an incomplete look at the game.
+const CANNOT_TELL: &str = "Some files of the game cannot be opened at the moment, so SnowMan cannot tell whether this version fits the game. The mod stays as it is. Try again later.";
+
+/// What the player has decided about a mod in one profile.
+struct Choice {
+    profile: String,
+    is_enabled: bool,
+    /// The optional parts that were there to choose from. Empty if the player left them alone.
+    options: Vec<String>,
+}
+
+impl Choice {
+    /// The choices in every profile that has the mod.
+    fn all(library: &Library, key: &str) -> Vec<Self> {
+        let read = |profile: &Profile| {
+            let entry = profile.mods.iter().find(|m| m.key == key)?;
+            let item = library.find(key, entry.file_id)?;
+            let options = entry.selected.iter().flat_map(|_| option_ids(&item.plan));
+            Some(Self {
+                profile: profile.id.clone(),
+                is_enabled: entry.enabled,
+                options: options.map(String::from).collect(),
+            })
+        };
+        library.profiles.iter().filter_map(read).collect()
+    }
+
+    /// Whether the mod is still on, and still has every part that the player decided about.
+    fn is_kept(&self, library: &Library, key: &str) -> bool {
+        let now = library.used_by(&self.profile, key);
+        let has = |id: &String| now.is_some_and(|m| option_ids(&m.plan).any(|o| o == id));
+        (!self.is_enabled || library.is_enabled(&self.profile, key)) && self.options.iter().all(has)
+    }
+}
+
+fn option_ids(plan: &InstallPlan) -> impl Iterator<Item = &str> {
+    let options = plan.components.iter();
+    options
+        .filter(|c| c.kind != ComponentKind::Base)
+        .map(|c| c.id.as_str())
 }
 
 /// What is known about a mod before its files are.
@@ -138,6 +289,7 @@ impl App {
         data: PathBuf,
         documents: PathBuf,
         secret_service: String,
+        computer: Computer,
         emit: Emit,
     ) -> Result<Self> {
         fs::create_dir_all(data.join("mods")).context(|| "Cannot create SnowMan's data folder")?;
@@ -145,7 +297,12 @@ impl App {
         let app = Self {
             library: Mutex::new(Library::load(&data)?),
             credentials: Mutex::new(secrets::load(&secret_service)),
-            session: Mutex::default(),
+            computer,
+            current: Mutex::default(),
+            last_session: AtomicU64::default(),
+            waiter: Mutex::default(),
+            is_correction_due: AtomicBool::default(),
+            is_look_due: AtomicBool::default(),
             busy: Mutex::default(),
             switched_off: Mutex::default(),
             files: Mutex::default(),
@@ -159,7 +316,9 @@ impl App {
         };
         app.log("SnowMan started");
         app.remove_leftovers();
-        app.find_game_on_first_start();
+        if let Err(error) = app.find_games() {
+            app.log(&error);
+        }
         Ok(app)
     }
 
@@ -176,17 +335,39 @@ impl App {
         }
     }
 
-    fn find_game_on_first_start(&self) {
-        if !lock(&self.library).settings.install_path.is_empty() {
+    /// Looks for games on this computer and brings the list up to date.
+    fn find_games(&self) -> Result<()> {
+        let found = (self.computer.detect)(&self.documents);
+        let _files = lock(&self.files);
+        // What is known about the game of an open session stays as it is.
+        let may_change = self.require_idle().is_ok();
+        self.is_correction_due.store(!may_change, Ordering::Relaxed);
+        let mut library = lock(&self.library);
+        let mut next = library.clone();
+        next.merge_found(&found, may_change);
+        let is_same = next.installations == library.installations
+            && next.active_installation == library.active_installation
+            && next.settings == library.settings;
+        if is_same {
+            return Ok(());
+        }
+        for item in &next.installations {
+            if library.installation(&item.id).is_none() {
+                self.log(&format!("Found {:?} in {}", item.store, item.install_path));
+            }
+        }
+        // Even if it cannot be saved: the next start finds the same again.
+        *library = next;
+        library.save(&self.data)
+    }
+
+    /// Corrects the installations if a session has kept that from being done, and has ended.
+    fn correct_installations(&self) {
+        if !self.is_correction_due.load(Ordering::Relaxed) || self.require_idle().is_err() {
             return;
         }
-        if let Some(found) = self.detect_games().into_iter().next() {
-            let mut library = lock(&self.library);
-            library.settings.install_path = found.install_path;
-            library.settings.store = found.store;
-            library.settings.mods_path = found.mods_path;
-            library.settings.profile_config_path = found.profile_config_path;
-            let _ = library.save(&self.data);
+        if let Err(error) = self.detect_games() {
+            self.log(&error);
         }
     }
 
@@ -206,7 +387,7 @@ impl App {
     /// The logs of SnowMan, of mods and of the game.
     pub fn list_logs(&self) -> Vec<LogFile> {
         let library = lock(&self.library).clone();
-        let folders = game::folders(&library.settings.install_path);
+        let folders = game::folders(&self.game_of_session().settings.install_path);
         let places = LogPlaces {
             data: self.data.clone(),
             bin: folders.ok().map(|f| f.bin),
@@ -270,7 +451,14 @@ impl App {
         let mut revision = lock(&self.revision);
         *revision += 1;
         let library = lock(&self.library).clone();
-        let session = lock(&self.session).clone();
+        let (mut session, game) = {
+            let current = lock(&self.current);
+            (current.session.clone(), current.game.clone())
+        };
+        let needs_restore = session.phase == SessionPhase::Idle && deploy::has_journal(&self.data);
+        let game = game.unwrap_or_else(|| self.game_to_restore(&library));
+        session.game = game.name;
+        session.phrase = game.phrase;
         let credentials = lock(&self.credentials).clone();
         let problem = game::folders(&library.settings.install_path).err();
         let mut mods = library.mods.clone();
@@ -282,12 +470,15 @@ impl App {
         }
         AppState {
             revision: *revision,
-            game_update: game::update_state(&library.settings),
+            game_update: game::update_state(&game.settings),
+            installations: describe_installations(&library.installations),
+            active_installation_id: library.active_installation,
             mods_path_problem: game::mods_path_problem(
                 &library.settings.mods_path,
                 &self.documents,
             ),
-            needs_restore: session.phase == SessionPhase::Idle && deploy::has_journal(&self.data),
+            needs_restore,
+            only_mods_folder_left: deploy::is_only_mods_folder_left(&self.data),
             settings: library.settings,
             profiles: library.profiles,
             active_profile_id: library.active_profile_id,
@@ -328,6 +519,7 @@ impl App {
             let mut library = lock(&self.library);
             let mut next = library.clone();
             change(&mut next)?;
+            next.refresh_settings();
             next.save(&self.data)?;
             *library = next;
         }
@@ -338,39 +530,258 @@ impl App {
         lock(&self.library).settings.clone()
     }
 
-    pub fn detect_games(&self) -> Vec<DetectedGame> {
-        game::detect(&self.documents)
+    pub fn update_settings(&self, settings: Settings) -> Result<AppState> {
+        let _files = lock(&self.files);
+        self.require_idle()?;
+        self.edit(|l| l.change_settings(settings))?;
+        self.fill_in_profile_file()?;
+        Ok(self.state())
     }
 
-    pub fn update_settings(&self, settings: Settings) -> Result<AppState> {
+    // ----- installations
+
+    /// Looks for games again.
+    pub fn detect_games(&self) -> Result<AppState> {
+        self.find_games()?;
+        Ok(self.changed())
+    }
+
+    /// Goes to another installation. Changes no file of any game.
+    pub fn select_installation(&self, id: &str) -> Result<AppState> {
+        // The same lock as for starting, so that a session never gets half of each.
+        let _files = lock(&self.files);
         self.require_idle()?;
+        self.edit(|l| l.select_installation(id))?;
+        self.fill_in_profile_file()?;
+        Ok(self.state())
+    }
+
+    /// Adds a folder that the player chose and goes to it.
+    pub fn add_installation(&self, install_path: &str, store: StoreId) -> Result<AppState> {
+        let install_path = game::text(Some(PathBuf::from(install_path.trim())));
+        let found = (self.computer.detect)(&self.documents);
+        let _files = lock(&self.files);
+        self.require_idle()?;
+        let known = found
+            .iter()
+            .find(|g| game::is_same_game(&g.install_path, &install_path));
+        let chosen = known.cloned().unwrap_or_else(|| DetectedGame {
+            store,
+            profile_config_path: find_profile_file(store, &install_path, &found, &self.documents),
+            mods_path: game::text(Some(game::game_mods_path(&self.documents))),
+            install_path,
+        });
+        self.edit(|l| l.add_installation(&chosen, known.is_some()))?;
+        self.fill_in_profile_file()?;
+        Ok(self.state())
+    }
+
+    /// Follows a game that the player has moved. Changes no file of any game.
+    pub fn change_installation_folder(&self, id: &str, install_path: &str) -> Result<AppState> {
+        let install_path = game::text(Some(PathBuf::from(install_path.trim())));
+        let _files = lock(&self.files);
+        self.require_idle()?;
+        self.edit(|l| l.change_folder(id, &install_path))?;
+        self.fill_in_profile_file()?;
+        Ok(self.state())
+    }
+
+    /// Takes an installation out of the list. Changes no file of any game.
+    pub fn remove_installation(&self, id: &str) -> Result<AppState> {
+        let _files = lock(&self.files);
+        self.require_idle()?;
+        self.edit(|l| l.remove_installation(id))
+    }
+
+    /// The game makes its profile file when it first runs, which can be after SnowMan found it.
+    fn fill_in_profile_file(&self) -> Result<()> {
+        let active = lock(&self.library).active_game().cloned();
+        let Some(item) = active.filter(|i| !i.has_profile_file()) else {
+            return Ok(());
+        };
+        let found = (self.computer.detect)(&self.documents);
+        let path = find_profile_file(item.store, &item.install_path, &found, &self.documents);
+        if path.is_empty() || path == item.profile_config_path {
+            return Ok(());
+        }
         self.edit(|l| {
-            l.settings = settings;
+            l.set_profile_file(&item.id, &path);
             Ok(())
         })
+        .map(|_| ())
     }
 
+    // ----- the session
+
     pub fn session(&self) -> Session {
-        lock(&self.session).clone()
+        lock(&self.current).session.clone()
     }
 
     fn set_session(&self, phase: SessionPhase, modded: bool, message: &str) -> AppState {
-        *lock(&self.session) = Session {
-            phase,
-            modded,
-            message: message.into(),
+        self.set_session_if(|_| true, phase, modded, message);
+        self.state()
+    }
+
+    /// Takes a session one step further, unless it is over by now or somebody else has done so.
+    fn step(
+        &self,
+        game: &SessionGame,
+        from: &[SessionPhase],
+        to: SessionPhase,
+        modded: bool,
+        message: &str,
+    ) -> bool {
+        let is_expected = |current: &Current| {
+            from.contains(&current.session.phase)
+                && current.game.as_ref().map(|g| g.number) == Some(game.number)
         };
+        self.set_session_if(is_expected, to, modded, message)
+    }
+
+    fn set_session_if(
+        &self,
+        is_expected: impl FnOnce(&Current) -> bool,
+        phase: SessionPhase,
+        modded: bool,
+        message: &str,
+    ) -> bool {
+        {
+            let mut current = lock(&self.current);
+            if !is_expected(&current) {
+                return false;
+            }
+            current.session = Session {
+                phase,
+                modded,
+                message: message.into(),
+                ..Session::default()
+            };
+            if phase == SessionPhase::Idle {
+                current.is_unfollowed = false;
+                current.game = None;
+            }
+        }
         if !message.is_empty() {
             self.log(message);
         }
-        self.changed()
+        self.changed();
+        true
+    }
+
+    /// The phase of a session, or `None` if it is over.
+    fn phase_of(&self, game: &SessionGame) -> Option<SessionPhase> {
+        let current = lock(&self.current);
+        let is_same = current.game.as_ref().map(|g| g.number) == Some(game.number);
+        is_same.then_some(current.session.phase)
+    }
+
+    /// Makes an installation the one that the session belongs to.
+    fn open_session(&self, mut game: SessionGame) -> SessionGame {
+        game.number = self.last_session.fetch_add(1, Ordering::Relaxed) + 1;
+        lock(&self.current).game = Some(game.clone());
+        game
+    }
+
+    /// The installation that the journal names, whichever is active. Without a name in it, or without
+    /// a journal, the active one.
+    fn game_to_restore(&self, library: &Library) -> SessionGame {
+        let list = &library.installations;
+        let owner = deploy::journal_game(&self.data);
+        let listed = owner.as_ref().map_or_else(
+            || library.active_game(),
+            |o| {
+                let is_owner =
+                    |i: &&SavedInstallation| game::is_same_folder(&i.install_path, &o.install_path);
+                list.iter().find(is_owner)
+            },
+        );
+        let (store, install_path) = match (listed, owner) {
+            (Some(item), _) => (item.store, item.install_path.clone()),
+            // The list was lost together with a damaged `state.json`.
+            (None, Some(owner)) => (owner.store, owner.install_path),
+            (None, None) => {
+                return SessionGame {
+                    phrase: "the game".into(),
+                    ..SessionGame::default()
+                }
+            }
+        };
+        SessionGame {
+            number: 0,
+            advice: String::new(),
+            name: name_of(list, store, &install_path),
+            phrase: phrase_of(list, store, &install_path),
+            settings: Settings {
+                store,
+                profile_config_path: listed
+                    .map_or(String::new(), |i| i.profile_config_path.clone()),
+                launch_mode: listed.map_or(LaunchMode::default(), |i| i.launch_mode),
+                install_path,
+                ..library.settings.clone()
+            },
+        }
+    }
+
+    /// Sorts the games that run. One counts as another only if that is certain: taking the session's
+    /// own game for another one would change files that it has open.
+    fn who_runs(&self, own: &SessionGame) -> Running {
+        let list = lock(&self.library).installations.clone();
+        let own_path = &own.settings.install_path;
+        let mut running = Running {
+            is_own: false,
+            is_certain: false,
+            names: Vec::new(),
+            others: Vec::new(),
+            in_use: InUse::default(),
+        };
+        for program in (self.computer.running)() {
+            let is_at = |install_path: &str| {
+                program
+                    .as_ref()
+                    .is_some_and(|program| is_inside(program, install_path))
+            };
+            let owner = list.iter().find(|i| is_at(&i.install_path));
+            let is_own = own_path.is_empty() || is_at(own_path) || owner.is_none();
+            let name = owner.map_or("SnowRunner".into(), |i| {
+                phrase_of(&list, i.store, &i.install_path)
+            });
+            running.is_own |= is_own;
+            running.is_certain |= is_at(own_path);
+            running.in_use.mods_folder = true;
+            if let Some(owner) = owner.filter(|_| !is_own) {
+                let profile = PathBuf::from(&owner.profile_config_path);
+                running.in_use.profiles.push(profile);
+                running.in_use.any_profile |=
+                    !owner.has_profile_file() && !own.is_surely_of_another_store(owner.store);
+            }
+            if !is_own && !running.others.contains(&name) {
+                running.others.push(name.clone());
+            }
+            if !running.names.contains(&name) {
+                running.names.push(name);
+            }
+        }
+        running
     }
 
     fn require_idle(&self) -> Result<()> {
-        if self.session().phase == SessionPhase::Idle && !deploy::has_journal(&self.data) {
+        let phase = self.session().phase;
+        if phase == SessionPhase::Waiting {
+            return Err(
+                "Close the other game first. SnowMan still has to put back what both games share."
+                    .into(),
+            );
+        }
+        if phase == SessionPhase::Idle && !deploy::has_journal(&self.data) {
             return Ok(());
         }
         Err("Wait until the game has closed and its files are restored.".into())
+    }
+
+    /// Steam's plans for the game of the session, or else for the active one.
+    fn game_update(&self) -> GameUpdate {
+        let game = lock(&self.current).game.clone();
+        game::update_state(&game.map_or_else(|| self.settings(), |g| g.settings))
     }
 
     fn game(&self) -> Result<(Settings, GameFolders)> {
@@ -383,10 +794,10 @@ impl App {
     /// mods again when the game has changed. Never returns.
     pub fn watch_game(&self) {
         let mut watch = GameWatch::default();
-        let mut known = game::update_state(&self.settings());
+        let mut known = self.game_update();
         loop {
             std::thread::sleep(POLL * 2);
-            let now = game::update_state(&self.settings());
+            let now = self.game_update();
             if now != known {
                 known = now;
                 self.log(&format!("Steam update of the game: {now:?}"));
@@ -404,15 +815,19 @@ impl App {
             && game::update_state(&self.settings()) != GameUpdate::Running;
         let version = self
             .game()
-            .and_then(|(_, folders)| game_version(&folders))
             .ok()
-            .filter(|_| is_settled);
-        let is_new = version.is_some() && version == watch.seen && version != watch.renewed;
+            .filter(|_| is_settled)
+            // Only sizes and dates: this is asked every few seconds.
+            .and_then(|(_, folders)| Some((game_index::version_of(&folders.paks).ok()?, folders)))
+            .map(|(version, folders)| (folders.paks, version));
+        let is_due = version != watch.renewed || self.is_look_due.load(Ordering::Relaxed);
+        let is_new = version.is_some() && version == watch.seen && is_due;
         let are_free = || {
             let game = self.game();
             game.is_ok_and(|(_, folders)| game_index::are_paks_free(&folders.paks))
         };
         if is_new && are_free() {
+            self.is_look_due.store(false, Ordering::Relaxed);
             self.renew_old_plans();
             watch.renewed.clone_from(&version);
         }
@@ -621,7 +1036,22 @@ impl App {
         files: &Path,
     ) -> Result<()> {
         self.progress(&origin.key, &origin.name, TaskPhase::Analysing, 0, 0);
-        let plan = write_plan(staging, files, &origin.name, folders)?;
+        let mut plan = make_plan(files, &origin.name, folders)?;
+        if !plan.is_complete() {
+            self.is_look_due.store(true, Ordering::Relaxed);
+            // The same file from mod.io again, whose plan may say more.
+            let library = lock(&self.library);
+            let same = library.find(&origin.key, origin.file_id);
+            let same = same.filter(|m| m.modio_id > 0).map(|m| self.mod_folder(m));
+            if let Some(old) = same.and_then(|folder| read_plan(&folder)) {
+                // What gets unpacked depends on the game, too.
+                if !old.has_files(files) {
+                    return Err(CANNOT_TELL.into());
+                }
+                plan = old;
+            }
+        }
+        plan.save(staging)?;
         if let Some(record) = &origin.record {
             deploy::write_atomic(&staging.join("modio.json"), record.to_string().as_bytes())?;
         }
@@ -639,7 +1069,7 @@ impl App {
             tags: origin.tags.clone(),
             installed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             size_bytes: archive::folder_size(files),
-            plan: plan.summary(),
+            plan: plan.plan.summary(),
             update_available: false,
         };
 
@@ -654,8 +1084,13 @@ impl App {
             item.name, item.version, item.plan.strategy
         ));
         let result = self.edit(|l| {
+            let before = Choice::all(l, &origin.key);
             l.put_mod(item);
-            l.place(&origin.key, origin.file_id, reach)
+            l.place(&origin.key, origin.file_id, reach)?;
+            if !plan.is_complete() && !before.iter().all(|c| c.is_kept(l, &origin.key)) {
+                return Err(CANNOT_TELL.into());
+            }
+            Ok(())
         });
         if result.is_err() {
             let _ = fs::remove_dir_all(&place);
@@ -1086,14 +1521,7 @@ impl App {
     /// Whether every file is there that the version's plan mentions.
     fn is_intact(&self, item: &LibraryMod) -> bool {
         let folder = self.mod_folder(item);
-        let has_file = |file: &PlanFile| folder.join("files").join(&file.source).is_file();
-        read_plan(&folder).is_some_and(|p| {
-            p.plan
-                .components
-                .iter()
-                .flat_map(|c| &c.files)
-                .all(has_file)
-        })
+        read_plan(&folder).is_some_and(|p| p.has_files(&folder.join("files")))
     }
 
     pub fn update_all(&self) -> Result<ImportResult> {
@@ -1472,8 +1900,18 @@ impl App {
     // ----- playing
 
     /// Files can move when the game is updated, so plans are made again for every version of it.
-    /// Returns whether an enabled mod had to be switched off.
-    fn renew_plan(&self, item: &LibraryMod, folders: &GameFolders, version: &str) -> Result<bool> {
+    /// Returns whether an enabled mod had to be switched off. Without a version, because a pak cannot
+    /// be opened, the plan stays as it is.
+    fn renew_plan(
+        &self,
+        item: &LibraryMod,
+        folders: &GameFolders,
+        version: Option<&str>,
+    ) -> Result<bool> {
+        let Some(version) = version else {
+            self.is_look_due.store(true, Ordering::Relaxed);
+            return Ok(false);
+        };
         let folder = self.mod_folder(item);
         if read_plan(&folder).is_some_and(|p| p.game == version) {
             return Ok(false);
@@ -1482,8 +1920,14 @@ impl App {
         if game::update_state(&self.settings()) == GameUpdate::Running {
             return Err("Steam is updating SnowRunner. Let it finish first.".into());
         }
-        let plan = write_plan(&folder, &folder.join("files"), &item.name, folders)
+        let saved = make_plan(&folder.join("files"), &item.name, folders)
             .context(|| format!("{} is damaged. Reinstall it", item.name))?;
+        if !saved.is_complete() {
+            self.is_look_due.store(true, Ordering::Relaxed);
+            return Ok(false);
+        }
+        saved.save(&folder)?;
+        let plan = saved.plan;
         let is_off = plan.strategy == Strategy::Unsupported || (plan.opt_in && !item.plan.opt_in);
         self.edit(|l| {
             l.renew_plan(&item.key, item.file_id, plan.summary());
@@ -1496,12 +1940,15 @@ impl App {
     fn renew_plans(&self, folders: &GameFolders) -> Result<Vec<String>> {
         let library = lock(&self.library).clone();
         let version = game_version(folders)?;
+        if version.is_none() {
+            self.log("Some paks of the game cannot be opened, so the mods are not analysed again");
+        }
         let mut switched_off = std::mem::take(&mut *lock(&self.switched_off));
         for entry in &library.active().mods {
             let Some(item) = library.find(&entry.key, entry.file_id) else {
                 continue;
             };
-            match self.renew_plan(item, folders, &version) {
+            match self.renew_plan(item, folders, version.as_deref()) {
                 Ok(is_off) if is_off && entry.enabled => switched_off.push(item.name.clone()),
                 Ok(_) => {}
                 Err(error) if entry.enabled => return Err(error),
@@ -1527,11 +1974,15 @@ impl App {
             else {
                 continue;
             };
+            if self.game_update() == GameUpdate::Running {
+                continue;
+            }
             let library = lock(&self.library).clone();
             let Some(item) = library.find(&key, file_id) else {
                 continue;
             };
-            let result = game_version(&folders).and_then(|v| self.renew_plan(item, &folders, &v));
+            let result = game_version(&folders)
+                .and_then(|version| self.renew_plan(item, &folders, version.as_deref()));
             match result {
                 Ok(is_off) => {
                     let mut active = library.active().mods.iter();
@@ -1548,10 +1999,16 @@ impl App {
         let item = self.active_version(key);
         if let (Some(item), Ok(()), Ok((_, folders))) = (item, self.require_idle(), self.game()) {
             let version = game_version(&folders)?;
-            let is_old = read_plan(&self.mod_folder(&item)).is_some_and(|p| p.game != version);
-            if is_old {
-                self.renew_plan(&item, &folders, &version)?;
-                return Err("The options of this mod were just renewed. Please check them.".into());
+            let made_for = || read_plan(&self.mod_folder(&item)).map(|p| p.game);
+            let before = made_for();
+            if before.is_some() && version.is_some() && before != version {
+                self.renew_plan(&item, &folders, version.as_deref())?;
+                // The plan stays as it is while a pak cannot be opened.
+                if made_for() != before {
+                    return Err(
+                        "The options of this mod were just renewed. Please check them.".into(),
+                    );
+                }
             }
         }
         self.edit(|l| l.set_selection(key, selected))
@@ -1562,7 +2019,7 @@ impl App {
         if let Some(item) = item.filter(|m| enabled && m.plan.strategy == Strategy::Unsupported) {
             // The game or SnowMan may have been updated since this was decided.
             if let (Ok(()), Ok((_, folders))) = (self.require_idle(), self.game()) {
-                self.renew_plan(&item, &folders, &game_version(&folders)?)?;
+                self.renew_plan(&item, &folders, game_version(&folders)?.as_deref())?;
             }
         }
         self.edit(|l| l.set_enabled(key, enabled))
@@ -1646,16 +2103,48 @@ impl App {
         Ok(preview)
     }
 
-    /// Puts the mods in place, ready for the game to start.
-    pub fn begin_session(&self, modded: bool) -> Result<()> {
+    /// Nothing may be deployed while any SnowRunner runs: the Mods folder belongs to all of them.
+    fn require_no_game(&self) -> Result<()> {
+        let running = (self.computer.running)();
+        if running.is_empty() {
+            return Ok(());
+        }
+        let list = lock(&self.library).installations.clone();
+        let known = running.iter().flatten().find_map(|program| {
+            list.iter()
+                .find(|item| is_inside(program, &item.install_path))
+        });
+        Err(match known {
+            Some(item) if item.store == StoreId::Other => format!(
+                "SnowRunner in {} is running. Close it first.",
+                item.install_path
+            ),
+            Some(item) => {
+                let is_shared = is_store_shared(&list, item.store, &item.install_path);
+                let place = format!(" in {}", item.install_path);
+                format!(
+                    "SnowRunner from {}{} is running. Close it first.",
+                    store_name(item.store),
+                    if is_shared { &place } else { "" }
+                )
+            }
+            None => "SnowRunner is already running. Close it first.".into(),
+        })
+    }
+
+    /// Puts the mods in place, ready for the game to start. Returns the installation to start.
+    pub fn begin_session(&self, modded: bool) -> Result<SessionGame> {
         let _files = lock(&self.files);
         self.require_idle()?;
-        if game::is_running() {
-            return Err("SnowRunner is already running. Close it first.".into());
+        self.require_no_game()?;
+        if let Err(error) = self.fill_in_profile_file() {
+            self.log(&error);
         }
-        let (settings, folders) = self.game()?;
+        let active = self.game_to_restore(&lock(&self.library).clone());
+        let settings = &active.settings;
+        let folders = game::folders(&settings.install_path)?;
         if modded {
-            match game::update_state(&settings) {
+            match game::update_state(settings) {
                 GameUpdate::None => {}
                 GameUpdate::Waiting => {
                     return Err("Steam has an update for SnowRunner waiting, which would replace the modded files. Install it in Steam's downloads first, then start again.".into());
@@ -1665,71 +2154,110 @@ impl App {
                 }
             }
         }
+        let mut game = self.open_session(active.clone());
         let places = Places {
             data: &self.data,
             game: &folders,
             mods_path: &settings.mods_path,
             profile_config_path: &settings.profile_config_path,
+            owner: JournalGame {
+                store: settings.store,
+                install_path: settings.install_path.clone(),
+            },
+            called: &game.phrase,
         };
         if !modded {
             // Vanilla also means without the mods from the game's own browser.
             if let Err(error) = deploy::apply(Prepared::default(), &places) {
+                // What was changed until then is undone after the session.
                 self.log(&error);
             }
             self.set_session(
                 SessionPhase::Starting,
                 false,
-                "Starting the game without mods",
+                &format!("Starting {} without mods", game.phrase),
             );
-            return Ok(());
+            return Ok(game);
         }
         self.set_session(SessionPhase::Deploying, true, "Preparing the mods");
-        let result = (|| {
-            if settings.backup_saves {
-                self.back_up_saves(&settings)?;
-            }
-            let switched_off = self.renew_plans(&folders)?;
-            if !switched_off.is_empty() {
-                return Err(format!(
-                    "{} Start again to play without.",
-                    describe_switched_off(&switched_off)
-                ));
-            }
-            let mods = self.deploy_mods()?;
-            let prepared = deploy::prepare(&mods, &folders, settings.smart_merge)?;
-            self.log(&format!(
-                "Deploying {} mod(s), {} file(s)",
-                mods.len(),
-                prepared.preview.files
-            ));
-            for note in &prepared.preview.notes {
-                self.log(note);
-            }
-            // The game would play its own version, which it keeps up to date.
-            let pinned = deploy::describe_game_copies(&prepared, &settings.mods_path, true);
-            if !pinned.is_empty() {
-                return Err(pinned.join(" "));
-            }
-            let mut notes = deploy::describe_game_copies(&prepared, &settings.mods_path, false);
-            notes.extend(prepared.preview.warnings.iter().cloned());
-            deploy::apply(prepared, &places)?;
-            Ok(notes)
-        })();
-        match result {
-            Ok(notes) => {
+        match self.deploy_active_profile(settings, &folders, &places) {
+            Ok((mut notes, advice)) => {
+                notes.push(advice.clone());
+                game.advice = advice;
                 let message = format!(
-                    "The mods are in place. Starting the game. {}",
+                    "The mods are in place. Starting {}. {}",
+                    game.phrase,
                     notes.join(" ")
                 );
                 self.set_session(SessionPhase::Starting, true, message.trim());
-                Ok(())
+                Ok(game)
             }
-            Err(error) => {
-                self.log(&error);
-                self.set_session(SessionPhase::Idle, false, "");
-                Err(error)
-            }
+            Err(error) => Err(self.undo_failed_start(error)),
         }
+    }
+
+    /// Returns what the player should know about the mods that are now in place, and about the start.
+    fn deploy_active_profile(
+        &self,
+        settings: &Settings,
+        folders: &GameFolders,
+        places: &Places,
+    ) -> Result<(Vec<String>, String)> {
+        if settings.backup_saves {
+            self.back_up_saves(settings)?;
+        }
+        let switched_off = self.renew_plans(folders)?;
+        if !switched_off.is_empty() {
+            return Err(format!(
+                "{} Start again to play without.",
+                describe_switched_off(&switched_off)
+            ));
+        }
+        let mods = self.deploy_mods()?;
+        let prepared = deploy::prepare(&mods, folders, settings.smart_merge)?;
+        self.log(&format!(
+            "Deploying {} mod(s), {} file(s)",
+            mods.len(),
+            prepared.preview.files
+        ));
+        for note in &prepared.preview.notes {
+            self.log(note);
+        }
+        // The game would play its own version, which it keeps up to date.
+        let pinned = deploy::describe_game_copies(&prepared, &settings.mods_path, true);
+        if !pinned.is_empty() {
+            return Err(pinned.join(" "));
+        }
+        let mut notes = deploy::describe_game_copies(&prepared, &settings.mods_path, false);
+        notes.extend(prepared.preview.warnings.iter().cloned());
+        let is_profile_changed = deploy::apply(prepared, places)?;
+        let has_cloud =
+            settings.store == StoreId::Epic && settings.launch_mode == LaunchMode::Store;
+        // Epic syncs that file with the saves, and sees a change that was not made in the game.
+        let is_asked = is_profile_changed && has_cloud;
+        Ok((notes, if is_asked { EPIC_CLOUD } else { "" }.into()))
+    }
+
+    /// Returns the error for whoever asked for the start. The caller holds `files`, and
+    /// [`App::finish_failed_start`] has to follow.
+    fn undo_failed_start(&self, error: String) -> String {
+        self.log(&error);
+        let problem = if deploy::has_journal(&self.data) {
+            match self.restore_now("") {
+                Ok(Undone::Fully | Undone::ButShared) => return error,
+                Ok(Undone::Nothing) => {
+                    let problem = "Restoring has to wait until the game is closed.";
+                    self.set_session(SessionPhase::Running, true, problem);
+                    lock(&self.current).is_unfollowed = true;
+                    return format!("{error} {problem}");
+                }
+                Err(problem) => format!("Restoring also failed: {problem}"),
+            }
+        } else {
+            String::new()
+        };
+        self.set_session(SessionPhase::Idle, false, "");
+        format!("{error} {problem}").trim().into()
     }
 
     /// Whether SnowMan has to stay open to put the game back afterwards.
@@ -1737,159 +2265,399 @@ impl App {
         self.session().phase != SessionPhase::Idle && deploy::has_journal(&self.data)
     }
 
-    /// Follows the game until it closes, then restores. Blocks for the whole session.
-    pub fn follow_game(&self, modded: bool, already_running: bool) {
-        const START_LIMIT: Duration = Duration::from_secs(300);
+    /// Follows the session's game until it closes, then restores. Blocks until there is nothing left to
+    /// do, which includes waiting for another game that uses the Mods folder.
+    pub fn follow_game(&self, game: &SessionGame, modded: bool, already_running: bool) {
         // Read now: “Restore now” removes the journal.
         let must_restore = modded || deploy::has_journal(&self.data);
+        if already_running || self.wait_for_start(game, modded, must_restore) {
+            self.follow_running_game(game, modded, must_restore);
+        }
+        self.finish_waiting();
+    }
+
+    /// Returns whether the session's game runs. If not, the session is over, or only waiting.
+    fn wait_for_start(&self, game: &SessionGame, modded: bool, must_restore: bool) -> bool {
+        // Epic's question can still be open, and holds up the start.
+        let tell = |message: &str| {
+            let message = format!("{message} {}", game.advice);
+            self.step(game, &[Starting], Starting, modded, message.trim());
+        };
+        let mut uncertain = 0;
+        const START_LIMIT: Duration = Duration::from_secs(300);
+        use SessionPhase::{Idle, Restoring, Starting};
         let started = Instant::now();
-        let mut running = already_running;
         let mut is_late = false;
+        let mut is_other_told = false;
         let mut updating = 0;
         let mut must_retry = false;
-        while !running {
+        loop {
             // "Restore now" was used.
-            if self.session().phase != SessionPhase::Starting {
-                return;
+            if self.phase_of(game) != Some(Starting) {
+                return false;
             }
             if !is_late && started.elapsed() > START_LIMIT {
                 if !must_restore {
-                    break;
+                    self.step(game, &[Starting], Idle, false, "");
+                    return false;
                 }
                 // Steam may be updating the game first. Taking the mods away now would let it start
                 // without them, with a save that needs them.
                 is_late = true;
-                self.set_session(
-                    SessionPhase::Starting,
-                    modded,
-                    "The game has not started yet. SnowMan keeps waiting for it. Use “Restore now” if you do not want to play.",
-                );
+                let message = format!("{} has not started yet. SnowMan keeps waiting for it. Use “Restore now” if you do not want to play.", game.capital());
+                tell(&message);
             }
-            running = game::is_running();
-            if !running {
-                // Twice in a row: Steam also checks the files briefly before a normal start.
-                let is_updating = game::update_state(&self.settings()) == GameUpdate::Running;
-                updating = if is_updating { updating + 1 } else { 0 };
-                if modded && (updating >= 2 || must_retry) {
-                    let Err(error) = self.try_restore(GAME_IS_UPDATED) else {
-                        return;
-                    };
-                    // Steam holds a file. The session stays open, so that a game that starts now is
-                    // still followed and restored.
-                    self.log(&error);
-                    must_retry = true;
-                    self.set_session(
-                        SessionPhase::Starting,
-                        true,
-                        "Steam is updating SnowRunner. SnowMan takes the mods out as soon as it can.",
-                    );
+            let now = self.who_runs(game);
+            if now.is_own {
+                // Any game has no path for a moment while it closes.
+                uncertain += 1;
+                if now.is_certain || uncertain >= 3 {
+                    return true;
                 }
                 std::thread::sleep(POLL);
+                continue;
             }
+            uncertain = 0;
+            if !now.others.is_empty() && !is_other_told {
+                is_other_told = true;
+                let other = capitalise(&now.others.join(" and "));
+                let mut message = format!("{other} was started, not {}.", game.phrase);
+                if modded {
+                    message += &format!(" The mods are in {}.", game.phrase);
+                }
+                tell(&message);
+            }
+            // Twice in a row: Steam also checks the files briefly before a normal start.
+            let is_updating = game::update_state(&game.settings) == GameUpdate::Running;
+            updating = if is_updating { updating + 1 } else { 0 };
+            if modded && (updating >= 2 || must_retry) {
+                match self.restore_if_current(game, GAME_IS_UPDATED) {
+                    Ok(Undone::Fully | Undone::ButShared) => return false,
+                    // It started just now.
+                    Ok(Undone::Nothing) => {
+                        self.step(game, &[Restoring], Starting, true, "");
+                        continue;
+                    }
+                    Err(error) => {
+                        // Steam holds a file. The session stays open, so that a game that starts now
+                        // is still followed and restored.
+                        self.log(&error);
+                        must_retry = true;
+                        self.step(
+                            game,
+                            &[Restoring],
+                            Starting,
+                            true,
+                            "Steam is updating SnowRunner. SnowMan takes the mods out as soon as it can.",
+                        );
+                    }
+                }
+            }
+            std::thread::sleep(POLL);
         }
-        if running {
-            self.log("The game is running");
-            self.set_session(SessionPhase::Running, modded, "");
+    }
+
+    fn follow_running_game(&self, game: &SessionGame, modded: bool, must_restore: bool) {
+        use SessionPhase::{Idle, Restoring, Running, Starting};
+        self.log(&format!("{} is running", game.capital()));
+        loop {
+            // From running or restoring if it was started again before it could be restored.
+            if !self.step(game, &[Starting, Running, Restoring], Running, modded, "") {
+                return;
+            }
+            let mut others = Vec::new();
             // Steam can start the game twice; only a lasting absence means it was closed.
             let mut absent = 0;
             while absent < 3 {
                 std::thread::sleep(POLL);
-                absent = if game::is_running() { 0 } else { absent + 1 };
-                if self.session().phase != SessionPhase::Running {
+                let now = self.who_runs(game);
+                absent = if now.is_own { 0 } else { absent + 1 };
+                if self.phase_of(game) != Some(Running) {
                     return;
                 }
+                if now.is_own && now.others != others {
+                    others = now.others;
+                    let message = if others.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} is running too.", capitalise(&others.join(" and ")))
+                    };
+                    self.step(game, &[Running], Running, modded, &message);
+                }
             }
-        }
-        if must_restore {
-            self.restore_patiently("The game has closed. Its files are back to normal.");
-        } else {
-            self.set_session(SessionPhase::Idle, false, "");
+            if !must_restore {
+                self.step(game, &[Running], Idle, false, "");
+                return;
+            }
+            let done = format!(
+                "{} has closed. Its files are back to normal.",
+                game.capital()
+            );
+            if self.restore_patiently(game, &done) != Undone::Nothing {
+                return;
+            }
         }
     }
 
-    /// The game can hold its files for a moment after it has closed.
-    fn restore_patiently(&self, message: &str) {
-        for attempt in 1.. {
-            match self.try_restore(message) {
-                Ok(_) => return,
-                Err(error) if attempt == 10 => {
-                    self.set_session(
-                        SessionPhase::Idle,
-                        false,
-                        &format!("The game files could not be restored: {error} Use Restore to try again."),
-                    );
-                    return;
+    /// Does what a start that failed has left to do.
+    pub fn finish_failed_start(&self) {
+        // Taken by one thread only. Another session, which refused the start, has its own already.
+        let game = {
+            let mut current = lock(&self.current);
+            let is_unfollowed = std::mem::take(&mut current.is_unfollowed);
+            current.game.clone().filter(|_| is_unfollowed)
+        };
+        match game {
+            Some(game) => self.follow_game(&game, true, true),
+            None => self.finish_waiting(),
+        }
+    }
+
+    /// Puts back what the games share once no SnowRunner runs any more, and then does what had to wait
+    /// for the end of the session. Returns at once if nothing is needed.
+    pub fn finish_waiting(&self) {
+        self.wait_for_others();
+        self.correct_installations();
+    }
+
+    fn wait_for_others(&self) {
+        use SessionPhase::{Restoring, Waiting};
+        // A second thread waits here, and then finds nothing left to do.
+        let _only_one = lock(&self.waiter);
+        let Some(game) = lock(&self.current).game.clone() else {
+            return;
+        };
+        let mut names: Option<Vec<String>> = None;
+        let mut absent = 0;
+        loop {
+            match self.phase_of(&game) {
+                Some(Waiting) => {}
+                // “Restore now”, which ends in one of the other phases.
+                Some(Restoring) => {
+                    std::thread::sleep(POLL);
+                    continue;
                 }
+                _ => return,
+            }
+            let now = self.who_runs(&game);
+            if now.is_none() {
+                absent += 1;
+            } else {
+                absent = 0;
+                if names.as_ref().is_some_and(|names| *names != now.names) {
+                    let message = self.describe_waiting(&game, &now, "");
+                    self.step(&game, &[Waiting], Waiting, true, &message);
+                }
+                names = Some(now.names);
+            }
+            // Steam can start the game twice; only a lasting absence means it was closed.
+            if absent >= 3 {
+                let done = "The other game has closed. Everything is back to normal.";
+                if self.restore_patiently(&game, done) == Undone::Nothing {
+                    // The session's own game was started again between two attempts.
+                    let now = self.who_runs(&game);
+                    let message = self.describe_waiting(&game, &now, "");
+                    self.step(&game, &[Waiting, Restoring], Waiting, true, &message);
+                    names = Some(now.names);
+                    absent = 0;
+                }
+            } else {
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+
+    /// The game can hold its files for a moment after it has closed. Gives up after a while; the player
+    /// can then use Restore.
+    fn restore_patiently(&self, game: &SessionGame, done: &str) -> Undone {
+        for _ in 1..10 {
+            match self.restore_if_current(game, done) {
+                Ok(undone) => return undone,
                 Err(error) => {
                     self.log(&error);
-                    std::thread::sleep(Duration::from_secs(1));
+                    std::thread::sleep(RETRY);
                 }
             }
         }
+        self.restore_if_current(game, done).unwrap_or_else(|error| {
+            let message = if deploy::is_only_mods_folder_left(&self.data) {
+                format!(
+                    "The Mods folder could not be restored: {error} Use Restore to try again. {} is back to normal.",
+                    game.capital()
+                )
+            } else {
+                format!(
+                    "The files of {} could not be restored: {error} Use Restore to try again.",
+                    game.phrase
+                )
+            };
+            let from = [SessionPhase::Restoring];
+            self.step(game, &from, SessionPhase::Idle, false, &message);
+            Undone::Fully
+        })
     }
 
     /// Gives up on a session that cannot be restored, for example because its drive is gone for good.
     pub fn forget_session(&self) -> Result<AppState> {
-        let _files = lock(&self.files);
-        if self.session().phase != SessionPhase::Idle || game::is_running() {
-            return Err("Wait until the game has closed.".into());
+        {
+            let _files = lock(&self.files);
+            if self.session().phase != SessionPhase::Idle || !(self.computer.running)().is_empty() {
+                return Err("Wait until the game has closed.".into());
+            }
+            deploy::forget(&self.data)?;
         }
-        deploy::forget(&self.data)?;
         self.log("The interrupted session was given up");
+        self.correct_installations();
         Ok(self.changed())
     }
 
-    pub fn restore(&self, message: &str) -> Result<AppState> {
-        if game::is_running() {
-            return Err("SnowRunner is still running. Close it first.".into());
-        }
-        let result = self.try_restore(message);
-        if result.is_err() {
-            // The error itself goes to whoever asked.
-            self.set_session(SessionPhase::Idle, false, "");
-        }
-        result
-    }
-
-    /// The session stays in its restoring phase when this fails.
-    fn try_restore(&self, message: &str) -> Result<AppState> {
+    /// Restores at the player's wish, or after a failed start, which `why` then says. If the session
+    /// is waiting afterwards, [`App::finish_waiting`] has to follow.
+    pub fn restore(&self, why: &str) -> Result<AppState> {
         let _files = lock(&self.files);
-        if game::is_running() {
-            return Err("SnowRunner is still running.".into());
-        }
-        self.set_session(SessionPhase::Restoring, true, "Restoring the game files");
-        let notes = deploy::restore(&self.data)?;
-        let message = if notes.is_empty() {
-            message.to_string()
+        let game = self.game_of_session();
+        let done = if deploy::is_only_mods_folder_left(&self.data) {
+            format!("{why} The Mods folder is back to normal.")
         } else {
-            format!("{message} {}", notes.join(" "))
+            format!("{why} {}", game.is_back_to_normal())
         };
-        Ok(self.set_session(SessionPhase::Idle, false, &message))
+        match self.restore_now(done.trim()) {
+            Ok(Undone::Nothing) => Err(format!(
+                "{} is still running. Close it first.",
+                game.capital()
+            )),
+            Ok(_) => Ok(self.state()),
+            Err(error) => {
+                // The error itself goes to whoever asked.
+                self.set_session(SessionPhase::Idle, false, "");
+                Err(error)
+            }
+        }
     }
 
-    /// Finishes a session that SnowMan did not see the end of. Returns true if the game still runs.
-    pub fn recover(&self) -> bool {
-        if !deploy::has_journal(&self.data) {
-            return false;
+    /// The game of the open session, or else the one that still has to be restored.
+    fn game_of_session(&self) -> SessionGame {
+        let current = lock(&self.current).game.clone();
+        current.unwrap_or_else(|| self.game_to_restore(&lock(&self.library).clone()))
+    }
+
+    /// Restores a session, unless it is over by now: then the files belong to nobody, or to the next.
+    fn restore_if_current(&self, game: &SessionGame, done: &str) -> Result<Undone> {
+        let _files = lock(&self.files);
+        if self.phase_of(game).is_none() {
+            return Ok(Undone::Fully);
         }
-        if game::is_running() {
-            self.set_session(SessionPhase::Running, true, "");
-            return true;
+        self.restore_now(done)
+    }
+
+    /// Undoes as much of the session as the running games allow. The caller holds `files`. After an
+    /// error the session stays in its restoring phase.
+    fn restore_now(&self, done: &str) -> Result<Undone> {
+        let game = self.game_of_session();
+        let now = self.who_runs(&game);
+        let is_only_mods_folder_left = deploy::is_only_mods_folder_left(&self.data);
+        if now.is_own && !is_only_mods_folder_left {
+            return Ok(Undone::Nothing);
         }
+        let game = if game.number == 0 {
+            self.open_session(game)
+        } else {
+            game
+        };
+        if now.is_none() || !is_only_mods_folder_left {
+            let message = if is_only_mods_folder_left {
+                "Restoring the Mods folder".into()
+            } else {
+                format!("Restoring the files of {}", game.phrase)
+            };
+            self.set_session(SessionPhase::Restoring, true, &message);
+        }
+        let restored = deploy::restore(&self.data, &now.in_use)?;
+        if restored.is_waiting {
+            let so_far = if done == GAME_IS_UPDATED { done } else { "" };
+            let message = self.describe_waiting(&game, &now, so_far);
+            let message = format!("{message} {}", restored.notes.join(" "));
+            self.set_session(SessionPhase::Waiting, true, message.trim());
+            return Ok(Undone::ButShared);
+        }
+        let message = format!("{done} {}", restored.notes.join(" "));
+        self.set_session(SessionPhase::Idle, false, message.trim());
+        Ok(Undone::Fully)
+    }
+
+    /// Finishes a session that SnowMan did not see the end of. Returns its game if that still runs, and
+    /// blocks while another one does.
+    pub fn recover(&self) -> Option<SessionGame> {
+        let game = {
+            let _files = lock(&self.files);
+            if !deploy::has_journal(&self.data) {
+                return None;
+            }
+            let game = self.game_of_session();
+            if game.number == 0 {
+                self.open_session(game)
+            } else {
+                game
+            }
+        };
         self.log("Restoring after an interrupted session");
-        self.restore_patiently(
-            "The last session was interrupted. The game files are back to normal.",
+        let done = format!(
+            "The last session was interrupted. {}",
+            game.is_back_to_normal()
         );
-        false
+        if self.restore_patiently(&game, &done) == Undone::Nothing {
+            let from = [SessionPhase::Idle, SessionPhase::Restoring];
+            self.step(&game, &from, SessionPhase::Running, true, "");
+            return Some(game);
+        }
+        self.finish_waiting();
+        None
     }
 
-    /// Zips the save folder, keeping the last few copies.
+    /// Everything that a start of SnowMan has to do about a session that was interrupted.
+    pub fn finish_interrupted_session(&self) {
+        if !deploy::has_journal(&self.data) {
+            return;
+        }
+        if let Some(game) = self.recover() {
+            self.follow_game(&game, true, true);
+        }
+    }
+
+    /// Says what is left to put back. `so_far` can say more about the rest.
+    fn describe_waiting(&self, game: &SessionGame, running: &Running, so_far: &str) -> String {
+        let is_profile_left = !deploy::is_only_mods_folder_left(&self.data);
+        let so_far = match (so_far, is_profile_left) {
+            ("", false) => format!("{} is back to normal.", game.capital()),
+            ("", true) => format!(
+                "{} is back to normal, except for its list of mods.",
+                game.capital()
+            ),
+            _ => so_far.into(),
+        };
+        let rest = if is_profile_left {
+            "puts back the list of mods, which that game may use too,"
+        } else {
+            "tidies the Mods folder"
+        };
+        let verb = if running.names.len() > 1 { "are" } else { "is" };
+        format!(
+            "{so_far} SnowMan {rest} when {} {verb} closed.",
+            running.names.join(" and ")
+        )
+    }
+
+    /// Zips the save folder, keeping the last few copies of each account.
     fn back_up_saves(&self, settings: &Settings) -> Result<()> {
         let config = Path::new(&settings.profile_config_path);
         let Some(saves) = config.parent().filter(|_| config.is_file()) else {
             return Ok(());
         };
-        let folder = self.data.join("backups").join("saves");
+        let folder = self
+            .data
+            .join("backups")
+            .join("saves")
+            .join(account_folder(settings.store, saves));
         fs::create_dir_all(&folder).context(|| "Cannot create the backup folder")?;
         let name = chrono::Local::now()
             .format("saves-%Y%m%d-%H%M%S.zip")
@@ -1955,6 +2723,55 @@ impl App {
     }
 }
 
+fn capitalise(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or(String::new(), |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+/// Names a folder for the save backups of one account of a store.
+fn account_folder(store: StoreId, saves: &Path) -> String {
+    let store = match store {
+        StoreId::Steam => "steam",
+        StoreId::Epic => "epic",
+        StoreId::Other => "other",
+    };
+    let name = |path: Option<&Path>| -> String {
+        path.and_then(Path::file_name)
+            .map_or(String::new(), |n| n.to_string_lossy().into_owned())
+    };
+    // Steam: …/userdata/<id>/1465360/remote
+    let app = saves.parent();
+    let is_steam =
+        name(Some(saves)).eq_ignore_ascii_case("remote") && name(app) == game::STEAM_APP_ID;
+    let account = if is_steam {
+        name(app.and_then(Path::parent))
+    } else {
+        name(Some(saves))
+    };
+    if !account.is_empty() && account.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return format!("{store}-{account}");
+    }
+    let path = game::text(Some(saves.into())).to_lowercase();
+    format!("{store}-{:08x}", crc32fast::hash(path.as_bytes()))
+}
+
+/// The list as the UI gets it.
+fn describe_installations(list: &[SavedInstallation]) -> Vec<Installation> {
+    list.iter()
+        .map(|item| Installation {
+            id: item.id.clone(),
+            store: item.store,
+            install_path: item.install_path.clone(),
+            name: name_of(list, item.store, &item.install_path),
+            phrase: phrase_of(list, item.store, &item.install_path),
+            is_found: game::folders(&item.install_path).is_ok(),
+            is_detected: item.is_detected,
+        })
+        .collect()
+}
+
 fn describe_switched_off(names: &[String]) -> String {
     format!(
         "Switched off, because they no longer fit this version of the game: {}.",
@@ -2004,32 +2821,31 @@ fn local_key(name: &str) -> String {
     )
 }
 
-fn game_version(folders: &GameFolders) -> Result<String> {
+/// What plans are made for. `None` while a pak cannot be opened.
+fn game_version(folders: &GameFolders) -> Result<Option<String>> {
     /// Raise this when plans hold something new, so that installed mods get it too.
     const PLAN_FORMAT: u32 = 3;
+    let content = game_index::content_of(&folders.paks)?;
     // A new version of SnowMan may know better, too.
-    Ok(format!(
-        "{}-{}-{PLAN_FORMAT}",
-        game_index::version_of(&folders.paks)?,
-        env!("CARGO_PKG_VERSION")
-    ))
+    let snowman = env!("CARGO_PKG_VERSION");
+    Ok(content.map(|content| format!("{content}-{snowman}-{PLAN_FORMAT}")))
 }
 
 fn read_plan(folder: &Path) -> Option<SavedPlan> {
     serde_json::from_slice(&fs::read(folder.join("plan.json")).ok()?).ok()
 }
 
-fn write_plan(folder: &Path, files: &Path, title: &str, game: &GameFolders) -> Result<InstallPlan> {
+/// Analyses a mod with what can be read of the game.
+fn make_plan(files: &Path, title: &str, game: &GameFolders) -> Result<SavedPlan> {
     // First: if the game changes meanwhile, the plan has to count as an old one.
     let version = game_version(game)?;
     let index = GameIndex::cached(&game.paks)?;
-    let saved = SavedPlan {
-        game: version,
+    Ok(SavedPlan {
+        game: version
+            .filter(|_| index.is_complete)
+            .unwrap_or_else(|| INCOMPLETE.into()),
         plan: archive::plan(files, title, &index)?,
-    };
-    let bytes = serde_json::to_vec(&saved).context(|| "Cannot save the mod's plan")?;
-    deploy::write_atomic(&folder.join("plan.json"), &bytes)?;
-    Ok(saved.plan)
+    })
 }
 
 /// Virus scanners briefly lock freshly written files.

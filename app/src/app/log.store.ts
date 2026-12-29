@@ -1,4 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
+import { AppStateStore } from './app-state.store';
 import { BACKEND, describeError } from './backend.bridge';
 import type { LogFile, LogSource, LogText } from './backend.types';
 import { splitLines } from './log-lines';
@@ -23,6 +24,7 @@ const newestFirst = (a: LogFile, b: LogFile) =>
 export class LogStore {
   private readonly backend = inject(BACKEND);
   private readonly notifications = inject(NotificationStore);
+  private readonly app = inject(AppStateStore);
 
   private readonly files = signal<readonly LogFile[]>([]);
   private readonly loaded = signal(false);
@@ -37,6 +39,8 @@ export class LogStore {
   /** The version of the log that `text` holds. */
   private readVersion = '';
   private isRefreshing = false;
+  /** The game that the listed logs are of. Another one has logs of the same names. */
+  private listedGame = '';
 
   readonly isLoaded = this.loaded.asReadonly();
   readonly content = this.text.asReadonly();
@@ -47,6 +51,10 @@ export class LogStore {
 
   readonly selected = computed(
     () => this.files().find((file) => file.id === this.selectedId()) ?? null,
+  );
+  /** Whose logs of mods are listed, if there are several games. */
+  readonly game = computed(() =>
+    this.app.installations().length > 1 ? this.app.sessionGame() : '',
   );
   readonly emptyCount = computed(() => this.files().filter((file) => file.size === 0).length);
   readonly groups = computed<LogGroup[]>(() =>
@@ -65,8 +73,10 @@ export class LogStore {
     }
     this.isRefreshing = true;
     try {
+      const game = this.app.sessionGame();
       const files = await this.backend.invokeCommand('list_logs');
-      const previous = this.selected();
+      const previous = game === this.listedGame ? this.selected() : null;
+      this.listedGame = game;
       this.files.set(files);
       this.listFailure.set('');
       if (!this.selected()) {

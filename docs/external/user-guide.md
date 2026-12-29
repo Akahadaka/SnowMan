@@ -6,6 +6,7 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 ## First start
 
 1. SnowMan looks for the game on Steam and Epic (old and new launcher). If it finds nothing, choose the folder that holds `en_us` and `Sources`.
+   If you have the game on both, SnowMan asks which one to use first.
 2. To browse mods online, open **Settings** and add a mod.io API key (free, from
    <https://mod.io/me/access>). Some builds include a key, and then there is nothing to do. Signing in
    by email is optional. Without a key you can still import files you downloaded yourself.
@@ -31,6 +32,18 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 
 Keep SnowMan open while you play. It restores the game when the game closes. If SnowMan or the PC
 stops in the middle, open SnowMan again and it finishes the job.
+
+## The game on both Steam and Epic
+
+SnowMan lists every installation it finds. **Game**, above the profile, says which one it works on. Switch there. That
+changes no game file.
+
+- Your mods and profiles are shared, so you download a mod once. Each game remembers the profile you last used with it.
+- One modded game at a time. SnowMan does not start one while the other runs.
+- Steam and Epic share one Mods folder. If the other game is still open when you stop playing, SnowMan puts back the
+  game you played at once, and tidies that folder when the other one is closed. Leave SnowMan open until then.
+- A new installation has to run once without mods before SnowMan can switch on .pak mods in it.
+- A copy that is not found by itself: **Settings** > **Add a folder…**. If you move it, use **Change folder…** there.
 
 ## Playing together
 
@@ -91,7 +104,8 @@ files. SnowMan names the mod that a log belongs to when it can tell. Lines that 
 marked, and **Only problems** hides the rest. The page follows a log while the game writes to it.
 
 Mods make their logs while you play, so a mod that never ran has none. Of a very long log, only the
-last part is shown.
+last part is shown. If you have the game on both Steam and Epic, the logs of mods are those of the game chosen above
+the profile.
 
 ## Troubleshooting
 
@@ -99,12 +113,15 @@ last part is shown.
 |---|---|
 | A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version: mods with program code say so in their log, see **Logs** |
 | Truck or map mods (.pak) do not show up | See whether **Settings** says that the game does not use the chosen mods folder |
+| **Waiting for the other game** | Close the other SnowRunner. SnowMan then tidies the Mods folder by itself |
 | The game does not start | Start vanilla. If that works, switch off half of the mods at a time to find the cause |
 | Epic reports a **Cloud sync conflict** when you start modded | Choose **Use local saves**, unless you have played on another PC since. SnowMan has just switched your mods on in a file that Epic syncs with your saves. With the cloud copy, .pak mods may not load |
 | **Restore game files** is offered | Something kept a game file open. Close the game and click it |
-| Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let Steam verify the game |
-| Files still look wrong | Steam: Properties > Installed Files > Verify. SnowMan notices the new files |
+| Restoring keeps failing | Connect the drive with the game under its old letter. If it is gone for good, choose **It cannot be restored…** and let the store verify the game |
+| Files still look wrong | Steam: Properties > Installed Files > Verify. Epic has a Verify button too, in the options of the game in your library. SnowMan notices the new files |
 | Asking for help | Include the log of the mod, or SnowMan's own. **Logs** > **Copy** or **Show in folder** |
 
-SnowMan copies your save games before every modded session. The copies are in its data folder.
+SnowMan copies your save games before every modded session, and keeps the last 10 copies for each account. They are
+in its data folder, under `backups/saves`. Copies made by an older SnowMan lie there without a folder of their own, and are
+not deleted any more.
 Mods that add content can leave traces in a save, so keep a copy before removing such a mod.

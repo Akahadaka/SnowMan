@@ -5,12 +5,40 @@ use crate::pe::tests::write_library;
 use std::fs::File;
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
+use std::sync::Arc;
 
 const TRUCK: &str = "[media]/classes/trucks/a.xml";
+
+/// What the pretend computer answers.
+#[derive(Default)]
+struct Pretend {
+    found: Vec<DetectedGame>,
+    running: Vec<Option<PathBuf>>,
+    /// Given once instead of `running`.
+    once: Option<Option<PathBuf>>,
+    /// How often that was asked since it changed.
+    asked: usize,
+}
+
+fn computer(pretend: &Arc<Mutex<Pretend>>) -> Computer {
+    let (found, running) = (Arc::clone(pretend), Arc::clone(pretend));
+    Computer {
+        detect: Box::new(move |_| lock(&found).found.clone()),
+        running: Box::new(move || {
+            let mut pretend = lock(&running);
+            pretend.asked += 1;
+            match pretend.once.take() {
+                Some(program) => vec![program],
+                None => pretend.running.clone(),
+            }
+        }),
+    }
+}
 
 struct World {
     dir: tempfile::TempDir,
     app: App,
+    pretend: Arc<Mutex<Pretend>>,
 }
 
 /// The app with a small pretend game. Nothing outside the temporary folder is touched.
@@ -37,7 +65,6 @@ fn world() -> World {
         r#"{"id":5,"name":"Game mod","modfile":{"id":1}}"#,
     )
     .unwrap();
-    // Written before the first start, so that the real game is not looked for.
     let settings = Settings {
         install_path: at("game").to_string_lossy().into(),
         mods_path: at("docs/Mods").to_string_lossy().into(),
@@ -50,17 +77,28 @@ fn world() -> World {
     }
     .save(&at("data"))
     .unwrap();
-    let app = App::new(
-        at("data"),
-        at("docs"),
+    let pretend = Arc::default();
+    let app = start(&at("data"), &at("docs"), &pretend);
+    World { dir, app, pretend }
+}
+
+fn start(data: &Path, documents: &Path, pretend: &Arc<Mutex<Pretend>>) -> App {
+    App::new(
+        data.into(),
+        documents.into(),
         "SnowMan test".into(),
+        computer(pretend),
         Box::new(|_| {}),
     )
-    .unwrap();
-    World { dir, app }
+    .unwrap()
 }
 
 impl World {
+    /// SnowMan started again on the same data, as after a crash.
+    fn restart(&self) -> App {
+        start(&self.app.data, &self.app.documents, &self.pretend)
+    }
+
     fn archive(&self, name: &str, files: &[(&str, &str)]) -> String {
         let path = self.dir.path().join(name);
         let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
@@ -218,15 +256,9 @@ fn a_restart_after_a_crash_restores_the_game() {
     w.app.import_local(&zip, true).unwrap();
     w.app.begin_session(true).unwrap();
 
-    let again = App::new(
-        w.app.data.clone(),
-        w.app.documents.clone(),
-        "SnowMan test".into(),
-        Box::new(|_| {}),
-    )
-    .unwrap();
+    let again = w.restart();
     assert!(again.begin_session(true).is_err());
-    assert!(!again.recover());
+    assert!(again.recover().is_none());
     assert_eq!(w.game_file(TRUCK), "<Truck/>");
     assert!(again.session().message.contains("interrupted"));
     assert_eq!(again.state().library.len(), 1);
@@ -515,7 +547,7 @@ fn takes_the_mods_out_when_steam_updates_the_game() {
     fs::rename(w.dir.path().join("game"), &install).unwrap();
     w.app
         .edit(|l| {
-            l.settings.install_path = install.to_string_lossy().into();
+            l.installations[0].install_path = install.to_string_lossy().into();
             Ok(())
         })
         .unwrap();
@@ -534,7 +566,7 @@ fn takes_the_mods_out_when_steam_updates_the_game() {
     w.app.set_session(SessionPhase::Idle, false, "");
 
     set_steam_state(4);
-    w.app.begin_session(true).unwrap();
+    let game = w.app.begin_session(true).unwrap();
     assert_ne!(fs::read(&pak).unwrap(), vanilla);
     set_steam_state(1030);
     // Steam can hold a file at first. The session then goes on until the mods are out.
@@ -549,7 +581,7 @@ fn takes_the_mods_out_when_steam_updates_the_game() {
             assert_ne!(w.app.session().phase, SessionPhase::Idle);
             drop(held);
         });
-        w.app.follow_game(true, false);
+        w.app.follow_game(&game, true, false);
     });
     assert_eq!(fs::read(&pak).unwrap(), vanilla);
     assert_eq!(w.app.session().phase, SessionPhase::Idle);
@@ -928,14 +960,8 @@ fn a_library_from_before_there_were_versions_can_be_played() {
     }
     fs::write(&state, json.to_string()).unwrap();
 
-    let app = App::new(
-        w.app.data.clone(),
-        w.app.documents.clone(),
-        "SnowMan test".into(),
-        Box::new(|_| {}),
-    )
-    .unwrap();
-    let w = World { dir: w.dir, app };
+    let app = w.restart();
+    let w = World { app, ..w };
     assert_eq!(w.version_in(&first), (1, false));
     w.app.begin_session(true).unwrap();
     assert_eq!(w.game_file(TRUCK), "<Truck v=\"1\"/>");
@@ -978,17 +1004,19 @@ fn mods_are_analysed_again_when_the_game_changes() {
         .mod_folder(&w.app.state().library[0])
         .join("plan.json");
     let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
-    let update_game = |seconds: u64| {
-        let file = fs::OpenOptions::new().write(true).open(&pak).unwrap();
-        let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
-        file.set_modified(time).unwrap();
+    let update_game = || {
+        let files: [(&str, &[u8]); 2] = [
+            ("[media]\\classes\\trucks\\a.xml", b"<Truck/>"),
+            ("[media]\\classes\\trucks\\new.xml", b"<Truck/>"),
+        ];
+        write_pak(&pak, &files);
     };
     let mut watch = GameWatch::default();
     w.app.watch_game_version(&mut watch);
     w.app.watch_game_version(&mut watch);
     let first = fs::read(&plan).unwrap();
 
-    update_game(1_000_000_000);
+    update_game();
     w.app.watch_game_version(&mut watch);
     assert_eq!(fs::read(&plan).unwrap(), first, "it may still be changing");
     w.app.watch_game_version(&mut watch);
@@ -1026,6 +1054,1684 @@ fn mods_are_analysed_again_when_the_game_changes() {
         w.app.watch_game_version(&mut watch);
     }
     assert_eq!(fs::read(&plan).unwrap(), second);
+}
+
+// ----- two installations
+
+const EPIC_PROFILE: &str = "docs/My Games/SnowRunner/base/storage/abc123/user_profile.dat";
+
+/// Steam's game, which is active, and Epic's beside it. Both have the same content, and one mod in the
+/// paks as well as one in the shared folder is on.
+fn two_games() -> World {
+    let mut w = world();
+    let at = |p: &str| w.dir.path().join(p);
+    for file in [
+        "preload/paks/client/initial.pak",
+        "Sources/Bin/SnowRunner.exe",
+    ] {
+        let to = at("epic/en_us").join(file);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(at("game").join(file), to).unwrap();
+    }
+    let pak = at("epic/en_us/preload/paks/client/initial.pak");
+    let file = fs::OpenOptions::new().write(true).open(pak).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
+    fs::create_dir_all(at(EPIC_PROFILE).parent().unwrap()).unwrap();
+    fs::write(at(EPIC_PROFILE), "{\"UserProfile\":{\"epic\":1}}\0").unwrap();
+
+    let steam = w.detected(StoreId::Steam, "game", "saves/user_profile.cfg");
+    let epic = w.detected(StoreId::Epic, "epic", EPIC_PROFILE);
+    lock(&w.pretend).found = vec![steam, epic];
+    w.app = w.restart();
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    let pak = w.dir.path().join("Shared.pak");
+    write_pak(&pak, &[("classes\\trucks\\mine.xml", b"<Truck/>")]);
+    w.app.import_local(&pak.to_string_lossy(), true).unwrap();
+    w
+}
+
+/// Checksums of both games with their profile files, and of the shared folder.
+type Prints = [std::collections::HashMap<PathBuf, u32>; 3];
+
+impl World {
+    fn detected(&self, store: StoreId, folder: &str, profile: &str) -> DetectedGame {
+        let path = |p: &str| game::text(Some(self.dir.path().join(p)));
+        DetectedGame {
+            store,
+            install_path: path(folder),
+            mods_path: path("docs/Mods"),
+            profile_config_path: path(profile),
+        }
+    }
+
+    fn id_of(&self, store: StoreId) -> String {
+        let list = self.app.state().installations;
+        list.into_iter().find(|i| i.store == store).unwrap().id
+    }
+
+    fn switch_to(&self, store: StoreId) -> AppState {
+        self.app.select_installation(&self.id_of(store)).unwrap()
+    }
+
+    /// Starts and closes games, and waits until the thread that follows them has seen it.
+    fn run(&self, games: &[&str]) {
+        self.set_running(games);
+        let started = Instant::now();
+        while lock(&self.pretend).asked < 8 && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn set_running(&self, games: &[&str]) {
+        let programs = games.iter().map(|game| match *game {
+            "steam" => Some(self.dir.path().join("game/Sources/Bin/SnowRunner.exe")),
+            "epic" => Some(
+                self.dir
+                    .path()
+                    .join("epic/en_us/Sources/Bin/SnowRunner.exe"),
+            ),
+            "refused" => None,
+            other => Some(PathBuf::from(other)),
+        });
+        let running = programs.collect();
+        let mut pretend = lock(&self.pretend);
+        pretend.running = running;
+        pretend.asked = 0;
+    }
+
+    fn prints(&self) -> Prints {
+        let of = |folders: [&str; 2]| {
+            let mut all = std::collections::HashMap::new();
+            for folder in folders {
+                all.extend(deploy::fingerprint(&self.dir.path().join(folder)));
+            }
+            // Copies that SnowMan keeps for the next session.
+            all.retain(|p, _| !p.to_string_lossy().contains(".snowman"));
+            all
+        };
+        [
+            of(["game", "saves"]),
+            of(["epic", "docs/My Games"]),
+            of(["docs/Mods", "docs/Mods"]),
+        ]
+    }
+}
+
+fn own_log(app: &App) -> String {
+    fs::read_to_string(app.data.join("snowman.log")).unwrap_or_default()
+}
+
+/// Ends the session if the test fails, or its other threads would go on for ever.
+struct EndOnPanic<'a>(&'a App);
+
+impl Drop for EndOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.set_session(SessionPhase::Idle, false, "");
+        }
+    }
+}
+
+fn wait_for(app: &App, phase: SessionPhase) {
+    let started = Instant::now();
+    while app.session().phase != phase {
+        let now = app.session();
+        assert!(started.elapsed() < Duration::from_secs(20), "{now:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn both_games_are_listed_with_their_names() {
+    let w = two_games();
+    let state = w.app.state();
+    let names: Vec<_> = state.installations.iter().map(|i| &*i.name).collect();
+    assert_eq!(names, ["Steam", "Epic"]);
+    assert!(state
+        .installations
+        .iter()
+        .all(|i| i.is_found && i.is_detected));
+    // The one that an older SnowMan used stays active.
+    assert_eq!(state.active_installation_id, state.installations[0].id);
+    assert_eq!(state.session.game, "Steam");
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(json["installations"][1]["store"], "epic");
+    assert_eq!(json["installations"][1]["isFound"], true);
+    assert_eq!(json["activeInstallationId"], json["installations"][0]["id"]);
+    let waiting = serde_json::to_value(SessionPhase::Waiting).unwrap();
+    assert_eq!(waiting, "waiting");
+
+    // Uninstalled while SnowMan runs, and then looked for again.
+    fs::rename(w.dir.path().join("epic"), w.dir.path().join("moved")).unwrap();
+    let epic = &w.app.state().installations[1];
+    assert!(!epic.is_found && epic.is_detected);
+    lock(&w.pretend).found.pop();
+    let state = w.app.detect_games().unwrap();
+    assert!(!state.installations[1].is_detected);
+    let state = w.app.remove_installation(&state.installations[1].id);
+    assert_eq!(state.unwrap().installations.len(), 1);
+}
+
+#[test]
+fn the_player_chooses_between_several_at_the_first_start() {
+    let w = world();
+    let fresh = |found: Vec<DetectedGame>| {
+        lock(&w.pretend).found = found;
+        let data = tempfile::tempdir().unwrap();
+        let app = start(data.path(), &w.app.documents, &w.pretend);
+        (data, app)
+    };
+    let steam = w.detected(StoreId::Steam, "game", "saves/user_profile.cfg");
+    let epic = DetectedGame {
+        store: StoreId::Epic,
+        ..w.detected(StoreId::Epic, "epic", "")
+    };
+    fs::create_dir_all(w.dir.path().join("epic")).unwrap();
+    for file in [
+        "preload/paks/client/initial.pak",
+        "Sources/Bin/SnowRunner.exe",
+    ] {
+        let to = w.dir.path().join("epic").join(file);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(w.dir.path().join("game").join(file), to).unwrap();
+    }
+
+    let (_data, one) = fresh(vec![steam.clone()]);
+    assert_eq!(one.settings().install_path, steam.install_path);
+    assert!(one.state().game_ready);
+
+    let (data, several) = fresh(vec![steam, epic.clone()]);
+    let state = several.state();
+    assert_eq!(state.active_installation_id, "");
+    assert!(!state.game_ready && state.session.game.is_empty());
+    assert_eq!(state.settings.mods_path, epic.mods_path);
+    assert!(several.begin_session(true).is_err());
+    // Global settings can be changed before the choice.
+    let mut settings = several.settings();
+    settings.backup_saves = false;
+    settings.install_path.clone_from(&epic.install_path);
+    let state = several.update_settings(settings).unwrap();
+    assert!(!state.settings.backup_saves && state.settings.install_path.is_empty());
+    let again = start(data.path(), &w.app.documents, &w.pretend);
+    assert_eq!(again.state().active_installation_id, "", "still not chosen");
+    let id = state.installations[1].id.clone();
+    let state = again.select_installation(&id).unwrap();
+    assert!(state.game_ready);
+    assert_eq!(state.settings.install_path, epic.install_path);
+    let again = start(data.path(), &w.app.documents, &w.pretend);
+    assert_eq!(again.state().active_installation_id, id);
+}
+
+#[test]
+fn a_profile_file_that_the_game_made_later_is_found() {
+    let w = two_games();
+    let file = w.dir.path().join(EPIC_PROFILE);
+    let content = fs::read(&file).unwrap();
+    let known = std::mem::take(&mut lock(&w.pretend).found[1].profile_config_path);
+    fs::remove_file(&file).unwrap();
+    w.app
+        .edit(|l| {
+            l.installations[1].profile_config_path.clear();
+            Ok(())
+        })
+        .unwrap();
+    let state = w.switch_to(StoreId::Epic);
+    assert_eq!(state.settings.profile_config_path, "");
+    let error = w.app.begin_session(true).unwrap_err();
+    assert!(error.contains("Start the Epic game once"), "{error}");
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+
+    // The start of a session looks again, and so does a switch, and a start of SnowMan.
+    fs::write(&file, &content).unwrap();
+    w.app.begin_session(true).unwrap();
+    assert_eq!(w.app.settings().profile_config_path, known);
+    w.app.restore("").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), content);
+    let forget = |l: &mut Library| {
+        l.installations[1].profile_config_path = "D:\\gone\\user_profile.dat".into();
+        Ok(())
+    };
+    w.app.edit(forget).unwrap();
+    w.switch_to(StoreId::Steam);
+    let state = w.switch_to(StoreId::Epic);
+    assert_eq!(state.settings.profile_config_path, known);
+    w.app.edit(forget).unwrap();
+    lock(&w.pretend).found[1]
+        .profile_config_path
+        .clone_from(&known);
+    let settings = w.restart().settings();
+    assert_eq!(settings.profile_config_path, known);
+}
+
+#[test]
+fn a_folder_can_be_added_and_removed() {
+    let w = two_games();
+    let own = w.dir.path().join("own");
+    let own_text = own.to_string_lossy().replace('\\', "/");
+    assert!(w.app.add_installation(&own_text, StoreId::Epic).is_err());
+    fs::rename(w.dir.path().join("game"), &own).unwrap();
+    let state = w.app.add_installation(&own_text, StoreId::Epic).unwrap();
+    let added = &state.installations[2];
+    assert_eq!(state.active_installation_id, added.id);
+    assert!(!added.is_detected && state.game_ready);
+    assert!(added.name.starts_with("Epic (") && added.name.contains("\\own"));
+    // The file of its store, which is the one the game uses wherever it is.
+    assert!(state.settings.profile_config_path.contains("abc123"));
+
+    let epic = w.id_of(StoreId::Epic);
+    assert!(w.app.remove_installation(&epic).is_err());
+    let id = added.id.clone();
+    let state = w.app.remove_installation(&id).unwrap();
+    assert_eq!(state.active_installation_id, "", "two are left");
+    // One that is listed is only made active.
+    let folder = w.dir.path().join("EPIC");
+    let state = w
+        .app
+        .add_installation(&folder.to_string_lossy(), StoreId::Other)
+        .unwrap();
+    assert_eq!(state.installations.len(), 2);
+    assert_eq!(state.active_installation_id, epic);
+    assert_eq!(state.settings.store, StoreId::Epic);
+}
+
+#[test]
+fn switching_changes_no_file_of_a_game() {
+    let w = two_games();
+    let before = w.prints();
+    let first = w.app.state().active_profile_id;
+    w.switch_to(StoreId::Epic);
+    let second = w.add_profile("Epic");
+    let state = w.switch_to(StoreId::Steam);
+    assert_eq!(state.active_profile_id, first);
+    assert_eq!(state.session.game, "Steam");
+    assert_eq!(w.switch_to(StoreId::Epic).active_profile_id, second);
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn switching_is_refused_while_files_are_changed() {
+    let w = two_games();
+    let epic = w.id_of(StoreId::Epic);
+    let folder = w.dir.path().join("epic").to_string_lossy().into_owned();
+    let refuses = |app: &App| {
+        assert!(app.select_installation(&epic).is_err());
+        assert!(app.add_installation(&folder, StoreId::Epic).is_err());
+        assert!(app.remove_installation(&epic).is_err());
+        assert!(app.update_settings(app.settings()).is_err());
+        assert!(app.begin_session(true).is_err());
+        assert_ne!(app.state().active_installation_id, epic);
+    };
+    w.app.begin_session(true).unwrap();
+    refuses(&w.app);
+    // Not restored yet. A game that has gone meanwhile stays as it is known.
+    lock(&w.pretend).found.clear();
+    let again = w.restart();
+    assert!(again.state().needs_restore);
+    refuses(&again);
+    assert!(again.state().installations.iter().all(|i| i.is_detected));
+    again.recover();
+    again.select_installation(&epic).unwrap();
+}
+
+#[test]
+fn a_switch_at_the_moment_of_start_mixes_nothing() {
+    let w = two_games();
+    let before = w.prints();
+    for _ in 0..6 {
+        w.switch_to(StoreId::Steam);
+        let epic = w.id_of(StoreId::Epic);
+        let game = std::thread::scope(|scope| {
+            let switch = scope.spawn(|| w.app.select_installation(&epic).is_ok());
+            let game = w.app.begin_session(true).unwrap();
+            let has_switched = switch.join().unwrap();
+            assert_eq!(game.settings.store == StoreId::Epic, has_switched);
+            game
+        });
+        let now = w.prints();
+        let is_epic = game.settings.store == StoreId::Epic;
+        assert_eq!(
+            (now[0] == before[0], now[1] == before[1]),
+            (is_epic, !is_epic)
+        );
+        assert_eq!(w.app.settings().install_path, game.settings.install_path);
+        w.app.restore("").unwrap();
+        assert_eq!(w.prints(), before);
+    }
+}
+
+#[test]
+fn the_other_game_does_not_end_the_wait_for_the_own_one() {
+    let w = two_games();
+    let before = w.prints();
+    let game = w.app.begin_session(true).unwrap();
+    let during = w.prints();
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        scope.spawn(|| w.app.follow_game(&game, true, false));
+        w.run(&["epic"]);
+        let session = w.app.session();
+        assert_eq!(session.phase, SessionPhase::Starting);
+        assert_eq!(
+            session.message,
+            "The Epic game was started, not the Steam game. The mods are in the Steam game."
+        );
+        w.run(&[]);
+        assert_eq!(w.app.session().phase, SessionPhase::Starting);
+        assert_eq!(w.prints(), during);
+        let told = "The Epic game was started, not";
+        w.run(&["epic"]);
+        assert_eq!(own_log(&w.app).matches(told).count(), 1);
+
+        w.run(&["epic", "steam"]);
+        assert_eq!(w.app.session().phase, SessionPhase::Running);
+        assert_eq!(w.app.session().message, "The Epic game is running too.");
+        w.run(&["steam"]);
+        assert_eq!(w.app.session().message, "");
+        w.set_running(&[]);
+        wait_for(&w.app, SessionPhase::Idle);
+    });
+    assert_eq!(w.prints(), before);
+    assert!(!w.app.state().needs_restore);
+}
+
+#[test]
+fn the_own_game_is_restored_while_the_other_one_runs() {
+    let w = two_games();
+    let before = w.prints();
+    let game = w.app.begin_session(true).unwrap();
+    let during = w.prints();
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        scope.spawn(|| w.app.follow_game(&game, true, false));
+        w.run(&["steam"]);
+        w.run(&["steam", "epic"]);
+        w.run(&["epic"]);
+        wait_for(&w.app, SessionPhase::Waiting);
+        assert_eq!(
+            w.app.session().message,
+            "The Steam game is back to normal. SnowMan tidies the Mods folder when the Epic game is closed."
+        );
+        assert_eq!(w.prints()[..2], before[..2]);
+        assert_eq!(w.prints()[2], during[2]);
+        assert!(w.app.has_open_session(), "the window has to stay open");
+        assert_eq!(w.app.state().session.game, "Steam");
+        assert!(!w.app.state().needs_restore);
+        assert!(w.app.begin_session(false).is_err());
+        assert!(w.app.select_installation(&w.id_of(StoreId::Epic)).is_err());
+        assert!(w.app.forget_session().is_err());
+
+        // The own game may be played again without mods meanwhile, but it uses the folder too.
+        w.run(&["epic", "steam"]);
+        w.run(&["steam"]);
+        assert_eq!(w.app.session().phase, SessionPhase::Waiting);
+        assert!(w
+            .app
+            .session()
+            .message
+            .ends_with("the Steam game is closed."));
+        assert_eq!(w.prints()[2], during[2]);
+        w.set_running(&[]);
+        wait_for(&w.app, SessionPhase::Idle);
+    });
+    assert_eq!(w.prints(), before);
+    w.switch_to(StoreId::Epic);
+}
+
+#[test]
+fn closing_the_other_game_first_ends_like_any_session() {
+    let w = two_games();
+    w.switch_to(StoreId::Epic);
+    let before = w.prints();
+    let game = w.app.begin_session(true).unwrap();
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        scope.spawn(|| w.app.follow_game(&game, true, false));
+        w.run(&["epic", "steam"]);
+        w.run(&["epic"]);
+        assert_eq!(w.app.session().phase, SessionPhase::Running);
+        assert_eq!(w.prints()[0], before[0]);
+        w.set_running(&[]);
+        wait_for(&w.app, SessionPhase::Idle);
+    });
+    assert_eq!(w.prints(), before);
+    let message = w.app.session().message;
+    assert!(
+        message.starts_with("The Epic game has closed."),
+        "{message}"
+    );
+}
+
+/// Ends the threads of a SnowMan without doing any of their work.
+fn kill(app: &App) {
+    app.set_session(SessionPhase::Idle, false, "");
+}
+
+#[test]
+fn snowman_killed_while_both_run_still_puts_both_back() {
+    let w = two_games();
+    let before = w.prints();
+    w.app.begin_session(true).unwrap();
+    let during = w.prints();
+    w.set_running(&["steam", "epic"]);
+    kill(&w.app);
+    let second = w.restart();
+    let game = second.recover().expect("the own game still runs");
+    assert_eq!(second.session().phase, SessionPhase::Running);
+    assert_eq!(second.state().session.game, "Steam");
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&second);
+        scope.spawn(|| second.follow_game(&game, true, true));
+        w.run(&["epic"]);
+        wait_for(&second, SessionPhase::Waiting);
+        assert_eq!(w.prints()[..2], before[..2]);
+        kill(&second);
+    });
+    // Killed again while it waits. The own game is even played once more.
+    for running in [&["epic"][..], &["epic", "steam"], &["steam"]] {
+        w.set_running(running);
+        let next = w.restart();
+        std::thread::scope(|scope| {
+            let _end = EndOnPanic(&next);
+            scope.spawn(|| assert!(next.recover().is_none()));
+            wait_for(&next, SessionPhase::Waiting);
+            assert_eq!(w.prints()[..2], before[..2]);
+            assert_eq!(w.prints()[2], during[2]);
+            kill(&next);
+        });
+    }
+    w.set_running(&[]);
+    let last = w.restart();
+    assert!(last.recover().is_none());
+    assert_eq!(last.session().phase, SessionPhase::Idle);
+    assert!(last.session().message.contains("interrupted"));
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn restore_now_leaves_the_shared_folder_to_the_other_game() {
+    let w = two_games();
+    let before = w.prints();
+    let game = w.app.begin_session(true).unwrap();
+    let during = w.prints();
+    w.set_running(&["steam"]);
+    let error = w.app.restore("").unwrap_err();
+    assert_eq!(error, "The Steam game is still running. Close it first.");
+    assert_eq!(w.prints(), during);
+    w.set_running(&["epic"]);
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        let follower = scope.spawn(|| w.app.follow_game(&game, true, false));
+        let state = w.app.restore("").unwrap();
+        assert_eq!(state.session.phase, SessionPhase::Waiting);
+        assert_eq!(w.prints()[..2], before[..2]);
+        assert_eq!(w.prints()[2], during[2]);
+        // Asking again, and more than one thread that wants to wait.
+        let state = w.app.restore("").unwrap();
+        assert_eq!(state.session.phase, SessionPhase::Waiting);
+        let waiters: Vec<_> = (0..3)
+            .map(|_| scope.spawn(|| w.app.finish_waiting()))
+            .collect();
+        w.run(&["epic"]);
+        assert_eq!(w.app.session().phase, SessionPhase::Waiting);
+        w.run(&[]);
+        for thread in waiters.into_iter().chain([follower]) {
+            thread.join().unwrap();
+        }
+    });
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert_eq!(w.prints(), before);
+    let tidied = "Everything is back to normal.";
+    assert_eq!(own_log(&w.app).matches(tidied).count(), 1);
+}
+
+#[test]
+fn a_thread_of_an_earlier_session_leaves_the_next_one_alone() {
+    let w = two_games();
+    let old = w.app.begin_session(true).unwrap();
+    w.app.restore("").unwrap();
+    w.app.begin_session(true).unwrap();
+    let during = w.prints();
+    // It would find a session in the same phase.
+    w.app.follow_game(&old, true, false);
+    w.app.follow_game(&old, true, true);
+    assert_eq!(w.app.session().phase, SessionPhase::Starting);
+    assert_eq!(w.prints(), during);
+    w.app.restore("").unwrap();
+}
+
+#[test]
+fn an_update_takes_the_mods_out_although_the_other_game_runs() {
+    let w = two_games();
+    let steamapps = w.dir.path().join("steamapps");
+    let install = steamapps.join("common/SnowRunner");
+    fs::create_dir_all(steamapps.join("common")).unwrap();
+    fs::rename(w.dir.path().join("game"), &install).unwrap();
+    let path = install.to_string_lossy().into_owned();
+    w.app
+        .edit(|l| {
+            l.installations[0].install_path = path;
+            Ok(())
+        })
+        .unwrap();
+    let manifest = steamapps.join("appmanifest_1465360.acf");
+    fs::write(&manifest, "\"StateFlags\" \"4\"").unwrap();
+    let pak = install.join("preload/paks/client/initial.pak");
+    let vanilla = fs::read(&pak).unwrap();
+    let folder = w.dir.path().join("docs/Mods/.modio");
+    let shared = || deploy::fingerprint(&folder);
+    let before = shared();
+    let game = w.app.begin_session(true).unwrap();
+    assert_ne!(fs::read(&pak).unwrap(), vanilla);
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        scope.spawn(|| w.app.follow_game(&game, true, false));
+        w.run(&["epic"]);
+        fs::write(&manifest, "\"StateFlags\" \"1030\"").unwrap();
+        wait_for(&w.app, SessionPhase::Waiting);
+        assert_eq!(fs::read(&pak).unwrap(), vanilla);
+        assert_eq!(w.app.state().game_update, GameUpdate::Running);
+        let message = w.app.session().message;
+        assert!(message.starts_with(GAME_IS_UPDATED), "{message}");
+        assert!(message.contains("tidies the Mods folder"), "{message}");
+        assert_ne!(shared(), before);
+        w.set_running(&[]);
+        wait_for(&w.app, SessionPhase::Idle);
+    });
+    assert_eq!(shared(), before);
+}
+
+#[test]
+fn a_game_that_cannot_be_told_counts_as_the_own_one() {
+    let w = two_games();
+    let before = w.prints();
+    let cut_off = w.dir.path().join("epic/en_us/Sources/Bin/SnowRu");
+    let elsewhere = w.dir.path().join("elsewhere/SnowRunner.exe");
+    fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    fs::write(&elsewhere, "").unwrap();
+    let beside = w.dir.path().join("epic 2/SnowRunner.exe");
+    fs::create_dir_all(beside.parent().unwrap()).unwrap();
+    fs::write(&beside, "").unwrap();
+    let unknown = [&cut_off, &elsewhere, &beside].map(|p| p.to_string_lossy().into_owned());
+    for program in ["refused", ""]
+        .into_iter()
+        .chain(unknown.iter().map(String::as_str))
+    {
+        let game = w.app.begin_session(true).unwrap();
+        let during = w.prints();
+        std::thread::scope(|scope| {
+            let _end = EndOnPanic(&w.app);
+            scope.spawn(|| w.app.follow_game(&game, true, false));
+            w.run(&[program]);
+            assert_eq!(w.app.session().phase, SessionPhase::Running, "{program}");
+            assert!(w.app.restore("").is_err());
+            assert_eq!(w.prints(), during);
+            w.set_running(&[]);
+            wait_for(&w.app, SessionPhase::Idle);
+        });
+        assert_eq!(w.prints(), before);
+        w.set_running(&[program]);
+        let error = w.app.begin_session(true).unwrap_err();
+        assert!(error.contains("already running"), "{error}");
+        w.set_running(&[]);
+    }
+    // Spelled differently, it is still the other one.
+    let epic = w.dir.path().join("EPIC/En_Us/sources/bin/snowrunner.EXE");
+    w.set_running(&[&epic.to_string_lossy()]);
+    let error = w.app.begin_session(true).unwrap_err();
+    assert_eq!(error, "SnowRunner from Epic is running. Close it first.");
+}
+
+#[test]
+fn the_journal_says_which_game_to_restore() {
+    let w = two_games();
+    let before = w.prints();
+    let activate_steam = |app: &App| {
+        app.edit(|l| {
+            l.active_installation = l.installations[0].id.clone();
+            Ok(())
+        })
+        .unwrap();
+    };
+    for is_damaged in [false, true] {
+        w.switch_to(StoreId::Epic);
+        w.app.begin_session(true).unwrap();
+        // Steam's game has nothing to do with it.
+        w.set_running(&["steam"]);
+        activate_steam(&w.app);
+        if is_damaged {
+            fs::write(w.app.data.join("state.json"), "{broken").unwrap();
+        }
+        let again = w.restart();
+        assert_eq!(again.state().session.game, "Epic");
+        assert!(again.state().needs_restore);
+        std::thread::scope(|scope| {
+            let _end = EndOnPanic(&again);
+            scope.spawn(|| again.recover());
+            wait_for(&again, SessionPhase::Waiting);
+            assert_eq!(w.prints()[..2], before[..2]);
+            w.set_running(&[]);
+            wait_for(&again, SessionPhase::Idle);
+        });
+        assert_eq!(w.prints(), before);
+        w.app.set_session(SessionPhase::Idle, false, "");
+    }
+}
+
+#[test]
+fn a_journal_of_an_older_snowman_is_restored() {
+    let w = two_games();
+    let before = w.prints();
+    w.app.begin_session(true).unwrap();
+    let journal = w.app.data.join("journal.json");
+    let mut json: Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("game").is_some());
+    fs::write(&journal, json.to_string()).unwrap();
+
+    // It belongs to the active installation.
+    w.set_running(&["epic"]);
+    let again = w.restart();
+    assert_eq!(again.state().session.game, "Steam");
+    let state = again.restore("").unwrap();
+    assert_eq!(state.session.phase, SessionPhase::Waiting);
+    assert_eq!(w.prints()[..2], before[..2]);
+    w.set_running(&[]);
+    again.finish_waiting();
+    assert_eq!(w.prints(), before);
+
+    // Without one, nothing may run.
+    w.app.set_session(SessionPhase::Idle, false, "");
+    w.app.begin_session(true).unwrap();
+    fs::write(&journal, {
+        let mut json: Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("game");
+        json.to_string()
+    })
+    .unwrap();
+    fs::write(w.app.data.join("state.json"), "{broken").unwrap();
+    w.set_running(&["epic"]);
+    let again = w.restart();
+    assert!(again.restore("").is_err());
+    let game = again.recover().unwrap();
+    w.set_running(&[]);
+    again.follow_game(&game, true, true);
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn a_failed_start_is_undone_as_far_as_possible() {
+    let w = two_games();
+    let before = w.prints();
+    let other = Arc::clone(&w.pretend);
+    let epic = w.dir.path().join("epic/en_us/Sources/Bin/SnowRunner.exe");
+    // The Epic game starts while the mods are put in place, and then something fails.
+    let mods = w.app.data.join("mods");
+    for entry in fs::read_dir(&mods).unwrap() {
+        let _ = fs::create_dir(entry.unwrap().path().join("deployed-modio.tmp"));
+    }
+    assert!(w.app.begin_session(true).is_err());
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert!(!w.app.state().needs_restore);
+    assert_eq!(w.prints(), before);
+    for entry in fs::read_dir(&mods).unwrap() {
+        let _ = fs::remove_dir(entry.unwrap().path().join("deployed-modio.tmp"));
+    }
+
+    w.app.begin_session(true).unwrap();
+    lock(&other).running = vec![Some(epic)];
+    {
+        let _files = lock(&w.app.files);
+        let error = w.app.undo_failed_start("It failed.".into());
+        assert_eq!(error, "It failed.");
+    }
+    assert_eq!(w.app.session().phase, SessionPhase::Waiting);
+    assert_eq!(w.prints()[..2], before[..2]);
+    lock(&other).running.clear();
+    w.app.finish_waiting();
+    assert_eq!(w.app.session().phase, SessionPhase::Idle);
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn a_file_that_stays_locked_does_not_keep_snowman_waiting() {
+    let w = two_games();
+    let before = w.prints();
+    let game = w.app.begin_session(true).unwrap();
+    let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(pak)
+        .unwrap();
+    w.set_running(&["epic"]);
+    w.app.follow_game(&game, true, true);
+    let state = w.app.state();
+    assert_eq!(state.session.phase, SessionPhase::Idle);
+    assert!(state.needs_restore);
+    assert!(state.session.message.contains("Use Restore"));
+    assert!(w.app.forget_session().is_err(), "a game is running");
+    drop(held);
+    w.set_running(&[]);
+    w.app.restore("").unwrap();
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn games_with_the_same_content_share_their_plans() {
+    let w = two_games();
+    let plans = || -> Vec<(PathBuf, std::time::SystemTime)> {
+        let state = w.app.state();
+        let file = |m: &LibraryMod| w.app.mod_folder(m).join("plan.json");
+        let files = state.library.iter().map(file);
+        files
+            .map(|f| (f.clone(), f.metadata().unwrap().modified().unwrap()))
+            .collect()
+    };
+    let mut watch = GameWatch::default();
+    let mut look = || (0..3).for_each(|_| w.app.watch_game_version(&mut watch));
+    look();
+    let first = plans();
+    let profiles = serde_json::to_value(w.app.state().profiles).unwrap();
+    w.switch_to(StoreId::Epic);
+    look();
+    w.app.begin_session(true).unwrap();
+    w.app.restore("").unwrap();
+    w.switch_to(StoreId::Steam);
+    look();
+    assert_eq!(plans(), first);
+    assert_eq!(
+        serde_json::to_value(w.app.state().profiles).unwrap(),
+        profiles
+    );
+
+    // Really another version.
+    let paks = w.dir.path().join("epic/en_us/preload/paks/client");
+    let content = || game_index::content_of(&paks).unwrap().unwrap();
+    let steam = w.dir.path().join("game/preload/paks/client");
+    let steam = game_index::content_of(&steam).unwrap().unwrap();
+    assert_eq!(content(), steam);
+    write_pak(
+        &paks.join("initial.pak"),
+        &[
+            ("[media]\\classes\\trucks\\a.xml", b"<Newer/>"),
+            ("[media]\\classes\\trucks\\b.xml", b"<Truck/>"),
+        ],
+    );
+    assert_ne!(content(), steam);
+    w.switch_to(StoreId::Epic);
+    look();
+    assert_ne!(plans(), first);
+    // A pak that cannot be read counts by its size and date.
+    let known = content();
+    fs::write(paks.join("level_x.pak"), "damaged").unwrap();
+    let damaged = content();
+    assert_ne!(damaged, known);
+    fs::write(paks.join("level_x.pak"), "damaged, larger").unwrap();
+    assert_ne!(content(), damaged);
+}
+
+#[test]
+fn each_account_keeps_its_own_save_backups() {
+    let w = two_games();
+    let backups = w.app.data.join("backups/saves");
+    let steam_saves = |id: &str| {
+        let folder = w
+            .dir
+            .path()
+            .join(format!("userdata/{id}/1465360/remote/user_profile.cfg"));
+        fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        fs::write(&folder, "{\"UserProfile\":{}}\0").unwrap();
+        folder.to_string_lossy().into_owned()
+    };
+    let paths = [
+        steam_saves("111"),
+        steam_saves("222"),
+        w.dir
+            .path()
+            .join(EPIC_PROFILE)
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    let settings = |at: usize| Settings {
+        store: if at == 2 {
+            StoreId::Epic
+        } else {
+            StoreId::Steam
+        },
+        profile_config_path: paths[at].clone(),
+        ..Settings::default()
+    };
+    let count = |name: &str| fs::read_dir(backups.join(name)).map_or(0, |f| f.count());
+    fs::create_dir_all(&backups).unwrap();
+    fs::write(backups.join("saves-20200101-000000.zip"), "earlier").unwrap();
+    for at in 0..3 {
+        w.app.back_up_saves(&settings(at)).unwrap();
+    }
+    assert_eq!(count("steam-222"), 1);
+    // Fifteen sessions with one account.
+    for number in 10..25 {
+        let name = format!("steam-111/saves-202001{number}-000000.zip");
+        fs::write(backups.join(name), "").unwrap();
+        w.app.back_up_saves(&settings(0)).unwrap();
+    }
+    assert_eq!(
+        ["steam-111", "steam-222", "epic-abc123"].map(count),
+        [10, 1, 1]
+    );
+    assert!(backups.join("saves-20200101-000000.zip").is_file());
+
+    // A folder with another kind of name must not decide where the zip goes.
+    let odd = w.dir.path().join("My saves..").join("user_profile.cfg");
+    let folder = w.dir.path().join("Müll & Söhne");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("user_profile.cfg"), "").unwrap();
+    assert!(!odd.exists());
+    let other = Settings {
+        store: StoreId::Other,
+        profile_config_path: folder
+            .join("user_profile.cfg")
+            .to_string_lossy()
+            .into_owned(),
+        ..Settings::default()
+    };
+    w.app.back_up_saves(&other).unwrap();
+    let name = fs::read_dir(&backups)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|n| n.starts_with("other-"))
+        .unwrap();
+    assert!(name["other-".len()..]
+        .chars()
+        .all(|c| c.is_ascii_hexdigit()));
+}
+
+#[test]
+fn a_modded_epic_start_explains_the_cloud_question() {
+    let w = two_games();
+    let is_told = |modded: bool| {
+        w.app.begin_session(modded).unwrap();
+        let message = w.app.session().message;
+        w.app.restore("").unwrap();
+        message.contains("“Use local saves”")
+    };
+    assert!(!is_told(true), "Steam does not ask");
+    w.switch_to(StoreId::Epic);
+    assert!(is_told(true));
+    assert!(!is_told(false));
+    // Started without Epic's launcher.
+    let direct = Settings {
+        launch_mode: LaunchMode::Direct,
+        ..w.app.settings()
+    };
+    w.app.update_settings(direct.clone()).unwrap();
+    assert!(!is_told(true));
+    w.app
+        .update_settings(Settings {
+            launch_mode: LaunchMode::Store,
+            ..direct
+        })
+        .unwrap();
+    // Nothing that touches the profile file.
+    let state = w.app.state();
+    let shared = state.library.iter().find(|m| m.name == "Shared").unwrap();
+    w.app.set_enabled(&shared.key, false).unwrap();
+    assert!(!is_told(true));
+}
+
+#[test]
+fn the_cloud_question_stays_explained_until_the_game_starts() {
+    let w = two_games();
+    w.switch_to(StoreId::Epic);
+    let game = w.app.begin_session(true).unwrap();
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        scope.spawn(|| w.app.follow_game(&game, true, false));
+        w.run(&["steam"]);
+        let message = w.app.session().message;
+        assert!(message.starts_with("The Steam game was started, not"));
+        assert!(message.ends_with(EPIC_CLOUD), "{message}");
+        w.set_running(&[]);
+        w.app.restore("").unwrap();
+    });
+}
+
+/// A third copy of the game, which Steam does not manage but which uses Steam's profile file. Returns
+/// its program.
+fn add_unmanaged_copy(w: &World) -> String {
+    let own = w.dir.path().join("own");
+    for file in [
+        "preload/paks/client/initial.pak",
+        "Sources/Bin/SnowRunner.exe",
+    ] {
+        fs::create_dir_all(own.join(file).parent().unwrap()).unwrap();
+        fs::copy(w.dir.path().join("game").join(file), own.join(file)).unwrap();
+    }
+    let copy = w.detected(StoreId::Other, "own", "saves/user_profile.cfg");
+    lock(&w.pretend).found.push(copy);
+    w.app.detect_games().unwrap();
+    let program = own.join("Sources/Bin/SnowRunner.exe");
+    program.to_string_lossy().into_owned()
+}
+
+#[test]
+fn a_profile_file_that_another_running_copy_uses_is_restored_last() {
+    let w = two_games();
+    let copy = add_unmanaged_copy(&w);
+    let profile = w.dir.path().join("saves/user_profile.cfg");
+    let on = "{\"UserProfile\":{\"modStateList\":[{\"modId\":5,\"modState\":true}]}}\0";
+    fs::write(&profile, on).unwrap();
+    let before = w.prints();
+    for modded in [true, false] {
+        w.app.set_session(SessionPhase::Idle, false, "");
+        let game = w.app.begin_session(modded).unwrap();
+        let during = fs::read(&profile).unwrap();
+        assert_ne!(during, on.as_bytes());
+        std::thread::scope(|scope| {
+            let _end = EndOnPanic(&w.app);
+            scope.spawn(|| w.app.follow_game(&game, modded, false));
+            w.run(&["steam"]);
+            w.run(&["steam", &copy]);
+            w.run(&[&copy]);
+            wait_for(&w.app, SessionPhase::Waiting);
+            assert_eq!(fs::read(&profile).unwrap(), during);
+            assert_eq!(w.game_file(TRUCK), "<Truck/>");
+            let message = w.app.session().message;
+            assert!(message.contains("list of mods"), "{message}");
+            kill(&w.app);
+        });
+        // The same after a crash.
+        let again = w.restart();
+        std::thread::scope(|scope| {
+            let _end = EndOnPanic(&again);
+            scope.spawn(|| assert!(again.recover().is_none()));
+            wait_for(&again, SessionPhase::Waiting);
+            // The copy saves what it read when it started.
+            fs::write(&profile, &during).unwrap();
+            w.set_running(&[]);
+            wait_for(&again, SessionPhase::Idle);
+        });
+        assert_eq!(w.prints(), before);
+    }
+}
+
+#[test]
+fn a_path_that_is_refused_once_is_no_start() {
+    let w = two_games();
+    let before = w.prints();
+    let game = w.app.begin_session(true).unwrap();
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        scope.spawn(|| w.app.follow_game(&game, true, false));
+        w.run(&["epic"]);
+        // Windows gives no path for a game that is just closing.
+        lock(&w.pretend).once = Some(None);
+        w.run(&[]);
+        assert_eq!(w.app.session().phase, SessionPhase::Starting);
+        w.run(&["steam"]);
+        assert_eq!(w.app.session().phase, SessionPhase::Running);
+        w.set_running(&[]);
+        wait_for(&w.app, SessionPhase::Idle);
+    });
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn a_wrong_store_is_corrected_once_an_interrupted_session_is_restored() {
+    let w = two_games();
+    let steam = w.app.settings();
+    w.app.begin_session(true).unwrap();
+    let epic_file = game::text(Some(w.dir.path().join(EPIC_PROFILE)));
+    w.app
+        .edit(|l| {
+            l.installations[0].store = StoreId::Epic;
+            l.installations[0].profile_config_path = epic_file;
+            l.installations[0].is_detected = false;
+            Ok(())
+        })
+        .unwrap();
+    let again = w.restart();
+    assert_eq!(again.settings().store, StoreId::Epic, "not before");
+    again.finish_interrupted_session();
+    let state = again.state();
+    assert!(state.installations[0].is_detected);
+    assert_eq!(state.settings.store, StoreId::Steam);
+    assert!(game::is_same_folder(
+        &state.settings.profile_config_path,
+        &steam.profile_config_path
+    ));
+}
+
+#[test]
+fn a_failed_start_with_the_own_game_running_is_followed() {
+    let w = two_games();
+    let before = w.prints();
+    w.app.begin_session(true).unwrap();
+    w.set_running(&["steam"]);
+    {
+        let _files = lock(&w.app.files);
+        let error = w.app.undo_failed_start("It failed.".into());
+        assert!(error.contains("until the game is closed"), "{error}");
+    }
+    assert!(w.app.has_open_session(), "the window has to stay open");
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        scope.spawn(|| w.app.finish_failed_start());
+        w.run(&["steam"]);
+        // Another start is refused, and must not be followed as well.
+        assert!(w.app.begin_session(true).is_err());
+        w.app.finish_failed_start();
+        assert_eq!(w.app.session().phase, SessionPhase::Running);
+        w.set_running(&[]);
+        wait_for(&w.app, SessionPhase::Idle);
+    });
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn a_pak_that_is_held_changes_no_plan() {
+    let w = world();
+    let paks = w.dir.path().join("game/preload/paks/client");
+    let pak = paks.join("shared.pak");
+    write_pak(&pak, &[("[media]\\classes\\trucks\\c.xml", b"<Truck/>")]);
+    let zip = w.archive("T.zip", &[("c.xml", "<Truck x=\"1\"/>")]);
+    let state = w.app.import_local(&zip, true).unwrap();
+    let plan = w.folder(&state.library[0].key).join("plan.json");
+    let first = fs::read(&plan).unwrap();
+    // As at a new start, which has not read the paks yet.
+    let file = fs::OpenOptions::new().write(true).open(&pak).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
+    drop(file);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&pak)
+        .unwrap();
+    w.app.renew_old_plans();
+    assert_eq!(fs::read(&plan).unwrap(), first);
+    assert!(w.app.preview_deploy().unwrap_err().contains("shared.pak"));
+    assert!(!GameIndex::cached(&paks).unwrap().is_complete);
+    drop(held);
+    assert_eq!(w.app.preview_deploy().unwrap().paks, ["shared.pak"]);
+    assert!(w.app.state().profiles[0].mods[0].enabled);
+    assert_eq!(fs::read(&plan).unwrap(), first);
+}
+
+#[test]
+fn a_corrected_store_brings_its_own_profile_file() {
+    let w = two_games();
+    let own = w.dir.path().join("own");
+    fs::rename(w.dir.path().join("epic"), &own).unwrap();
+    w.app
+        .add_installation(&own.to_string_lossy(), StoreId::Epic)
+        .unwrap();
+    let change = |store: StoreId| {
+        let settings = Settings {
+            store,
+            ..w.app.settings()
+        };
+        let settings = w.app.update_settings(settings).unwrap().settings;
+        (settings.profile_config_path, settings.launch_mode)
+    };
+    let file = |path: &str| game::text(Some(w.dir.path().join(path)));
+    let steam = (file("saves/user_profile.cfg"), LaunchMode::Store);
+    assert_eq!(change(StoreId::Steam), steam);
+    assert_eq!(change(StoreId::Epic).0, file(EPIC_PROFILE));
+    // The same for one that had no store.
+    let id = w.app.state().active_installation_id;
+    w.app.remove_installation(&id).unwrap();
+    w.app
+        .add_installation(&own.to_string_lossy(), StoreId::Other)
+        .unwrap();
+    assert_eq!(change(StoreId::Steam), steam);
+}
+
+#[test]
+fn messages_name_the_game() {
+    let w = world();
+    let game = w.app.begin_session(false).unwrap();
+    let message = w.app.session().message;
+    assert_eq!(message, "Starting the Steam game without mods");
+    w.app.restore("").unwrap();
+    assert_eq!(w.app.state().session.game, "Steam");
+    assert_eq!(game.settings.store, StoreId::Steam);
+
+    assert_eq!(
+        w.app.session().message,
+        "The files of the Steam game are back to normal."
+    );
+}
+
+fn hold(path: &Path) -> File {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).share_mode(0).open(path).unwrap()
+}
+
+/// Gives a pak another date, as at a new start, which has not read the paks yet.
+fn touch(pak: &Path) {
+    let file = fs::OpenOptions::new().write(true).open(pak).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(77))
+        .unwrap();
+}
+
+#[test]
+fn a_game_that_starts_between_two_attempts_does_not_end_the_wait() {
+    let w = two_games();
+    let copy = add_unmanaged_copy(&w);
+    let before = w.prints();
+    let game = w.app.begin_session(true).unwrap();
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        scope.spawn(|| w.app.follow_game(&game, true, false));
+        w.run(&["steam", &copy]);
+        w.run(&[&copy]);
+        wait_for(&w.app, SessionPhase::Waiting);
+        // Steam syncs the profile file, so that restoring it fails at first.
+        let held = hold(&w.dir.path().join("saves/user_profile.cfg"));
+        w.set_running(&[]);
+        while !own_log(&w.app).contains("Cannot read the game's profile") {
+            assert_ne!(w.app.session().phase, SessionPhase::Idle);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(w.app.session().phase, SessionPhase::Restoring);
+        w.set_running(&["steam"]);
+        drop(held);
+        wait_for(&w.app, SessionPhase::Waiting);
+        w.run(&["steam"]);
+        assert_eq!(w.app.session().phase, SessionPhase::Waiting);
+        w.set_running(&[]);
+        wait_for(&w.app, SessionPhase::Idle);
+    });
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn a_running_copy_with_an_unknown_profile_file_may_use_the_same_one() {
+    let w = two_games();
+    let program = add_unmanaged_copy(&w);
+    let id = w.id_of(StoreId::Other);
+    let before = w.prints();
+    let profile = w.dir.path().join("saves/user_profile.cfg");
+    let epic = w.dir.path().join("epic/en_us/Sources/Bin/SnowRunner.exe");
+    let epic = epic.to_string_lossy();
+    // The other copy's file is unknown, or one that is not there. Epic's is unknown too, but it is
+    // certainly not Steam's.
+    for (file, running, is_kept) in [
+        ("", &*program, true),
+        ("D:\\gone\\user_profile.cfg", &*program, true),
+        ("", &*epic, false),
+    ] {
+        w.app
+            .edit(|l| {
+                l.set_profile_file(&id, file);
+                let epic = l.installations[1].id.clone();
+                l.set_profile_file(&epic, "");
+                Ok(())
+            })
+            .unwrap();
+        let game = w.app.begin_session(true).unwrap();
+        let during = fs::read(&profile).unwrap();
+        std::thread::scope(|scope| {
+            let _end = EndOnPanic(&w.app);
+            scope.spawn(|| w.app.follow_game(&game, true, false));
+            w.run(&["steam", running]);
+            w.run(&[running]);
+            wait_for(&w.app, SessionPhase::Waiting);
+            let is_modded = fs::read(&profile).unwrap() == during;
+            assert_eq!(is_modded, is_kept, "{file} {running}");
+            w.set_running(&[]);
+            wait_for(&w.app, SessionPhase::Idle);
+        });
+        assert_eq!(w.prints(), before);
+    }
+}
+
+#[test]
+fn a_wrong_store_is_corrected_after_a_restore_by_hand() {
+    for is_given_up in [false, true] {
+        let w = two_games();
+        w.app.begin_session(true).unwrap();
+        let make_wrong = |l: &mut Library| {
+            l.installations[0].store = StoreId::Epic;
+            Ok(())
+        };
+        w.app.edit(make_wrong).unwrap();
+        let held = hold(&w.dir.path().join("game/preload/paks/client/initial.pak"));
+        let again = w.restart();
+        again.finish_interrupted_session();
+        assert!(again.state().needs_restore);
+        assert_eq!(again.settings().store, StoreId::Epic, "not before");
+        drop(held);
+        if is_given_up {
+            again.forget_session().unwrap();
+        } else {
+            again.restore("").unwrap();
+            again.finish_waiting();
+        }
+        assert_eq!(again.settings().store, StoreId::Steam);
+    }
+}
+
+#[test]
+fn paks_that_cannot_be_opened_stop_nothing_that_does_not_need_them() {
+    let w = world();
+    let paks = w.dir.path().join("game/preload/paks/client");
+    fs::create_dir(paks.join("folder.pak")).unwrap();
+    for name in ["editor.pak", "shared_other.pak"] {
+        write_pak(&paks.join(name), &[("[media]\\x.xml", b"<X/>")]);
+    }
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    // Tools of the game, and folders, do not count at all.
+    let tool = hold(&paks.join("editor.pak"));
+    let state = w.app.import_local(&zip, true).unwrap();
+    let key = state.library[0].key.clone();
+    let plan = w.folder(&key).join("plan.json");
+    let first = fs::read(&plan).unwrap();
+    drop(tool);
+    w.app.preview_deploy().unwrap();
+    assert_eq!(fs::read(&plan).unwrap(), first, "it was complete");
+
+    // One that the mods do not change.
+    touch(&paks.join("shared_other.pak"));
+    let held = hold(&paks.join("shared_other.pak"));
+    let zip = w.archive("U.zip", &[("[media]/classes/trucks/b.xml", "<B/>")]);
+    let state = w.app.import_local(&zip, true).unwrap();
+    let new = state.library.iter().find(|m| m.name == "U").unwrap();
+    assert_eq!(new.plan.strategy, Strategy::PakOverlay);
+    let new_plan = w.folder(&new.key).join("plan.json");
+    let second = fs::read(&new_plan).unwrap();
+    assert_eq!(w.app.preview_deploy().unwrap().paks, ["initial.pak"]);
+    w.app.set_selection(&key, Some(&[])).unwrap();
+    w.app.set_selection(&key, None).unwrap();
+    w.app.begin_session(true).unwrap();
+    assert_eq!(w.game_file(TRUCK), "<A/>");
+    w.app.restore("").unwrap();
+    assert_eq!(fs::read(&plan).unwrap(), first);
+    assert_eq!(fs::read(&new_plan).unwrap(), second);
+
+    drop(held);
+    w.app.preview_deploy().unwrap();
+    assert_eq!(fs::read(&plan).unwrap(), first);
+    assert_ne!(fs::read(&new_plan).unwrap(), second, "now it is complete");
+
+    // Without the main one, nothing can be said about a mod.
+    let initial = paks.join("initial.pak");
+    touch(&initial);
+    let _held = hold(&initial);
+    assert!(w.app.import_local(&zip, false).is_err());
+}
+
+#[test]
+fn an_incomplete_look_at_the_game_keeps_existing_plans() {
+    let w = world();
+    let paks = w.dir.path().join("game/preload/paks/client");
+    let pak = paks.join("shared.pak");
+    write_pak(&pak, &[("[media]\\classes\\trucks\\c.xml", b"<Truck/>")]);
+    let try_install = |file: i64| {
+        let zip = w.archive("v.zip", &[("c.xml", &format!("<Truck v=\"{file}\"/>"))]);
+        let fill = |_: &Path, files: &Path| archive::import(Path::new(&zip), files);
+        let profile = w.app.active_profile();
+        w.app
+            .install(&origin(7, file), Reach::Update(Some(&profile)), fill)
+    };
+    try_install(1).unwrap();
+    let plan = || w.folder("modio-7").join("plan.json");
+    let entry = || w.app.state().profiles[0].mods[0].clone();
+    let first = fs::read(plan()).unwrap();
+    let before = entry();
+    assert!(before.enabled);
+
+    touch(&pak);
+    let held = hold(&pak);
+    // The same version again, and a new one that would look as if it did not fit.
+    try_install(1).unwrap();
+    assert_eq!(fs::read(plan()).unwrap(), first);
+    let error = try_install(2).unwrap_err();
+    assert!(error.contains("cannot be opened"), "{error}");
+    assert_eq!(entry(), before);
+    // Neither does a plan of an older SnowMan change.
+    let mut old: Value = serde_json::from_slice(&first).unwrap();
+    old["game"] = "an older one".into();
+    fs::write(plan(), old.to_string()).unwrap();
+    w.app.renew_old_plans();
+    assert!(w.app.preview_deploy().unwrap_err().contains("shared.pak"));
+    assert_eq!(fs::read(plan()).unwrap(), old.to_string().as_bytes());
+    assert_eq!(entry(), before);
+    // A mod that was not here yet is analysed again later, without the player doing anything.
+    let zip = w.archive("New.zip", &[("c.xml", "<Truck n=\"1\"/>")]);
+    w.app.import_local(&zip, true).unwrap();
+    let strategy = || {
+        let library = w.app.state().library;
+        let new = library.iter().find(|m| m.name == "New").unwrap();
+        new.plan.strategy
+    };
+    assert_ne!(strategy(), Strategy::PakOverlay);
+    let mut watch = GameWatch::default();
+    let mut look = || (0..3).for_each(|_| w.app.watch_game_version(&mut watch));
+    look();
+    assert_ne!(strategy(), Strategy::PakOverlay);
+    drop(held);
+    look();
+    assert_eq!(strategy(), Strategy::PakOverlay);
+    assert_eq!(fs::read(plan()).unwrap(), first);
+    try_install(2).unwrap();
+    assert_eq!((entry().file_id, entry().enabled), (2, true));
+}
+
+/// Another pak that is always loaded, with truck C.
+fn add_shared_pak(w: &World) -> PathBuf {
+    let pak = w.dir.path().join("game/preload/paks/client/shared.pak");
+    write_pak(&pak, &[("[media]\\classes\\trucks\\c.xml", b"<Truck/>")]);
+    pak
+}
+
+#[test]
+fn options_can_be_chosen_while_a_pak_is_held() {
+    let w = world();
+    let pak = add_shared_pak(&w);
+    // As after a start: the content of the game is known, but no mod needed the list of its files.
+    w.app.preview_deploy().unwrap();
+    let held = hold(&pak);
+    let zip = w.archive("T.zip", &[("a.xml", "<A/>"), ("Optional/b.xml", "<B/>")]);
+    let state = w.app.import_local(&zip, true).unwrap();
+    let item = &state.library[0];
+    let plan = || read_plan(&w.folder(&item.key)).unwrap();
+    assert!(!plan().is_complete());
+    let options = item.plan.components.last();
+    let option = options.filter(|c| !c.default_on).unwrap().id.clone();
+    let choose = |ids: &[String]| w.app.set_selection(&item.key, Some(ids));
+    for chosen in [vec![option.clone()], vec![]] {
+        let state = choose(&chosen).unwrap();
+        assert_eq!(state.profiles[0].mods[0].selected, Some(chosen));
+    }
+
+    // Now the options may really have become others.
+    drop(held);
+    let chosen = [option];
+    let error = choose(&chosen).unwrap_err();
+    assert!(error.contains("just renewed"), "{error}");
+    assert!(plan().is_complete());
+    choose(&chosen).unwrap();
+}
+
+#[test]
+fn a_reinstall_never_mixes_the_old_plan_with_other_files() {
+    let w = world();
+    let pak = add_shared_pak(&w);
+    // SnowMan unpacks this one if the game has all of its files.
+    let try_install = || {
+        let fill = |_: &Path, files: &Path| {
+            let patch = files.join("patch.pak");
+            write_pak(&patch, &[("classes\\trucks\\c.xml", b"<C/>")]);
+            Ok(())
+        };
+        let profile = w.app.active_profile();
+        w.app
+            .install(&origin(7, 1), Reach::Update(Some(&profile)), fill)
+    };
+    let is_intact = || w.app.is_intact(&w.app.active_version("modio-7").unwrap());
+    try_install().unwrap();
+    let folder = w.folder("modio-7");
+    assert!(!folder.join("files/patch.pak").exists());
+    assert!(is_intact());
+
+    touch(&pak);
+    let held = hold(&pak);
+    let error = try_install().unwrap_err();
+    assert!(error.contains("cannot be opened"), "{error}");
+    assert_eq!(w.folder("modio-7"), folder);
+    assert!(is_intact());
+
+    drop(held);
+    try_install().unwrap();
+    assert!(is_intact());
+    assert_eq!(w.app.preview_deploy().unwrap().paks, ["shared.pak"]);
+}
+
+#[test]
+fn an_update_with_an_incomplete_look_loses_no_choice() {
+    let w = world();
+    let pak = add_shared_pak(&w);
+    let try_install = |file: i64| {
+        let text = format!("<Truck v=\"{file}\"/>");
+        let files = ["a.xml", "b.xml", "Optional/c.xml"].map(|name| (name, text.as_str()));
+        let zip = w.archive("v.zip", &files);
+        let fill = |_: &Path, files: &Path| archive::import(Path::new(&zip), files);
+        let profile = w.app.active_profile();
+        w.app
+            .install(&origin(7, file), Reach::Update(Some(&profile)), fill)
+    };
+    let entry = || w.app.state().profiles[0].mods[0].clone();
+    try_install(1).unwrap();
+    let components = w.app.state().library[0].plan.components.clone();
+    let option = components.last().filter(|c| !c.default_on).unwrap();
+    // Off is a choice too: a part that is missing now would come back with its default.
+    for (file, chosen) in [(2, vec![option.id.clone()]), (3, vec![])] {
+        w.app.set_selection("modio-7", Some(&chosen)).unwrap();
+        let before = entry();
+        touch(&pak);
+        let held = hold(&pak);
+        let error = try_install(file).unwrap_err();
+        assert!(error.contains("cannot be opened"), "{error}");
+        assert_eq!(entry(), before);
+        drop(held);
+        try_install(file).unwrap();
+        assert_eq!((entry().file_id, entry().selected), (file, Some(chosen)));
+    }
+
+    // Without a choice, nothing can be lost.
+    w.app.set_selection("modio-7", None).unwrap();
+    touch(&pak);
+    let _held = hold(&pak);
+    try_install(4).unwrap();
+    assert_eq!((entry().file_id, entry().enabled), (4, true));
+}
+
+#[test]
+fn a_mod_that_was_installed_with_an_incomplete_look_is_analysed_again() {
+    let w = world();
+    let mut watch = GameWatch::default();
+    // The plans were renewed for this version of the game already, when there was no mod yet.
+    let mut look = || (0..3).for_each(|_| w.app.watch_game_version(&mut watch));
+    let pak = w
+        .dir
+        .path()
+        .join("game/preload/paks/client/shared_other.pak");
+    write_pak(&pak, &[("[media]\\x.xml", b"<X/>")]);
+    look();
+    let held = hold(&pak);
+    let zip = w.archive("T.zip", &[("[media]/classes/trucks/a.xml", "<A/>")]);
+    let state = w.app.import_local(&zip, true).unwrap();
+    let plan = w.folder(&state.library[0].key).join("plan.json");
+    let first = fs::read(&plan).unwrap();
+    look();
+    assert_eq!(fs::read(&plan).unwrap(), first);
+    drop(held);
+    look();
+    assert_ne!(fs::read(&plan).unwrap(), first);
+}
+
+#[test]
+fn a_mods_folder_that_cannot_be_tidied_is_not_called_the_game() {
+    let w = two_games();
+    let before = w.prints();
+    let game = w.app.begin_session(true).unwrap();
+    assert!(!w.app.state().only_mods_folder_left);
+    let ours = |p: &PathBuf| {
+        let text = p.to_string_lossy();
+        text.contains(".modio") && !before[2].contains_key(p) && text.ends_with(".pak")
+    };
+    let pak = w.prints()[2].keys().find(|p| ours(p)).unwrap().clone();
+    // Windows does not delete a file that somebody reads.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(pak)
+        .unwrap();
+    w.set_running(&["epic"]);
+    std::thread::scope(|scope| {
+        let _end = EndOnPanic(&w.app);
+        scope.spawn(|| w.app.follow_game(&game, true, true));
+        wait_for(&w.app, SessionPhase::Waiting);
+        w.set_running(&[]);
+        wait_for(&w.app, SessionPhase::Idle);
+    });
+    let state = w.app.state();
+    assert!(state.needs_restore && state.only_mods_folder_left);
+    let message = state.session.message;
+    assert!(
+        message.starts_with("The Mods folder could not be restored"),
+        "{message}"
+    );
+    assert!(message.contains("The Steam game is back to normal"));
+    assert_eq!(w.prints()[..2], before[..2]);
+    drop(held);
+    let state = w.app.restore("").unwrap();
+    assert!(state.session.message.contains("The Mods folder"));
+    assert!(!state.needs_restore && !state.only_mods_folder_left);
+    assert_eq!(w.prints(), before);
+}
+
+#[test]
+fn a_game_that_was_moved_keeps_its_settings() {
+    let w = two_games();
+    let own = w.dir.path().join("own");
+    let moved = w.dir.path().join("moved");
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    w.switch_to(StoreId::Epic);
+    let id = w.id_of(StoreId::Epic);
+    let settings = |path: &Path| Settings {
+        install_path: text(path),
+        launch_mode: LaunchMode::Direct,
+        ..w.app.settings()
+    };
+    let known = w.app.settings().install_path;
+    let state = w.app.update_settings(settings(&own)).unwrap();
+    assert_eq!(state.settings.install_path, known, "it was found there");
+
+    // SnowMan found it by itself, but now it is gone.
+    fs::rename(w.dir.path().join("epic"), &own).unwrap();
+    for wrong in ["game", "saves", "nothing"] {
+        let path = w.dir.path().join(wrong);
+        assert!(w.app.update_settings(settings(&path)).is_err(), "{wrong}");
+    }
+    w.app
+        .edit(|l| {
+            l.installations[1].last_profile_id = "p".into();
+            Ok(())
+        })
+        .unwrap();
+    let before = lock(&w.app.library).installations[1].clone();
+    assert!(before.is_detected);
+    w.app.update_settings(settings(&own)).unwrap();
+    let after = lock(&w.app.library).installations[1].clone();
+    let expected = SavedInstallation {
+        install_path: text(&own),
+        is_detected: false,
+        ..before
+    };
+    assert_eq!(after, expected);
+    let state = w.app.state();
+    assert!(state.game_ready);
+    assert_eq!(state.active_installation_id, id);
+
+    // Another setting can be saved while the folder is missing.
+    fs::rename(&own, &moved).unwrap();
+    let change = Settings {
+        smart_merge: false,
+        ..w.app.settings()
+    };
+    let state = w.app.update_settings(change).unwrap();
+    assert!(!state.settings.smart_merge);
+
+    // One that is not active, which cannot be made active while it is missing.
+    w.switch_to(StoreId::Steam);
+    assert!(w.app.select_installation(&id).is_err());
+    let steam = w.id_of(StoreId::Steam);
+    let move_to = |id: &str, path: &Path| w.app.change_installation_folder(id, &text(path));
+    assert!(move_to(&steam, &moved).is_err(), "it is where it was found");
+    assert!(move_to(&id, &w.dir.path().join("game")).is_err(), "listed");
+    let state = move_to(&id, &moved).unwrap();
+    assert_eq!(state.active_installation_id, steam);
+    let state = w.switch_to(StoreId::Epic);
+    assert!(state.game_ready);
+    assert_eq!(state.settings.install_path, text(&moved));
+    assert_eq!(state.settings.launch_mode, LaunchMode::Direct);
+}
+
+#[test]
+fn a_corrected_store_keeps_the_launch_mode() {
+    let w = two_games();
+    w.switch_to(StoreId::Epic);
+    for launch_mode in [LaunchMode::Direct, LaunchMode::Store] {
+        w.app
+            .edit(|l| {
+                l.installations[1].store = StoreId::Other;
+                l.installations[1].launch_mode = launch_mode;
+                Ok(())
+            })
+            .unwrap();
+        let settings = w.app.detect_games().unwrap().settings;
+        assert_eq!(settings.store, StoreId::Epic);
+        assert_eq!(settings.launch_mode, launch_mode);
+    }
+    // By hand. A copy without a store keeps the mode for the day it gets one.
+    let own = w.dir.path().join("own");
+    fs::rename(w.dir.path().join("epic"), &own).unwrap();
+    let state = w
+        .app
+        .add_installation(&own.to_string_lossy(), StoreId::Other);
+    let settings = state.unwrap().settings;
+    assert_eq!(settings.launch_mode, LaunchMode::Store);
+    let change = |store: StoreId, launch_mode: LaunchMode| {
+        let settings = Settings {
+            store,
+            launch_mode,
+            ..w.app.settings()
+        };
+        w.app
+            .update_settings(settings)
+            .unwrap()
+            .settings
+            .launch_mode
+    };
+    let direct = LaunchMode::Direct;
+    assert_eq!(change(StoreId::Other, direct), direct);
+    assert_eq!(change(StoreId::Steam, direct), direct);
+}
+
+#[test]
+fn the_state_carries_the_wording_for_each_game() {
+    let w = two_games();
+    add_unmanaged_copy(&w);
+    let state = w.app.state();
+    let own = game::text(Some(w.dir.path().join("own")));
+    let all: Vec<_> = state
+        .installations
+        .iter()
+        .map(|i| (&*i.name, &*i.phrase))
+        .collect();
+    let (name, phrase) = (format!("Other ({own})"), format!("the game in {own}"));
+    assert_eq!(
+        all,
+        [
+            ("Steam", "the Steam game"),
+            ("Epic", "the Epic game"),
+            (&*name, &*phrase)
+        ]
+    );
+    // That of the session, whichever is active.
+    w.app.begin_session(false).unwrap();
+    w.app
+        .edit(|l| {
+            l.active_installation = l.installations[1].id.clone();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(w.app.state().session.phrase, "the Steam game");
+    w.app.restore("").unwrap();
+    assert_eq!(w.app.state().session.phrase, "the Epic game");
 }
 
 #[test]
@@ -1105,4 +2811,29 @@ fn two_versions_of_a_mod_are_one_owner_of_a_log() {
         let log = logs.iter().find(|l| l.name == name).unwrap();
         assert_eq!(log.mods, ["Walk Mode"], "{name}");
     }
+}
+
+#[test]
+fn the_logs_are_those_of_the_session_or_else_of_the_active_game() {
+    let w = two_games();
+    fs::write(w.dir.path().join("game/Sources/Bin/steam.log"), "s").unwrap();
+    fs::write(w.dir.path().join("epic/en_us/Sources/Bin/epic.log"), "e").unwrap();
+    let listed = || -> Vec<String> {
+        let logs = w.app.list_logs().into_iter().map(|l| l.name);
+        logs.filter(|n| n != "snowman.log").collect()
+    };
+    assert_eq!(listed(), ["steam.log"]);
+    w.app.begin_session(true).unwrap();
+    // As after a crash that also damaged the list: the session belongs to a game that is not active.
+    let activate = |at: usize| {
+        let change = |l: &mut Library| {
+            l.active_installation = l.installations[at].id.clone();
+            Ok(())
+        };
+        w.app.edit(change).unwrap();
+    };
+    activate(1);
+    assert_eq!(listed(), ["steam.log"]);
+    w.app.restore("").unwrap();
+    assert_eq!(listed(), ["epic.log"]);
 }

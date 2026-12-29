@@ -1,7 +1,7 @@
 //! Finds SnowRunner on this computer and knows the layout of its folders.
 
 use crate::error::Result;
-use crate::model::{DetectedGame, GameUpdate, Settings, StoreId};
+use crate::model::{DetectedGame, GameUpdate, LaunchMode, Settings, StoreId};
 use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,26 @@ pub const PROCESS_NAME: &str = "SnowRunner.exe";
 
 /// The Steam build keeps its data at the top; older and Epic builds use a language folder.
 const LAYOUTS: [&str; 2] = ["", "en_us"];
+
+type Detect = dyn Fn(&Path) -> Vec<DetectedGame> + Send + Sync;
+type Running = dyn Fn() -> Vec<Option<PathBuf>> + Send + Sync;
+
+/// What SnowMan asks the computer. Tests answer for it.
+pub struct Computer {
+    /// The installed games, for the given documents folder.
+    pub detect: Box<Detect>,
+    /// Path of every SnowRunner that runs; `None` if Windows does not tell.
+    pub running: Box<Running>,
+}
+
+impl Default for Computer {
+    fn default() -> Self {
+        Self {
+            detect: Box::new(detect),
+            running: Box::new(running_games),
+        }
+    }
+}
 
 pub struct GameFolders {
     pub paks: PathBuf,
@@ -83,14 +103,14 @@ fn steam_profile_config(steam: &Path) -> Option<PathBuf> {
     }))
 }
 
-fn epic_profile_config(documents: &Path) -> Option<PathBuf> {
+pub fn epic_profile_config(documents: &Path) -> Option<PathBuf> {
     newest(
         subfolders(&my_games(documents).join("base/storage")).map(|s| s.join("user_profile.dat")),
     )
 }
 
 /// The one folder the game loads mod paks from, whichever store it came from.
-fn game_mods_path(documents: &Path) -> PathBuf {
+pub fn game_mods_path(documents: &Path) -> PathBuf {
     my_games(documents).join("base/Mods")
 }
 
@@ -113,9 +133,23 @@ pub fn mods_path_problem(mods_path: &str, documents: &Path) -> String {
     )
 }
 
-/// The same path for a folder, however it is spelled, as long as it exists.
-fn resolve(folder: &Path) -> PathBuf {
-    fs::canonicalize(folder).unwrap_or_else(|_| folder.into())
+/// The same path for a folder, however it is spelled. For one that does not exist, links are unknown.
+pub fn resolve(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| {
+        let text = folder.to_string_lossy().replace('/', "\\").to_lowercase();
+        text.trim_end_matches('\\').into()
+    })
+}
+
+pub fn is_same_folder(one: &str, other: &str) -> bool {
+    resolve(Path::new(one)) == resolve(Path::new(other))
+}
+
+/// Whether two folders hold the same copy of the game: `folders` accepts the one that a store knows as
+/// well as the language folder inside it.
+pub fn is_same_game(one: &str, other: &str) -> bool {
+    let program = |path: &str| folders(path).ok().map(|f| resolve(&f.exe()));
+    is_same_folder(one, other) || program(one).is_some_and(|p| Some(p) == program(other))
 }
 
 fn my_games(documents: &Path) -> PathBuf {
@@ -123,6 +157,7 @@ fn my_games(documents: &Path) -> PathBuf {
 }
 
 pub struct EpicApp {
+    name: String,
     pub install_path: PathBuf,
     pub launch_url: String,
 }
@@ -137,6 +172,7 @@ fn epic_app(name: &str, folder: String, [namespace, item, app]: [&str; 3]) -> Op
         return None;
     }
     Some(EpicApp {
+        name: name.into(),
         install_path: PathBuf::from(folder),
         launch_url: format!(
             "com.epicgames.launcher://apps/{namespace}%3A{item}%3A{app}?action=launch&silent=true"
@@ -148,6 +184,11 @@ fn epic_app(name: &str, folder: String, [namespace, item, app]: [&str; 3]) -> Op
 fn parse_epic_manifest(text: &str) -> Option<EpicApp> {
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
     let field = |name: &str| json[name].as_str();
+    // An add-on is installed into the game's folder, but its address does not start the game.
+    let main = field("MainGameAppName").unwrap_or_default();
+    if !main.is_empty() && Some(main) != field("AppName") {
+        return None;
+    }
     epic_app(
         field("DisplayName")?,
         field("InstallLocation")?.to_string(),
@@ -197,8 +238,11 @@ fn epic_entries() -> Vec<EpicApp> {
     Vec::new()
 }
 
-/// Keeps the first app of each folder.
+/// Keeps one app of each folder: the one with the shortest name, as add-ons add theirs to the
+/// game's. Of two with the same name, the first.
 fn unique_apps(apps: impl IntoIterator<Item = EpicApp>) -> Vec<EpicApp> {
+    let mut apps: Vec<EpicApp> = apps.into_iter().collect();
+    apps.sort_by_key(|app| app.name.len());
     let mut unique: Vec<EpicApp> = Vec::new();
     for app in apps {
         let folder = resolve(&app.install_path);
@@ -245,59 +289,132 @@ fn steam_folder() -> Option<PathBuf> {
     None
 }
 
-fn text(path: Option<PathBuf>) -> String {
+pub fn text(path: Option<PathBuf>) -> String {
     // The registry mixes both kinds of slash.
     path.map_or(String::new(), |p| p.to_string_lossy().replace('/', "\\"))
 }
 
 pub fn detect(documents: &Path) -> Vec<DetectedGame> {
-    let mut found = Vec::new();
+    let steam = steam_folder().map_or(Vec::new(), |steam| steam_games(&steam, documents));
+    unique_games(steam.into_iter().chain(epic_games(epic_apps(), documents)))
+}
+
+/// Where the game would be in every library, and whether Steam manages it there. Without its manifest,
+/// Steam does not know a copy and cannot start it.
+fn steam_copies(steam: &Path) -> Vec<(PathBuf, bool)> {
+    let vdf = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
+    let mut libraries = parse_library_folders(&vdf);
+    libraries.push(steam.into());
+    libraries
+        .into_iter()
+        .map(|library| {
+            let steamapps = library.join("steamapps");
+            let is_managed = steamapps.join(steam_manifest()).is_file();
+            (steamapps.join("common/SnowRunner"), is_managed)
+        })
+        .collect()
+}
+
+/// The folders of the game that Steam can start.
+fn managed_by_steam(steam: &Path) -> Vec<PathBuf> {
+    let copies = steam_copies(steam).into_iter();
+    copies
+        .filter(|(_, is_managed)| *is_managed)
+        .map(|(folder, _)| folder)
+        .collect()
+}
+
+fn steam_manifest() -> String {
+    format!("appmanifest_{STEAM_APP_ID}.acf")
+}
+
+fn steam_games(steam: &Path, documents: &Path) -> Vec<DetectedGame> {
+    steam_copies(steam)
+        .into_iter()
+        .map(|(folder, is_managed)| DetectedGame {
+            store: if is_managed {
+                StoreId::Steam
+            } else {
+                StoreId::Other
+            },
+            install_path: text(Some(folder)),
+            mods_path: text(Some(game_mods_path(documents))),
+            profile_config_path: text(steam_profile_config(steam)),
+        })
+        .collect()
+}
+
+fn epic_games(apps: Vec<EpicApp>, documents: &Path) -> impl Iterator<Item = DetectedGame> {
     let mods_path = text(Some(game_mods_path(documents)));
-    if let Some(steam) = steam_folder() {
-        let vdf =
-            fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
-        let mut libraries = parse_library_folders(&vdf);
-        libraries.push(steam.clone());
-        for library in libraries {
-            let install = library.join("steamapps/common/SnowRunner");
-            let game = DetectedGame {
-                store: StoreId::Steam,
-                install_path: text(Some(install.clone())),
-                mods_path: mods_path.clone(),
-                profile_config_path: text(steam_profile_config(&steam)),
-            };
-            if folders(&game.install_path).is_ok() && !found.contains(&game) {
-                found.push(game);
-            }
+    let profile = text(epic_profile_config(documents));
+    apps.into_iter().map(move |app| DetectedGame {
+        store: StoreId::Epic,
+        install_path: text(Some(app.install_path)),
+        mods_path: mods_path.clone(),
+        profile_config_path: profile.clone(),
+    })
+}
+
+/// Lists every folder once, and only those that hold the game. Copies that no store manages come last,
+/// so that a store that does know the folder counts.
+fn unique_games(games: impl Iterator<Item = DetectedGame>) -> Vec<DetectedGame> {
+    let mut games: Vec<DetectedGame> = games
+        .filter(|game| folders(&game.install_path).is_ok())
+        .collect();
+    games.sort_by_key(|game| game.store == StoreId::Other);
+    let mut unique: Vec<DetectedGame> = Vec::new();
+    for game in games {
+        let is_known = |u: &DetectedGame| is_same_folder(&u.install_path, &game.install_path);
+        if !unique.iter().any(is_known) {
+            unique.push(game);
         }
     }
-    for app in epic_apps() {
-        let install_path = text(Some(app.install_path));
-        if folders(&install_path).is_ok() {
-            found.push(DetectedGame {
-                store: StoreId::Epic,
-                install_path,
-                mods_path: mods_path.clone(),
-                profile_config_path: text(epic_profile_config(documents)),
-            });
-        }
+    unique
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Start {
+    /// Through the store, which this address opens.
+    Address(String),
+    /// By running the game's own program.
+    Program,
+}
+
+/// How the player's launch mode works out for this copy of the game. One that its store does not
+/// manage is started directly in any case, as the store would start its own copy instead.
+pub fn how_to_start(settings: &Settings) -> Start {
+    let steam = || steam_folder().map_or(Vec::new(), |steam| managed_by_steam(&steam));
+    how_to_start_among(settings, steam, epic_apps)
+}
+
+fn how_to_start_among(
+    settings: &Settings,
+    steam_folders: impl Fn() -> Vec<PathBuf>,
+    apps: impl Fn() -> Vec<EpicApp>,
+) -> Start {
+    if settings.launch_mode == LaunchMode::Direct {
+        return Start::Program;
     }
-    found
+    launch_url_among(settings, steam_folders, apps).map_or(Start::Program, Start::Address)
 }
 
 /// The address that starts the game through its store, if there is one.
-pub fn launch_url(settings: &Settings) -> Option<String> {
+fn launch_url_among(
+    settings: &Settings,
+    steam_folders: impl Fn() -> Vec<PathBuf>,
+    apps: impl Fn() -> Vec<EpicApp>,
+) -> Option<String> {
+    let install = resolve(Path::new(&settings.install_path));
     match settings.store {
-        StoreId::Steam => Some(format!("steam://rungameid/{STEAM_APP_ID}")),
-        StoreId::Epic => {
-            let install = Path::new(&settings.install_path);
-            let mut apps = epic_apps();
-            let at = apps
-                .iter()
-                .position(|a| a.install_path == install)
-                .unwrap_or(0);
-            (!apps.is_empty()).then(|| apps.swap_remove(at).launch_url)
-        }
+        // For any other copy, Steam would start its own one.
+        StoreId::Steam => steam_folders()
+            .iter()
+            .any(|folder| resolve(folder) == install)
+            .then(|| format!("steam://rungameid/{STEAM_APP_ID}")),
+        StoreId::Epic => apps()
+            .into_iter()
+            .find(|app| resolve(&app.install_path) == install)
+            .map(|app| app.launch_url),
         StoreId::Other => None,
     }
 }
@@ -334,19 +451,59 @@ pub fn update_state(settings: &Settings) -> GameUpdate {
     Path::new(&settings.install_path)
         .ancestors()
         .nth(2)
-        .map(|steamapps| steamapps.join(format!("appmanifest_{STEAM_APP_ID}.acf")))
+        .map(|steamapps| steamapps.join(steam_manifest()))
         .and_then(|path| fs::read_to_string(path).ok())
         .map_or(GameUpdate::None, |manifest| parse_steam_state(&manifest))
 }
 
-pub fn is_running() -> bool {
+/// The path of every SnowRunner that runs, or `None` where it cannot be read.
+pub fn running_games() -> Vec<Option<PathBuf>> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     system
         .processes()
-        .values()
-        .any(|p| p.name().eq_ignore_ascii_case(PROCESS_NAME))
+        .iter()
+        .filter(|(_, process)| process.name().eq_ignore_ascii_case(PROCESS_NAME))
+        .map(|(id, _)| process_path(id.as_u32()))
+        .collect()
+}
+
+/// Asks for no more rights than Windows gives for a program that runs as administrator, which the
+/// game does if Steam does. `sysinfo` asks for more and then has no path.
+#[cfg(windows)]
+fn process_path(id: u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // The longest path that Windows knows.
+    let mut buffer = vec![0u16; 32768];
+    let mut length = buffer.len() as u32;
+    // SAFETY: `length` is the size of `buffer`, and the handle is valid until it is closed here.
+    let is_read = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        if process.is_null() {
+            return None;
+        }
+        let is_read = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            buffer.as_mut_ptr(),
+            &mut length,
+        );
+        CloseHandle(process);
+        is_read != 0
+    };
+    let path = std::ffi::OsString::from_wide(buffer.get(..length as usize)?);
+    (is_read && !path.is_empty()).then(|| PathBuf::from(path))
+}
+
+#[cfg(not(windows))]
+fn process_path(_id: u32) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(test)]
@@ -482,6 +639,7 @@ pub mod tests {
             let install_path = dir.path().join(folder);
             fs::create_dir_all(&install_path).unwrap();
             EpicApp {
+                name: "SnowRunner".into(),
                 install_path,
                 launch_url: launch_url.into(),
             }
@@ -493,5 +651,171 @@ pub mod tests {
         ]);
         let urls: Vec<_> = apps.iter().map(|a| a.launch_url.as_str()).collect();
         assert_eq!(urls, ["new", "second"]);
+    }
+
+    fn make_game(install: &Path) {
+        for (folder, file) in [
+            ("preload/paks/client", "initial.pak"),
+            ("Sources/Bin", "SnowRunner.exe"),
+        ] {
+            fs::create_dir_all(install.join(folder)).unwrap();
+            fs::write(install.join(folder).join(file), "").unwrap();
+        }
+    }
+
+    #[test]
+    fn a_steam_folder_that_steam_does_not_manage_is_another_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (steam, second) = (dir.path().join("Steam"), dir.path().join("Library"));
+        let game = "steamapps/common/SnowRunner";
+        make_game(&steam.join(game));
+        make_game(&second.join(game));
+        fs::create_dir_all(steam.join("userdata/12/1465360/remote")).unwrap();
+        let profile = steam.join("userdata/12/1465360/remote/user_profile.cfg");
+        fs::write(profile, "").unwrap();
+        // Steam's own folder is in this list too, spelled in another way.
+        let paths = [&steam, &second].map(|p| p.to_string_lossy().to_uppercase());
+        let vdf = format!(
+            "\"path\" \"{}\"\n\"path\" \"{}\"\n",
+            paths[0].replace('\\', "\\\\"),
+            paths[1].replace('\\', "\\\\")
+        );
+        fs::write(steam.join("steamapps/libraryfolders.vdf"), vdf).unwrap();
+        let manifest = second.join("steamapps/appmanifest_1465360.acf");
+        fs::write(&manifest, "").unwrap();
+
+        let found = unique_games(steam_games(&steam, dir.path()).into_iter());
+        let stores: Vec<_> = found.iter().map(|g| g.store).collect();
+        assert_eq!(stores, [StoreId::Steam, StoreId::Other]);
+        let managed = second.join(game).to_string_lossy().into_owned();
+        assert!(is_same_folder(&found[0].install_path, &managed));
+        assert!(found
+            .iter()
+            .all(|g| g.profile_config_path.ends_with("user_profile.cfg")));
+        let start = |store: StoreId, at: usize, launch_mode: LaunchMode| {
+            let settings = Settings {
+                store,
+                install_path: found[at].install_path.clone(),
+                launch_mode,
+                ..Settings::default()
+            };
+            how_to_start_among(&settings, || managed_by_steam(&steam), Vec::new)
+        };
+        let (store, direct) = (LaunchMode::Store, LaunchMode::Direct);
+        let address = Start::Address("steam://rungameid/1465360".into());
+        assert_eq!(start(StoreId::Steam, 0, store), address);
+        assert_eq!(start(StoreId::Steam, 0, direct), Start::Program);
+        // Also if the player says that it is from Steam or Epic.
+        for named in [StoreId::Other, StoreId::Steam, StoreId::Epic] {
+            for mode in [store, direct] {
+                assert_eq!(start(named, 1, mode), Start::Program, "{named:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_two_stores_know_is_listed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let steam = dir.path().join("Steam");
+        let install = steam.join("steamapps/common/SnowRunner");
+        make_game(&install);
+        let epic = |folder: &Path| {
+            let app = EpicApp {
+                name: "SnowRunner".into(),
+                install_path: folder.into(),
+                launch_url: String::new(),
+            };
+            epic_games(vec![app], dir.path())
+        };
+        let stores = || -> Vec<StoreId> {
+            let steam = steam_games(&steam, dir.path()).into_iter();
+            let games = unique_games(steam.chain(epic(&install)));
+            games.into_iter().map(|g| g.store).collect()
+        };
+        // Copied from Steam and then taken over by Epic, which has it registered.
+        assert_eq!(stores(), [StoreId::Epic]);
+        fs::write(steam.join("steamapps/appmanifest_1465360.acf"), "").unwrap();
+        assert_eq!(stores(), [StoreId::Steam]);
+        assert_eq!(unique_games(epic(&dir.path().join("gone"))).len(), 0);
+    }
+
+    #[test]
+    fn an_add_on_does_not_give_its_address_to_the_game() {
+        let old = |name: &str, app: &str, main: &str| {
+            let text = EPIC_MANIFEST
+                .replace("\"SnowRunner\"", &format!("\"{name}\""))
+                .replace("Ghi3", app)
+                .replace('}', &format!(",\"MainGameAppName\":\"{main}\"}}"));
+            parse_epic_manifest(&text)
+        };
+        assert!(old("SnowRunner Season Pass", "Pass", "Ghi3").is_none());
+        assert!(old("SnowRunner", "Ghi3", "Ghi3").is_some());
+        assert!(old("SnowRunner", "Ghi3", "").is_some());
+        // Without that field, the plainest name is the game's.
+        let apps = [
+            old("SnowRunner - Season Pass", "Pass", "").unwrap(),
+            old("SnowRunner", "Ghi3", "").unwrap(),
+        ];
+        let unique = unique_apps(apps);
+        assert_eq!(unique.len(), 1);
+        assert!(unique[0].launch_url.contains("Ghi3"));
+    }
+
+    #[test]
+    fn epic_only_starts_the_game_of_that_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Second")).unwrap();
+        let app = |folder: &str, launch_url: &str| EpicApp {
+            name: "SnowRunner".into(),
+            install_path: dir.path().join(folder),
+            launch_url: launch_url.into(),
+        };
+        let url = |folder: &str| {
+            let settings = Settings {
+                store: StoreId::Epic,
+                install_path: dir.path().join(folder).to_string_lossy().into(),
+                ..Settings::default()
+            };
+            launch_url_among(&settings, Vec::new, || {
+                vec![app("First", "1"), app("Second", "2")]
+            })
+        };
+        assert_eq!(url("SECOND\\").as_deref(), Some("2"));
+        assert_eq!(url("first/").as_deref(), Some("1"), "not there, but known");
+        assert_eq!(url("Third"), None);
+    }
+
+    #[test]
+    fn steam_only_starts_the_game_that_it_manages() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = dir.path().join("steamapps/common");
+        let url = |folder: PathBuf| {
+            let settings = Settings {
+                store: StoreId::Steam,
+                install_path: folder.to_string_lossy().into(),
+                ..Settings::default()
+            };
+            launch_url_among(&settings, || managed_by_steam(dir.path()), Vec::new)
+        };
+        for name in ["SnowRunner", "SnowRunner - Copy"] {
+            fs::create_dir_all(common.join(name)).unwrap();
+        }
+        assert_eq!(url(common.join("SnowRunner")), None, "no manifest");
+        fs::write(dir.path().join("steamapps/appmanifest_1465360.acf"), "").unwrap();
+        let managed = url(common.join("snowrunner/")).unwrap();
+        assert!(managed.ends_with(STEAM_APP_ID));
+        assert_eq!(url(common.join("SnowRunner - Copy")), None);
+        let old = dir.path().join("Old/steamapps/common/SnowRunner");
+        assert_eq!(url(old), None);
+    }
+
+    #[test]
+    fn reads_the_path_of_a_program() {
+        let own = process_path(std::process::id()).unwrap();
+        assert!(is_same_folder(
+            &own.to_string_lossy(),
+            &std::env::current_exe().unwrap().to_string_lossy()
+        ));
+        assert_eq!(process_path(0), None);
     }
 }
