@@ -57,7 +57,13 @@ so nobody has to reinstall anything.
 4. Restoring cuts the pak to its original length and checks the tail hash. If the game was updated in
    the meantime, the file is left alone. The same goes for a `.dll`, `.asi` or `.exe` that is no longer
    the one SnowMan wrote. Other loose files are always put back, as the game may write to them.
-5. The journal is deleted last. If it exists at start-up, the session is restored first.
+5. What mods have made in folders that SnowMan added (settings, logs, compiled shaders) moves to `made-by-mods` in the
+   data folder, with a folder for each installation, and is copied back at the next start that adds the same folder. The
+   kept file is deleted only once the start is complete, so an interruption loses nothing. A file of a mod goes before one
+   that was made. A folder with a `.dll`, `.asi` or `.exe` that is not SnowMan's is left as it is, as mods do not make
+   those: an update or the player put it there. So is everything in a folder that was there before, and directly beside
+   `SnowRunner.exe`, where nobody can tell whose it is.
+6. The journal is deleted last. If it exists at start-up, the session is restored first.
 
 ## Two installations
 
@@ -169,8 +175,8 @@ restoring leaves replaced paks alone.
 ## Logs
 
 `logs.rs` lists `snowman.log`, the logs at and below the folder of `SnowRunner.exe`, and the game's own in
-`Documents/My Games/SnowRunner/base/logs`. A mod's log stays in the game folder after a session, because
-the folder it is in is only removed when empty. `ReShade.log` is removed, so restoring first copies it to
+`Documents/My Games/SnowRunner/base/logs`. A mod's log in a folder that SnowMan has added goes to `made-by-mods` with that
+folder after a session, so the list looks there too. `ReShade.log` is removed, so restoring first copies it to
 `reshade-logs` in the data folder, with a folder for each installation. The list covers one installation: that of the
 open session, or else the active one.
 

@@ -145,6 +145,12 @@ Mods make their logs while you play, so a mod that never ran has none. Of a very
 last part is shown. If you have the game on both Steam and Epic, the logs of mods are those of the game chosen above
 the profile.
 
+## Files that mods make
+
+Some mods write settings, logs or compiled shaders into a folder of their own beside the game. SnowMan takes that folder
+out with the mod, keeps these files in its data folder under `made-by-mods`, and puts them back when you next play with
+the mod. Files that a mod writes directly beside `SnowRunner.exe` stay there.
+
 ## Troubleshooting
 
 | Problem | What to do |

@@ -162,6 +162,24 @@ fn lists_the_kept_reshade_log_until_there_is_a_new_one() {
 }
 
 #[test]
+fn finds_a_log_that_left_the_game_with_the_folder_of_its_mod() {
+    let w = world();
+    w.bin("SnowRunner.exe");
+    let bin = w.places.bin.as_ref().unwrap();
+    let kept = made_by_mods(&w.places.data, bin).join("mods/WalkMode/WalkMode.log");
+    let of_another_game = made_by_mods(&w.places.data, &w.dir.path().join("other/Bin"));
+    for path in [kept.clone(), of_another_game.join("mods/a.log")] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "text").unwrap();
+    }
+    let logs = w.list(&[walk_mode()]);
+    assert_eq!(logs.len(), 1);
+    assert_eq!(Path::new(&logs[0].id), kept);
+    assert_eq!(logs[0].mods, ["Walk Mode"]);
+    assert_eq!(logs[0].source, LogSource::Mod);
+}
+
+#[test]
 fn reads_logs_in_any_encoding() {
     let w = world();
     let read = |bytes: &[u8]| read(&w.put("a.log", bytes)).unwrap().text;

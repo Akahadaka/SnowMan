@@ -626,6 +626,7 @@ fn giving_up_still_undoes_what_it_can() {
             },
             Op::Folder {
                 path: missing.join("game"),
+                made: None,
             },
         ],
         game: None,
@@ -646,6 +647,244 @@ fn giving_up_still_undoes_what_it_can() {
         .filter(|p| p.is_file())
         .collect();
     assert_eq!(kept.len(), 1);
+}
+
+/// Like Luma, which compiles its shaders into its own folder.
+fn mod_with_a_folder(world: &World) -> [DeployMod; 1] {
+    let to = |path: &str| Target::Game { path: path.into() };
+    let files: [(&str, &[u8], Target); 3] = [
+        ("a.fx", b"source", to("Shade/Global/a.fx")),
+        ("s.ini", b"size=1", to("Shade/s.ini")),
+        ("help.dll", b"code", to("Shade/help.dll")),
+    ];
+    [world.mod_with("shade", &files)]
+}
+
+#[test]
+fn what_a_mod_makes_in_its_folder_comes_back_with_it() {
+    let world = World::new();
+    let before = world.state();
+    let mods = mod_with_a_folder(&world);
+    let made = world.game.bin.join("Shade");
+    world.apply(&mods).unwrap();
+    fs::write(made.join("Global/a.cso"), "one").unwrap();
+    fs::create_dir_all(made.join("New/Deep")).unwrap();
+    fs::write(made.join("New/Deep/b.txt"), "two").unwrap();
+    fs::write(made.join("s.ini"), "size=2").unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+    assert!(!made.exists());
+
+    // Another mod does not get them.
+    world.apply(&one_of_each(&world)).unwrap();
+    assert!(!made.exists());
+    restore(&world.path("data")).unwrap();
+
+    world.apply(&mods).unwrap();
+    let read = |name: &str| fs::read_to_string(made.join(name)).unwrap();
+    assert_eq!(read("Global/a.cso"), "one");
+    assert_eq!(read("New/Deep/b.txt"), "two");
+    assert_eq!(read("s.ini"), "size=2");
+    // What the mod changes and deletes stays so.
+    fs::write(made.join("Global/a.cso"), "three").unwrap();
+    fs::remove_file(made.join("New/Deep/b.txt")).unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+    world.apply(&mods).unwrap();
+    assert_eq!(read("Global/a.cso"), "three");
+    assert!(!made.join("New/Deep/b.txt").exists());
+}
+
+#[test]
+fn a_file_of_the_mod_goes_before_one_that_it_once_made() {
+    let world = World::new();
+    let before = world.state();
+    let made = world.game.bin.join("Shade/Global/a.cso");
+    world.apply(&mod_with_a_folder(&world)).unwrap();
+    fs::write(&made, "compiled").unwrap();
+    restore(&world.path("data")).unwrap();
+
+    let to = Target::Game {
+        path: "shade/global/A.cso".into(),
+    };
+    let update = [world.mod_with("update", &[("a.cso", b"shipped", to)])];
+    world.apply(&update).unwrap();
+    assert_eq!(fs::read(&made).unwrap(), b"shipped");
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+
+    // It is still there for the mod that made it.
+    world.apply(&mod_with_a_folder(&world)).unwrap();
+    assert_eq!(fs::read(&made).unwrap(), b"compiled");
+}
+
+#[test]
+fn a_start_that_was_cut_off_does_not_lose_what_a_mod_made() {
+    let world = World::new();
+    let before = world.state();
+    let mods = mod_with_a_folder(&world);
+    let made = world.game.bin.join("Shade/Global/a.cso");
+    world.apply(&mods).unwrap();
+    fs::write(&made, "compiled").unwrap();
+    restore(&world.path("data")).unwrap();
+
+    // The same mod's last file cannot be read, so the start fails half-way.
+    let prepared = prepare(&mods, &world.game, true).unwrap();
+    fs::remove_file(mods[0].root.join("s.ini")).unwrap();
+    let (docs, config) = (world.path("game/docs"), world.path("game/user_profile.cfg"));
+    let places = Places {
+        data: &world.path("data"),
+        game: &world.game,
+        mods_path: docs.to_str().unwrap(),
+        profile_config_path: config.to_str().unwrap(),
+        owner: owner(),
+        called: "the game",
+    };
+    assert!(apply(prepared, &places).is_err());
+    // As if the power had failed while it was copied back.
+    fs::create_dir_all(made.parent().unwrap()).unwrap();
+    fs::write(&made, "com").unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+
+    fs::write(mods[0].root.join("s.ini"), "size=1").unwrap();
+    world.apply(&mods).unwrap();
+    assert_eq!(fs::read(&made).unwrap(), b"compiled");
+}
+
+#[test]
+fn nothing_is_taken_from_a_folder_with_somebody_elses_library() {
+    let world = World::new();
+    let mods = mod_with_a_folder(&world);
+    let made = world.game.bin.join("Shade");
+    world.apply(&mods).unwrap();
+    fs::write(made.join("other.dll"), "of an update").unwrap();
+    fs::write(made.join("other.json"), "its data").unwrap();
+    for _ in 0..2 {
+        restore(&world.path("data")).unwrap();
+        assert_eq!(fs::read(made.join("other.dll")).unwrap(), b"of an update");
+        assert_eq!(fs::read(made.join("other.json")).unwrap(), b"its data");
+        assert!(!made.join("Global").exists());
+        assert!(!made.join("help.dll").exists());
+        world.apply(&mods).unwrap();
+        assert_eq!(fs::read(made.join("other.json")).unwrap(), b"its data");
+    }
+}
+
+#[test]
+fn a_folder_that_two_mods_spell_differently_is_one_folder() {
+    let world = World::new();
+    let before = world.state();
+    let to = Target::Game {
+        path: "shade/z.fx".into(),
+    };
+    let [first] = mod_with_a_folder(&world);
+    let mods = [first, world.mod_with("other", &[("z.fx", b"z", to)])];
+    world.apply(&mods).unwrap();
+    fs::write(world.game.bin.join("Shade/s.ini"), "size=2").unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+    assert_eq!(fs::read(mods[0].root.join("s.ini")).unwrap(), b"size=2");
+    // The other mod does not get the files of the first one.
+    world.apply(&mods[1..]).unwrap();
+    let files = fs::read_dir(world.game.bin.join("Shade")).unwrap();
+    assert_eq!(files.count(), 1);
+}
+
+#[test]
+fn a_mods_own_file_that_is_still_open_is_not_taken_for_one_that_it_made() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let world = World::new();
+    let before = world.state();
+    let mods = mod_with_a_folder(&world);
+    let made = world.game.bin.join("Shade");
+    world.apply(&mods).unwrap();
+    fs::write(made.join("a.txt"), "made").unwrap();
+    let mut options = fs::OpenOptions::new();
+    let held = options
+        .read(true)
+        .share_mode(1)
+        .open(made.join("Global/a.fx"));
+    assert!(restore(&world.path("data")).is_err());
+    drop(held);
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+    let kept = made_by_mods(&world.path("data"), &world.game.bin).join("Shade");
+    let names: Vec<_> = files_below(&kept).unwrap();
+    assert_eq!(names, [PathBuf::from("a.txt")]);
+}
+
+#[test]
+fn a_power_cut_after_the_files_came_back_loses_none() {
+    let world = World::new();
+    let before = world.state();
+    let mods = mod_with_a_folder(&world);
+    let made = world.game.bin.join("Shade");
+    world.apply(&mods).unwrap();
+    fs::write(made.join("a.txt"), "made").unwrap();
+    restore(&world.path("data")).unwrap();
+    let kept = made_by_mods(&world.path("data"), &world.game.bin).join("Shade/a.txt");
+    assert!(kept.is_file());
+
+    // Before the start is complete.
+    world.apply(&mods).unwrap();
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, "made").unwrap();
+    fs::write(made.join("a.txt"), "ma").unwrap();
+    let journal = world.path("data").join(JOURNAL);
+    let text = fs::read_to_string(&journal).unwrap();
+    let torn = text.replace("\"isComplete\": true", "\"isComplete\": false");
+    fs::write(&journal, torn).unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+    assert_eq!(fs::read(&kept).unwrap(), b"made");
+
+    // After it, when the kept file is not deleted yet. Mods can mark their files as read-only.
+    world.apply(&mods).unwrap();
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, "made").unwrap();
+    let mut permissions = kept.metadata().unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&kept, permissions).unwrap();
+    fs::write(made.join("a.txt"), "changed").unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+    assert_eq!(fs::read(&kept).unwrap(), b"changed");
+}
+
+#[test]
+fn a_folder_that_was_there_before_keeps_what_is_made_in_it() {
+    let world = World::new();
+    let made = world.game.bin.join("Shade");
+    fs::create_dir_all(&made).unwrap();
+    world.apply(&mod_with_a_folder(&world)).unwrap();
+    fs::write(made.join("own.txt"), "own").unwrap();
+    restore(&world.path("data")).unwrap();
+    assert_eq!(fs::read(made.join("own.txt")).unwrap(), b"own");
+}
+
+#[test]
+fn a_file_that_is_still_open_is_kept_at_the_next_attempt() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let world = World::new();
+    let before = world.state();
+    let mods = mod_with_a_folder(&world);
+    let made = world.game.bin.join("Shade");
+    world.apply(&mods).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        fs::write(made.join(name), name).unwrap();
+    }
+    let mut options = fs::OpenOptions::new();
+    let held = options.read(true).share_mode(1).open(made.join("b.txt"));
+    let error = restore(&world.path("data")).unwrap_err();
+    assert!(error.contains("b.txt"), "{error}");
+    drop(held);
+    restore(&world.path("data")).unwrap();
+    assert_eq!(world.state(), before);
+    world.apply(&mods).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        assert_eq!(fs::read_to_string(made.join(name)).unwrap(), name);
+    }
 }
 
 #[test]
