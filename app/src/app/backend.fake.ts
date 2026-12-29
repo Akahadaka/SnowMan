@@ -1,18 +1,31 @@
 import type { AppBridges } from './app.config';
 import type { BackendBridge, CommandName, CommandResult } from './backend.bridge';
-import { createFakeCatalog, createFakeState, planFor } from './backend.fake-data';
+import {
+  FAKE_INSTALLATIONS,
+  createFakeCatalog,
+  createFakeGameSettings,
+  createFakeState,
+  nameInstallations,
+  planFor,
+} from './backend.fake-data';
+import { FakeLogs } from './backend.fake-logs';
+import { FakeSaves } from './backend.fake-saves';
 import type {
   AppState,
   BackendEvents,
   CatalogMod,
   Commands,
   ImportResult,
+  Installation,
+  LibraryMod,
+  ModVersion,
   Profile,
   Session,
   SharedModStatus,
   TaskProgress,
 } from './backend.types';
 import type { DialogBridge } from './dialog.bridge';
+import { listInstalledMods } from './installed-mods';
 import { moveProfileMod } from './load-order';
 
 type FakeCommands = {
@@ -35,7 +48,11 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * `setup` (game not found), `empty` (nothing installed, no catalogue, no credentials),
  * `broken` (the game folder is wrong), `running` (a modded session is open), `unrestored` (the last
  * session's files could not be put back), `update` or `updating` (Steam has or installs an update of
- * the game), or `shared` (started by opening a shared profile).
+ * the game), `shared` (started by opening a shared profile), `two` (Steam and Epic, Steam in use),
+ * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
+ * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored),
+ * `recovering` (SnowMan was interrupted while it went back to a save), `stuck` (the same, but it
+ * cannot finish that), or `foreign` (as `two`, and the Epic game has a version.dll of its own).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -57,10 +74,23 @@ class FakeBackend implements BackendBridge {
   private catalog: CatalogMod[];
   private syncedAt: number;
   private openedProfile: string | null;
+  /** What each installation keeps while another one is active. */
+  private readonly gameSettings = new Map<
+    string,
+    ReturnType<typeof createFakeGameSettings> & { lastProfileId: string }
+  >();
+  private readonly logs: FakeLogs;
+  private readonly saves: FakeSaves;
   private readonly listeners = new Map<string, Set<(payload: never) => void>>();
 
   constructor(scenario: string) {
     this.state = createFakeState(scenario);
+    this.logs = new FakeLogs(scenario);
+    this.saves = new FakeSaves(
+      scenario,
+      () => this.state,
+      (status) => this.emit('saves-changed', status),
+    );
     this.catalog = scenario === 'empty' ? [] : createFakeCatalog();
     this.openedProfile = scenario === 'shared' ? SHARED_CODE : null;
     this.syncedAt = scenario === 'empty' ? 0 : Math.floor(Date.now() / 1000) - 7300;
@@ -84,31 +114,88 @@ class FakeBackend implements BackendBridge {
 
     detect_games: async () => {
       await wait(700);
-      return [
-        {
-          store: 'steam',
-          installPath: 'D:\\SteamLibrary\\steamapps\\common\\SnowRunner',
-          modsPath: 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\Mods',
-          profileConfigPath:
-            'C:\\Program Files (x86)\\Steam\\userdata\\1234567\\1465360\\remote\\user_profile.cfg',
-        },
-        {
-          store: 'epic',
-          installPath: 'C:\\Program Files\\Epic Games\\SnowRunner',
-          modsPath: 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\Mods',
-          profileConfigPath:
-            'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\storage\\user_profile.dat',
-        },
-      ];
+      const { installations } = this.state;
+      const isKnown = (id: string) => installations.some((game) => game.id === id);
+      return this.setInstallations([
+        ...installations,
+        ...FAKE_INSTALLATIONS.filter((game) => !isKnown(game.id)),
+      ]);
+    },
+    select_installation: ({ id }) => {
+      this.requireIdle();
+      return this.activate(id);
+    },
+    add_installation: ({ installPath, store }) => {
+      this.requireIdle();
+      const { installations } = this.state;
+      const known = installations.find(
+        (game) => game.installPath.toLowerCase() === installPath.toLowerCase(),
+      );
+      if (known) {
+        return this.activate(known.id);
+      }
+      const id = crypto.randomUUID();
+      this.setInstallations([
+        ...installations,
+        { id, store, installPath, name: '', phrase: '', isFound: true, isDetected: false },
+      ]);
+      return this.activate(id);
+    },
+    change_installation_folder: ({ id, installPath }) => {
+      this.requireIdle();
+      const { isDetected, isFound } = this.findInstallation(id);
+      if (isDetected && isFound) {
+        throw 'SnowMan found this game by itself, so its folder is known.';
+      }
+      const own = this.gameSettings.get(id);
+      if (own) {
+        this.gameSettings.set(id, { ...own, installPath });
+      }
+      this.setInstallations(
+        this.state.installations.map((game) =>
+          game.id === id ? { ...game, installPath, isFound: true, isDetected: false } : game,
+        ),
+      );
+      if (id !== this.state.activeInstallationId) {
+        return this.state;
+      }
+      const settings = { ...this.state.settings, installPath };
+      return this.patch({ settings, gameReady: true, gameProblem: '' });
+    },
+    remove_installation: ({ id }) => {
+      this.requireIdle();
+      const { isDetected, isFound } = this.findInstallation(id);
+      if (isDetected && isFound) {
+        throw 'SnowMan found this game by itself, so it stays in the list.';
+      }
+      this.gameSettings.delete(id);
+      const left = this.state.installations.filter((game) => game.id !== id);
+      this.setInstallations(left);
+      return id === this.state.activeInstallationId
+        ? this.activate(left.length === 1 ? left[0].id : '')
+        : this.state;
     },
 
     update_settings: ({ settings }) => {
-      const isReady = settings.installPath.toLowerCase().includes('snowrunner');
-      return this.patch({
-        settings,
-        gameReady: isReady,
-        gameProblem: isReady ? '' : `initial.pak was not found in ${settings.installPath}.`,
-      });
+      this.requireIdle();
+      const active = this.state.installations.find(
+        (game) => game.id === this.state.activeInstallationId,
+      );
+      if (!active) {
+        const { modsPath, smartMerge, backupSaves, copySaves } = settings;
+        return this.patch({
+          settings: { ...this.state.settings, modsPath, smartMerge, backupSaves, copySaves },
+        });
+      }
+      if (active.isDetected) {
+        const { store, installPath } = active;
+        return this.patch({ settings: { ...settings, store, installPath } });
+      }
+      const { store } = settings;
+      this.setInstallations(
+        this.state.installations.map((game) => (game === active ? { ...game, store } : game)),
+      );
+      return this.patch({ settings });
     },
 
     create_profile: ({ name }) => this.addProfile(name, []),
@@ -120,11 +207,12 @@ class FakeBackend implements BackendBridge {
         throw 'You need at least one profile.';
       }
       const profiles = this.state.profiles.filter((profile) => profile.id !== id);
-      return this.patch({
+      this.patch({
         profiles,
         activeProfileId:
           this.state.activeProfileId === id ? profiles[0].id : this.state.activeProfileId,
       });
+      return this.prune();
     },
     select_profile: ({ id }) => this.patch({ activeProfileId: this.findProfile(id).id }),
     export_profile: () => SHARED_CODE,
@@ -139,12 +227,13 @@ class FakeBackend implements BackendBridge {
       if (!code.startsWith('SNOWMAN1:')) {
         throw 'That is not a SnowMan profile code.';
       }
-      const statuses: SharedModStatus[] = ['installed', 'otherVersion', 'download', 'unavailable'];
+      const statuses: SharedModStatus[] = ['installed', 'download', 'download', 'unavailable'];
       return {
         name: 'Alaska crew',
         mods: this.catalog.slice(0, 9).map((mod, index) => ({
           name: mod.name,
           version: mod.version,
+          pinned: index % 4 === 1,
           enabled: index !== 5,
           status: statuses[index % statuses.length],
         })),
@@ -155,16 +244,20 @@ class FakeBackend implements BackendBridge {
         throw 'That is not a SnowMan profile code.';
       }
       await wait(900);
-      const mods = this.state.library
-        .slice(0, 3)
-        .map((mod, index) => ({ key: mod.key, enabled: index < 2, selected: null }));
+      const mods = this.state.library.slice(0, 3).map((mod, index) => ({
+        key: mod.key,
+        fileId: mod.fileId,
+        pinned: index === 1,
+        enabled: index < 2,
+        selected: null,
+      }));
       this.addProfile(name, mods);
       return {
         installed: this.state.library.slice(0, 2).map((mod) => mod.name),
         leftOff: this.state.library.slice(2, 3).map((mod) => mod.name),
         failed: [{ name: 'Frozen Trails', error: 'The author removed this mod from mod.io.' }],
         notes: [
-          'Longer Winch: changed from version 1.1 to 1.0 in all your profiles, to match the shared one.',
+          'Longer Winch: the shared version 1.0 is no longer on mod.io. You have 1.1, not pinned, so playing together may not work.',
         ],
       };
     },
@@ -175,15 +268,51 @@ class FakeBackend implements BackendBridge {
     set_mod_selection: ({ key, selected }) => this.patchMod(key, { selected }),
     move_mod: ({ key, toIndex }) =>
       this.patchActiveMods((mods) => moveProfileMod(mods, key, toIndex)),
-    remove_mod: ({ key }) => {
-      this.patch({
+    remove_mod: ({ key, everywhere }) => {
+      if (!everywhere) {
+        this.patchActiveMods((mods) => mods.filter((mod) => mod.key !== key));
+        return this.prune();
+      }
+      return this.patch({
         library: this.state.library.filter((mod) => mod.key !== key),
         profiles: this.state.profiles.map((profile) => ({
           ...profile,
           mods: profile.mods.filter((mod) => mod.key !== key),
         })),
       });
-      return this.state;
+    },
+    set_mod_pinned: ({ key, pinned }) => this.patchMod(key, { pinned }),
+    mod_versions: async ({ modioId }) => {
+      await wait(500);
+      const versions = this.listVersions(modioId);
+      if (this.state.account.signedIn || this.state.account.hasApiKey) {
+        return { versions, problem: '' };
+      }
+      return {
+        versions: versions.filter((version) => version.isInstalled || version.isNewest),
+        problem: 'mod.io needs a sign-in or an API key first. Add one in Settings.',
+      };
+    },
+    install_version: async ({ modioId, fileId }) => {
+      const key = `modio-${modioId}`;
+      const version = this.listVersions(modioId).find((entry) => entry.fileId === fileId);
+      const mod = this.state.library.find((entry) => entry.key === key);
+      if (!version || !mod) {
+        throw 'This mod is no longer on mod.io.';
+      }
+      if (!version.isInstalled) {
+        await this.simulateInstall(key, mod.name, version.fileSize);
+      }
+      const entry = this.findProfile(this.state.activeProfileId).mods.find((m) => m.key === key);
+      const updateAvailable = this.listVersions(modioId).some(
+        (v) => v.isNewest && v.fileId > fileId,
+      );
+      this.addVersion({ ...mod, fileId, version: version.version, updateAvailable });
+      if (entry?.fileId === fileId) {
+        return this.state;
+      }
+      this.patchMod(key, { fileId, pinned: !version.isNewest });
+      return version.isNewest ? this.moveUnpinned(key, fileId) : this.prune();
     },
 
     install_modio: async ({ modioId }) => {
@@ -191,6 +320,11 @@ class FakeBackend implements BackendBridge {
       const key = `modio-${modioId}`;
       if (!mod) {
         throw 'This mod is no longer on mod.io.';
+      }
+      if (
+        this.findProfile(this.state.activeProfileId).mods.some((m) => m.key === key && m.pinned)
+      ) {
+        throw 'This mod is pinned in this profile, so it stays at its version. Unpin it to update it.';
       }
       await this.simulateInstall(key, mod.name, mod.fileSize);
       if (mod.name.includes('Broken')) {
@@ -201,14 +335,17 @@ class FakeBackend implements BackendBridge {
       return this.install(mod);
     },
     update_all: async () => {
-      const outdated = this.state.library.filter((mod) => mod.updateAvailable);
+      const outdated = listInstalledMods(this.state)
+        .filter((item) => item.canUpdate)
+        .map((item) => item.mod);
       for (const mod of outdated) {
         await this.simulateInstall(mod.key, mod.name, mod.sizeBytes);
-        this.patch({
-          library: this.state.library.map((other) =>
-            other.key === mod.key ? { ...other, updateAvailable: false, version: '9.0' } : other,
-          ),
-        });
+        const newest = this.catalog.find((entry) => entry.modioId === mod.modioId);
+        if (newest) {
+          const { fileId, version } = newest;
+          this.addVersion({ ...mod, fileId, version, updateAvailable: false });
+          this.moveUnpinned(mod.key, fileId);
+        }
       }
       return { installed: outdated.map((mod) => mod.name), leftOff: [], failed: [], notes: [] };
     },
@@ -317,6 +454,9 @@ class FakeBackend implements BackendBridge {
             merged: false,
           },
         ],
+        notes: [
+          'The loader of Walk Mode is installed as version.dll, because SnowMap needs the name dinput8.dll.',
+        ],
         warnings: ['“Season 4 Full Pak” was made for an older version of the game.'],
       };
     },
@@ -325,25 +465,36 @@ class FakeBackend implements BackendBridge {
       return this.state;
     },
     restore_game: async () => {
-      this.patch({
-        needsRestore: false,
-        session: { phase: 'restoring', modded: true, message: '' },
-      });
+      this.patch({ needsRestore: false });
+      this.setSession({ phase: 'restoring', modded: true, message: '' });
       await wait(1500);
+      // Until now it says what is being restored.
+      this.state = { ...this.state, onlyModsFolderLeft: false };
       return this.setSession({ phase: 'idle', modded: false, message: 'Game files restored.' });
     },
 
-    forget_session: () => this.patch({ needsRestore: false }),
+    forget_session: () => this.patch({ needsRestore: false, onlyModsFolderLeft: false }),
 
     open_folder: () => null,
     open_url: () => null,
     open_steam_downloads: () => null,
-    read_log: () =>
-      Array.from(
-        { length: 40 },
-        (_, i) =>
-          `2026-01-12T18:${String(i).padStart(2, '0')}:07Z INFO  deploy: patched [media]\\classes\\trucks\\truck_${i}.xml in initial.pak`,
-      ).join('\n'),
+    list_logs: () => this.logs.list(this.state.settings.installPath),
+    read_log: ({ id }) => this.logs.read(id, this.state.settings.installPath),
+    show_log: () => null,
+
+    list_saves: ({ folderId }) => this.saves.list(folderId),
+    saves_status: () => this.saves.getStatus(),
+    copy_last_save: ({ folderId, slot }) => this.saves.copyLast(folderId, slot),
+    go_back_to_save: ({ id }) => this.saves.goBack(id),
+    cancel_going_back: () => this.saves.cancel(),
+    give_up_going_back: () => this.saves.giveUp(),
+    name_save_copy: ({ id, name }) => this.saves.name(id, name),
+    delete_save_copy: ({ id }) => this.saves.delete(id),
+    dismiss_save_notice: () => this.saves.dismiss(),
+    auto_start: () => this.saves.getAutoStart(),
+    start_with_windows: ({ enabled }) => this.saves.startWithWindows(enabled),
+    start_with_game: ({ installationId, isWanted }) =>
+      this.saves.startWithGame(installationId, isWanted),
   };
 
   private emit<N extends keyof BackendEvents>(name: N, payload: BackendEvents[N]): void {
@@ -359,11 +510,74 @@ class FakeBackend implements BackendBridge {
   private patch(patch: Partial<AppState>): AppState {
     this.state = { ...this.state, ...patch, revision: this.state.revision + 1 };
     this.emit('state-changed', this.state);
+    this.saves.followSession();
     return this.state;
   }
 
-  private setSession(session: Session): AppState {
-    return this.patch({ session });
+  private setSession(session: Omit<Session, 'game' | 'phrase'>): AppState {
+    const { game, phrase } = this.state.session;
+    return this.patch({ session: { ...session, game, phrase } });
+  }
+
+  private requireIdle(): void {
+    if (this.state.session.phase !== 'idle' || this.state.needsRestore) {
+      throw 'Wait until the game has closed and its files are restored.';
+    }
+  }
+
+  private findInstallation(id: string): Installation {
+    const game = this.state.installations.find((candidate) => candidate.id === id);
+    if (!game) {
+      throw 'That installation is no longer in the list.';
+    }
+    return game;
+  }
+
+  /** A new name for one can come from a change of another. */
+  private setInstallations(games: Installation[]): AppState {
+    const installations = nameInstallations(games);
+    const active = installations.find((game) => game.id === this.state.activeInstallationId);
+    return this.patch({
+      installations,
+      session: {
+        ...this.state.session,
+        game: active?.name ?? '',
+        phrase: active?.phrase ?? 'the game',
+      },
+    });
+  }
+
+  /** Puts the settings of the active installation away and takes out those of another one. */
+  private activate(id: string): AppState {
+    const { installations, activeInstallationId, activeProfileId, profiles, settings } = this.state;
+    if (installations.some((game) => game.id === activeInstallationId)) {
+      const { store, installPath, profileConfigPath, launchMode } = settings;
+      this.gameSettings.set(activeInstallationId, {
+        store,
+        installPath,
+        profileConfigPath,
+        launchMode,
+        lastProfileId: activeProfileId,
+      });
+    }
+    const game = id ? this.findInstallation(id) : undefined;
+    const { lastProfileId, ...own } = this.gameSettings.get(id) ?? {
+      ...createFakeGameSettings(game),
+      lastProfileId: '',
+    };
+    const hasProfile = profiles.some((profile) => profile.id === lastProfileId);
+    return this.patch({
+      activeInstallationId: id,
+      activeProfileId: hasProfile ? lastProfileId : activeProfileId,
+      settings: { ...settings, ...own },
+      session: {
+        ...this.state.session,
+        game: game?.name ?? '',
+        phrase: game?.phrase ?? 'the game',
+      },
+      gameReady: !!game?.isFound,
+      gameProblem: game && !game.isFound ? `initial.pak was not found in ${game.installPath}.` : '',
+    });
   }
 
   private findProfile(id: string): Profile {
@@ -403,32 +617,98 @@ class FakeBackend implements BackendBridge {
   }
 
   private install(mod: CatalogMod, key = `modio-${mod.modioId}`): AppState {
-    this.patch({
-      library: [
-        ...this.state.library.filter((other) => other.key !== key),
-        {
-          key,
-          name: mod.name,
-          summary: mod.summary,
-          author: mod.author,
-          modioId: mod.modioId,
-          fileId: mod.fileId,
-          version: mod.version,
-          thumbnailUrl: mod.thumbnailUrl,
-          profileUrl: mod.profileUrl,
-          tags: mod.tags,
-          installedAt: new Date().toISOString(),
-          sizeBytes: mod.fileSize,
-          plan: planFor(mod.manual ? 'pakOverlay' : 'modioPak'),
-          updateAvailable: false,
-        },
-      ],
+    const { fileId } = mod;
+    this.addVersion({
+      key,
+      name: mod.name,
+      summary: mod.summary,
+      author: mod.author,
+      modioId: mod.modioId,
+      fileId,
+      version: mod.version,
+      thumbnailUrl: mod.thumbnailUrl,
+      profileUrl: mod.profileUrl,
+      tags: mod.tags,
+      installedAt: new Date().toISOString(),
+      sizeBytes: mod.fileSize,
+      plan: planFor(mod.manual ? 'pakOverlay' : 'modioPak'),
+      updateAvailable: false,
     });
-    return this.patchActiveMods((mods) =>
+    this.patchActiveMods((mods) =>
       mods.some((other) => other.key === key)
         ? mods
-        : [...mods, { key, enabled: true, selected: null }],
+        : [...mods, { key, fileId, pinned: false, enabled: true, selected: null }],
     );
+    return this.moveUnpinned(key, fileId);
+  }
+
+  private addVersion(mod: LibraryMod): void {
+    const others = this.state.library.filter(
+      (other) => other.key !== mod.key || other.fileId !== mod.fileId,
+    );
+    this.patch({ library: [...others, mod] });
+  }
+
+  /** Updates a mod in every profile that did not pin it. */
+  private moveUnpinned(key: string, fileId: number): AppState {
+    this.patch({
+      profiles: this.state.profiles.map((profile) => ({
+        ...profile,
+        mods: profile.mods.map((mod) =>
+          mod.key === key && !mod.pinned ? { ...mod, fileId } : mod,
+        ),
+      })),
+    });
+    return this.prune();
+  }
+
+  /** Drops versions that no profile uses, unless no version of that mod is used. */
+  private prune(): AppState {
+    const used = this.state.profiles.flatMap((profile) => profile.mods);
+    return this.patch({
+      library: this.state.library.filter((mod) => {
+        const uses = used.filter((entry) => entry.key === mod.key);
+        return !uses.length || uses.some((entry) => entry.fileId === mod.fileId);
+      }),
+    });
+  }
+
+  private listVersions(modioId: number): ModVersion[] {
+    const newest = this.catalog.find((mod) => mod.modioId === modioId);
+    const installed = this.state.library.filter((mod) => mod.modioId === modioId);
+    const known: ModVersion[] = installed.map((mod) => ({
+      fileId: mod.fileId,
+      version: mod.version,
+      changelog: '',
+      dateAdded: 1_755_000_000,
+      fileSize: mod.sizeBytes,
+      isNewest: mod.fileId === newest?.fileId,
+      isInstalled: true,
+    }));
+    if (newest && !known.some((version) => version.isNewest)) {
+      known.push({
+        fileId: newest.fileId,
+        version: newest.version,
+        changelog: 'Tuned for the current game &amp; its new trailers.\nFixes the rear axle.',
+        dateAdded: newest.dateUpdated,
+        fileSize: newest.fileSize,
+        isNewest: true,
+        isInstalled: false,
+      });
+    }
+    const older = ['0.9', '0.8', ''].map((version, index) => ({
+      fileId: modioId - index,
+      version,
+      changelog: index ? '' : 'First version with working headlights.',
+      dateAdded: 1_750_000_000 - index * 3_000_000,
+      fileSize: 5_100_000,
+      isNewest: false,
+      isInstalled: false,
+    }));
+    return [
+      ...known,
+      ...older.filter((version) => !known.some((other) => other.fileId === version.fileId)),
+    ].sort((a, b) => b.fileId - a.fileId);
   }
 
   private async simulateInstall(key: string, label: string, total: number): Promise<void> {
@@ -449,7 +729,11 @@ class FakeBackend implements BackendBridge {
       this.setSession({ phase: 'deploying', modded, message: 'Patching initial.pak' });
       await wait(1500);
     }
-    this.setSession({ phase: 'starting', modded, message: 'Waiting for Steam to start the game' });
+    this.setSession({
+      phase: 'starting',
+      modded,
+      message: `Waiting for ${this.state.session.phrase} to start`,
+    });
     await wait(1500);
     this.setSession({ phase: 'running', modded, message: '' });
   }

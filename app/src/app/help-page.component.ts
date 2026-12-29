@@ -1,7 +1,8 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { AppStateStore } from './app-state.store';
 import type { Strategy } from './backend.types';
-import { STRATEGY_LABELS } from './display-format';
+import { STRATEGY_LABELS, capitalise } from './display-format';
 import { IconComponent } from './icon.component';
 import { NotificationStore } from './notification.store';
 import { PromptDialogService } from './prompt-dialog.service';
@@ -31,7 +32,7 @@ const STRATEGY_HELP: { strategy: Strategy; text: string }[] = [
 
 @Component({
   selector: 'app-help-page',
-  imports: [IconComponent],
+  imports: [IconComponent, RouterLink],
   templateUrl: './help-page.component.html',
   host: { class: 'flex h-full flex-col' },
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -43,41 +44,27 @@ export class HelpPageComponent {
 
   protected readonly strategies = STRATEGY_HELP;
   protected readonly labels = STRATEGY_LABELS;
-  protected readonly log = signal<string | null>(null);
-  protected readonly isLoadingLog = computed(() => this.store.isPending('read_log'));
-  /** Files are being written during these phases, so a restore would only get in the way. */
+  /** SnowMan is at work on the files in these phases, or restores them as soon as it can. */
   protected readonly canRestore = computed(
     () =>
       !this.store.isPending('restore_game') &&
-      this.store.sessionPhase() !== 'deploying' &&
-      this.store.sessionPhase() !== 'restoring',
+      !['deploying', 'restoring', 'waiting'].includes(this.store.sessionPhase()),
   );
 
   protected async restore(): Promise<void> {
+    const game = this.store.sessionGame();
+    const isOnlyModsFolder = !!this.store.state()?.onlyModsFolderLeft;
+    const what = isOnlyModsFolder ? 'the Mods folder' : `the files of ${game}`;
     const isConfirmed = await this.prompts.confirm({
-      title: 'Restore game files?',
-      message:
-        'This takes out everything SnowMan put into the game. Quit SnowRunner first. Your profiles and installed mods stay as they are.',
+      title: `Restore ${what}?`,
+      message: `This takes out everything SnowMan put into ${isOnlyModsFolder ? 'the Mods folder. Quit SnowRunner' : `${game}. Quit it`} first. Your profiles and installed mods stay as they are.`,
       confirmLabel: 'Restore game files',
     });
-    if (isConfirmed && (await this.store.restoreGame())) {
-      this.notifications.success('Your game files are as they were before modding.');
-    }
-  }
-
-  protected async loadLog(): Promise<void> {
-    const log = await this.store.readLog();
-    if (log !== null) {
-      this.log.set(log);
-    }
-  }
-
-  protected async copyLog(text: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(text);
-      this.notifications.success('Log copied.');
-    } catch {
-      this.notifications.error('The clipboard is not available. Select the text and copy it.');
+    // A session that is still open says by itself how it ends.
+    if (isConfirmed && (await this.store.restoreGame()) && !this.store.isLocked()) {
+      this.notifications.success(
+        `${capitalise(what)} ${isOnlyModsFolder ? 'is' : 'are'} as before modding.`,
+      );
     }
   }
 }

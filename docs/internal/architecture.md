@@ -6,16 +6,27 @@ change both together.
 
 | Module | Job |
 |---|---|
-| `lib.rs` | Tauri commands, one instance only, no exit during a modded session |
+| `lib.rs` | Tauri commands, one instance only, the window, and when the program ends |
 | `app.rs` | Ties the rest together; testable without a window |
 | `library.rs` | Settings, profiles, mods, profile codes (`state.json`) |
+| `installations.rs` | The list of installations: merging what is found, switching, names |
 | `game.rs`, `game_index.rs` | Finds the game, sees Steam's updates of it, and lists what its paks contain |
 | `archive.rs` | Unpacks untrusted zip, RAR and 7z files |
 | `analyse.rs` | Chooses the install strategy from the files alone |
+| `proxy_loaders.rs`, `pe.rs` | Gives loaders of the same name different ones, from what the DLLs offer and the game needs |
 | `option_notes.rs` | Gives each option the readme of its own folder |
 | `merge.rs` | Three-way merge against the game's own file |
 | `deploy.rs`, `pak.rs` | Prepares, applies and restores a session |
+| `logs.rs` | Finds and reads the logs of SnowMan, of mods and of the game |
 | `profile_config.rs` | Switches mod.io paks on in the game's own `user_profile.cfg` |
+| `save_folder.rs` | Which file belongs to which save slot; checks and labels a save |
+| `save_store.rs` | Stores copies of saves, each distinct file once; decides which copies stay |
+| `save_manager.rs` | Going back to a copy, and finishing it after a crash |
+| `save_list.rs` | What the Saves page shows of each copy |
+| `save_watch.rs` | The part of `App` that connects saves with games and sessions |
+| `unattended.rs` | When SnowMan without a window may quit; starting with the game or Windows |
+| `game_starter.rs`, `starter/starter.rs` | Has the game from Epic start SnowMan: puts the DLL in place, and the DLL itself |
+| `data_lock.rs` | Only one SnowMan uses the data folder |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 
 ## How a mod is installed
@@ -24,6 +35,18 @@ change both together.
 groups files by the folder they were rooted at. Folders that write the same targets are variants,
 folders below another root are optional extras. The strategies are listed in
 [spec 13](../../plan/spec-13-snowrunner-mod-manager.md).
+
+Mods with program code are rooted at the folder that holds a loader (`dinput8.dll` and the like). Some
+authors put the loader in a folder of its own beside the mod, such as `Without_Spotter/dinput8.dll` next
+to `mods/WalkMode.dll`. `find_separate_loader` recognises this by code outside the loader's folder, in
+`mods`, `plugins` or `scripts`, or as an `.asi`. The loader is then an option that is on. Code that ends
+up in no option is named in the plan's warnings, never dropped silently.
+
+`proxy_loaders.rs` settles loaders of the same name while a session is prepared, by the rules in
+[spec 22](../../plan/spec-22-loader-names.md). The plans keep the names that the authors chose.
+
+Raise `PLAN_FORMAT` in `app.rs` when plans change. Installed mods are then analysed again at start-up,
+so nobody has to reinstall anything.
 
 ## How a session stays reversible
 
@@ -36,6 +59,102 @@ folders below another root are optional extras. The strategies are listed in
    the one SnowMan wrote. Other loose files are always put back, as the game may write to them.
 5. The journal is deleted last. If it exists at start-up, the session is restored first.
 
+## Two installations
+
+The rules and their reasons are in [spec 16](../../plan/spec-16-two-installations.md). In short:
+
+- `Library::installations` is the truth. `Library::settings` is the view of the active one together with the global
+  settings. It is refreshed after each change, and written to `state.json` so that an older SnowMan can read the file.
+- A session belongs to one installation from start to end. `App::begin_session` copies its settings into a
+  `SessionGame`; nothing in a session asks which installation is active. The journal names the store and folder too.
+- `game::running_games` gives the path of every `SnowRunner.exe`. It uses `QueryFullProcessImageNameW`, because the usual
+  ways give nothing for a game that runs as administrator. A game counts as *another* one only if its path is certainly in
+  another listed installation. `phrase_of` is the one place that makes names for messages ("the Steam game"). Everything else counts as the session's own, which only makes SnowMan wait longer.
+- Both stores use the same Mods folder. `deploy::restore` is told what other running games use (`InUse`) and leaves those
+  steps in the journal. The session is then in the phase `Waiting`, and `App::finish_waiting` ends it when no SnowRunner
+  runs. Every way of ending a session has to lead there, or the phase never ends.
+- `App` gets what it knows about the computer through `game::Computer`, so tests never see the real games.
+
+Plans belong to a state of the game. `game_index::version_of` (sizes and dates) is cheap and tells the polling thread that
+something changed. `game_index::content_of` (names, sizes and checksums from the directories of the paks) is what plans
+are stamped with. Steam and Epic have the same content, so switching analyses nothing again. While a pak cannot be opened,
+no existing plan is replaced, because an incomplete look could switch mods off. A mod installed then is stamped
+`incomplete` and analysed again once every pak can be read.
+
+Save backups go to `backups/saves/<store>-<account>`, 10 in each.
+
+## Copies of saves
+
+The design and its reasons are in [spec 14](../../plan/spec-14-save-manager.md). In short:
+
+- `App::watch_saves` runs in a thread of its own and calls `look_after_saves` every 2 seconds. It compares sizes and times,
+  waits until a slot has been quiet for 3 seconds, and copies it. Copies made by themselves must be whole; the one
+  made before going back is taken as it is.
+- "Go back" means a save, "restore" means the game's own files. Keep the words apart, in code and in the UI.
+- **The game reads its saves once, about 45 seconds after it starts.** Swapping files under a running game does nothing, and
+  the game overwrites them. So `save_manager::go_back` only runs when the game is closed, the session is over and 30
+  seconds have passed for the store's upload.
+- `going-back.json` is the journal of a swap. If it exists, the game of that save folder is not started and that slot is not
+  copied until `recover` has finished. At start-up it comes before the mod session is recovered. One that cannot be parsed
+  is renamed to `going-back.damaged.json`. A swap that can never be finished is ended by the player, with
+  `give_up_going_back`.
+- `removed.json` lists the map files that a swap removed. Steam downloads those again right before the game starts, so
+  they are removed once more when the game appears, if they have any contents that going back has replaced since the game
+  ran last. Each entry holds the hash of the `CompleteSave` that lacks the file. Beside any other one, the file came with its own save and stays.
+- Locks are taken in the order `files`, `saves.work`, `board`. `board` is what the UI is shown, and is only held briefly.
+- `user_profile` is never written by the save manager: the session owns it.
+
+## The window, and when the program ends
+
+Closing the window destroys it, but `App` goes on while a game runs, a session is open or saves are being copied or put
+back. An interrupted swap keeps it open for a minute at most, because it is tried again at the next start.
+`quit_when_done` asks `Unattended::may_quit` every few seconds. A second start opens the window of the first.
+
+`SnowMan.exe --background` starts without a window and gives up after 10 minutes without a game. `--stay`, used for
+starting with Windows, never gives up. The Steam launch option runs through `cmd`, so that the game also starts
+when SnowMan was removed.
+
+`data_lock.rs` holds `snowman.lock` in the data folder for the life of the process. The single-instance plugin does not see
+a SnowMan that runs as administrator, and two of them would delete each other's stored files.
+
+The file `start-with-windows` in the data folder holds the player's wish. The setup runs the old uninstaller during an
+update, which removes the entry in Windows, so SnowMan writes it again at its next start.
+
+## Starting with the game from Epic
+
+The design and its reasons are in [spec 23](../../plan/spec-23-epic-starter.md). In short:
+
+- `build.rs` compiles `starter/starter.rs` into a `version.dll`, and `game_starter.rs` contains the result. It is not part of the
+  crate, so `cargo fmt` and Clippy do not look at it: run `rustfmt --edition 2021 starter/starter.rs`.
+- Whether the switch is on is read from the disk. A starter is recognised by its export `SnowManStarter`, so that name must
+  never change. Any other `version.dll` is left alone.
+- **The DLL runs inside the game.** Loading a library or starting a program in `DllMain` can hang the game, and so can holding
+  a lock while loading one.
+- `App::require_closed` guards every change of these files. `App::edit_installation` takes the starter out when a folder is no longer
+  listed as a game from Epic, because no switch would show it any more. Every change of an installation's store or folder,
+  and its removal, has to go through it.
+- During a modded session a mod can have the place of `version.dll`. The text file beside it then tells that the switch is on.
+- The uninstaller runs `SnowMan.exe --remove-starters`, which needs neither a window nor the data lock.
+
+## Finding the game
+
+`game::detect` lists every installation it finds, and checks the files on disk before it does.
+
+- **Steam**: all library folders in `libraryfolders.vdf`.
+- **Epic's new launcher**: the installed programs of Windows (`Uninstall` in the registry). It
+  writes an `EpicAppId` there, `namespace:item:app`, next to `InstallLocation`. So far it was only seen to do so
+  for the user (HKCU); the entries for the whole PC (HKLM) are read as a precaution.
+- **Epic's old launcher**: the `.item` files in `ProgramData/Epic/EpicGamesLauncher/Data/Manifests`. The new
+  one no longer writes them.
+
+A folder that both launchers know is listed once. The new launcher also keeps an `installations.jsonl`, which
+is not used: it is undocumented and gets several lines per installation. The Epic id becomes part of the address
+that starts the game, so an entry whose id has anything but letters and digits is skipped.
+
+Epic's launcher syncs `user_profile.dat` with the saves. Switching mods on changes that file right before the
+start, so the launcher asks which saves to use, seen at both of two modded starts. When the game closes, it uploads
+the file about three seconds before SnowMan puts the mod list back, so the cloud keeps the list of the session.
+
 ## Updates of the game
 
 `game::update_state` reads `StateFlags` in Steam's `appmanifest_1465360.acf`: 2 is a waiting update,
@@ -47,12 +166,47 @@ While a modded session waits for the game to start, two polls in a row that find
 the session and restore. That is safe while Steam downloads, because Steam replaces the files last and
 restoring leaves replaced paks alone.
 
+## Logs
+
+`logs.rs` lists `snowman.log`, the logs at and below the folder of `SnowRunner.exe`, and the game's own in
+`Documents/My Games/SnowRunner/base/logs`. A mod's log stays in the game folder after a session, because
+the folder it is in is only removed when empty. `ReShade.log` is removed, so restoring first copies it to
+`reshade-logs` in the data folder, with a folder for each installation. The list covers one installation: that of the
+open session, or else the active one.
+
+The UI names a log by its path, but `App::log_path` only accepts paths that are in a fresh list. Keep it
+that way: otherwise the UI could read any file. The page asks for the list every three seconds, and reads
+the log again only if its size or date has changed. All installed versions of a mod count as one owner of
+a log.
+
+## Versions of a mod
+
+The library holds one `LibraryMod` per installed version, identified by `key` and `file_id`; `version` is
+only text for people. A profile's entry names the version it uses and whether that is pinned. The rules are
+in [spec 15](../../plan/spec-15-mod-versions.md). `Library::put_mod` adds an installed version, and
+`Library::place` gives it to profiles by these rules, through `Reach`:
+
+- `Reach::Update`: the newest version, for all unpinned entries on an older one.
+- `Reach::Only`: one profile, and whether to pin, unpin or leave it. Used by the picker, imports,
+  dependencies, and adding a mod to a profile.
+
+`LibraryMod.folder` is the folder in `mods/`. A new version always gets a new one, and older libraries
+keep `mods/<key>`. A version that no profile uses is taken out of `state.json` and its folder listed in
+`discarded`. `App::clean_up` deletes only what is on that list, holds the `files` lock and does
+nothing during a session, because the game folder can hold hard links to these files.
+
 ## Shared profiles
 
 A code is `SNOWMAN1:` and the compressed `SharedProfile`; a `.snowman` file holds the same text. Each
 mod carries its mod.io file id, and the options are written out. A file id of 0 comes from an older
-code and means the newest file. Downloads by file id are public, so neither key nor catalogue is
+code and means the newest file. `pinned` is missing in older codes, which means not pinned. Downloads by file id are public, so neither key nor catalogue is
 needed. `inspect_profile` compares a code with the library without downloading anything.
+
+## Start
+
+`create_main_window` in `lib.rs` creates the window with the background of the Windows theme, so it is
+never white while WebView2 loads. Its colours must equal `base-100` in `tailwind.config.js`. Then
+`index.html` paints the splash screen, and `AppComponent` removes it once there is a state or an error.
 
 ## Icon
 
@@ -63,7 +217,7 @@ needed. `inspect_profile` compares a code with the library without downloading a
 
 ```sh
 cd app
-npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering|stuck|foreign
 npx tauri dev              # the real app
 npm test && npm run lint && npm run format:check
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings

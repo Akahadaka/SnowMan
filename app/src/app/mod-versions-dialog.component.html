@@ -1,0 +1,77 @@
+<app-modal-dialog [title]="'Versions of ' + name()" (closed)="closed.emit()">
+  <div class="grid grid-cols-[minmax(0,1fr)] gap-3 text-sm">
+    <p>
+      An older version is pinned when you choose it, so that updates leave it alone. It may not suit
+      your version of the game: SnowMan cannot check that. Your other profiles keep the version they
+      have. If you choose the newest one, they get it too, except where the mod is pinned.
+    </p>
+
+    @if (taskText(); as text) {
+      <p role="status">{{ text }}</p>
+    }
+
+    @if (list(); as list) {
+      @if (list.problem) {
+        <div class="flex items-start gap-2" role="alert">
+          <app-icon class="mt-0.5 text-warning" name="alert" />
+          <p class="min-w-0 break-words">
+            {{ list.problem }}
+            @if (list.versions.length) {
+              These are only the versions that SnowMan knows already.
+            }
+          </p>
+        </div>
+      }
+      <ul class="grid grid-cols-[minmax(0,1fr)] gap-2" aria-label="Versions, newest first">
+        @for (version of list.versions; track version.fileId) {
+          <li class="rounded-lg border border-base-300 p-3">
+            <div class="flex items-start gap-3">
+              <div class="min-w-0 flex-1">
+                <h3 class="break-words font-semibold first-letter:uppercase">
+                  {{ describeVersion(version.version) }}
+                  @if (version.fileId === item().fileId) {
+                    <span class="badge badge-primary badge-sm ms-1 align-middle">In use</span>
+                  }
+                  @if (version.isNewest) {
+                    <span class="badge badge-outline badge-sm ms-1 align-middle">Newest</span>
+                  }
+                </h3>
+                <p class="text-xs text-base-content/70">{{ describe(version) }}</p>
+              </div>
+              <button
+                type="button"
+                class="btn btn-outline btn-xs"
+                [attr.aria-label]="actionFor(version) + ': ' + describeVersion(version.version)"
+                [disabled]="store.isLocked() || isBusy()"
+                (click)="choose(version)"
+              >
+                {{ actionFor(version) }}
+              </button>
+            </div>
+            @if (version.changelog) {
+              <details class="mt-2 text-xs">
+                <summary class="w-fit cursor-pointer text-base-content/70">
+                  What changed<span class="sr-only">
+                    in {{ describeVersion(version.version) }}</span
+                  >
+                </summary>
+                <p
+                  class="mt-1 whitespace-pre-wrap break-words border-l-2 border-base-300 pl-3"
+                  [textContent]="version.changelog | decodeEntities"
+                ></p>
+              </details>
+            }
+          </li>
+        }
+      </ul>
+    } @else {
+      <p class="flex items-center gap-2" role="status">
+        <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
+        Asking mod.io for the versions…
+      </p>
+    }
+  </div>
+  <button dialogActions type="button" class="btn btn-ghost btn-sm" (click)="closed.emit()">
+    {{ isBusy() ? 'Continue in the background' : 'Close' }}
+  </button>
+</app-modal-dialog>

@@ -2,8 +2,11 @@ import type {
   AppState,
   CatalogMod,
   InstallPlan,
+  Installation,
   LibraryMod,
   PlanComponent,
+  Settings,
+  StoreId,
   Strategy,
 } from './backend.types';
 
@@ -115,7 +118,12 @@ const SAMPLE_LIBRARY: SampleMod[] = [
     patch: { updateAvailable: true },
   },
   { name: 'Longer Winch', author: 'mudlark', strategy: 'pakOverlay' },
-  { name: 'Mud &amp; Tyres Overhaul', author: 'Ivan D.', strategy: 'pakOverlay' },
+  {
+    name: 'Mud &amp; Tyres Overhaul',
+    author: 'Ivan D.',
+    strategy: 'pakOverlay',
+    patch: { updateAvailable: true },
+  },
   {
     name: 'Truck Tweaks Bundle',
     author: 'northroad',
@@ -182,22 +190,103 @@ function createLibrary(): LibraryMod[] {
   }));
 }
 
+const FAKE_MODS_PATH = 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\Mods';
+
+const FAKE_STEAM: Installation = {
+  id: 'steam',
+  store: 'steam',
+  installPath: 'D:\\SteamLibrary\\steamapps\\common\\SnowRunner',
+  name: 'Steam',
+  phrase: 'the Steam game',
+  isFound: true,
+  isDetected: true,
+};
+const FAKE_EPIC: Installation = {
+  ...FAKE_STEAM,
+  id: 'epic',
+  store: 'epic',
+  installPath: 'C:\\Program Files\\Epic Games\\SnowRunner',
+  name: 'Epic',
+  phrase: 'the Epic game',
+};
+/** What a search for the game finds. */
+export const FAKE_INSTALLATIONS: readonly Installation[] = [FAKE_STEAM, FAKE_EPIC];
+
+/** Two from Steam, and one from no store. */
+const FAKE_COPIES = nameInstallations([
+  FAKE_STEAM,
+  {
+    ...FAKE_STEAM,
+    id: 'second',
+    installPath: 'F:\\Backup\\VeryLongFolderNameWithoutAnySpaces\\SnowRunner',
+    isDetected: false,
+    isFound: false,
+  },
+  {
+    ...FAKE_STEAM,
+    id: 'copy',
+    store: 'other',
+    installPath: 'E:\\OldSteamLibrary\\steamapps\\common\\SnowRunner',
+  },
+]);
+
+/** Names them as the backend does. */
+export function nameInstallations(games: readonly Installation[]): Installation[] {
+  const names: Record<StoreId, string> = { steam: 'Steam', epic: 'Epic', other: 'Other' };
+  return games.map((game) => {
+    const store = names[game.store];
+    const isAlone = games.filter((other) => other.store === game.store).length === 1;
+    const isClear = isAlone && (game.store !== 'other' || games.length === 1);
+    const phrase = game.store === 'other' ? 'the game' : `the ${store} game`;
+    return {
+      ...game,
+      name: isClear ? store : `${store} (${game.installPath})`,
+      phrase: isAlone && game.store !== 'other' ? phrase : `${phrase} in ${game.installPath}`,
+    };
+  });
+}
+
+/** The settings that belong to one installation, before the player changes them. */
+export function createFakeGameSettings(
+  game?: Installation,
+): Pick<Settings, 'store' | 'installPath' | 'profileConfigPath' | 'launchMode'> {
+  const profileConfigPaths: Record<StoreId, string> = {
+    steam: 'C:\\Program Files (x86)\\Steam\\userdata\\1234567\\1465360\\remote\\user_profile.cfg',
+    epic: 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\storage\\user_profile.dat',
+    other: '',
+  };
+  return {
+    store: game?.store ?? 'steam',
+    installPath: game?.installPath ?? '',
+    profileConfigPath: game ? profileConfigPaths[game.store] : '',
+    launchMode: 'store',
+  };
+}
+
 export function createFakeState(scenario: string): AppState {
   const library = scenario === 'empty' ? [] : createLibrary();
-  const isFound = scenario !== 'setup';
   const isBroken = scenario === 'broken';
+  const isWaiting = scenario === 'waiting';
+  const hasSession = scenario === 'running' || isWaiting;
+  const installations =
+    scenario === 'setup'
+      ? []
+      : ['two', 'choose', 'foreign'].includes(scenario) || isWaiting
+        ? [...FAKE_INSTALLATIONS]
+        : scenario === 'copies'
+          ? FAKE_COPIES
+          : [{ ...FAKE_STEAM, isFound: !isBroken }];
+  const active = scenario === 'choose' ? undefined : installations.at(0);
 
   return {
+    installations,
+    activeInstallationId: active?.id ?? '',
     settings: {
-      installPath: isFound ? 'D:\\SteamLibrary\\steamapps\\common\\SnowRunner' : '',
-      store: 'steam',
-      modsPath: isFound ? 'C:\\Users\\driver\\Documents\\My Games\\SnowRunner\\base\\Mods' : '',
-      profileConfigPath: isFound
-        ? 'C:\\Program Files (x86)\\Steam\\userdata\\1234567\\1465360\\remote\\user_profile.cfg'
-        : '',
-      launchMode: 'store',
+      ...createFakeGameSettings(active),
+      modsPath: installations.length ? FAKE_MODS_PATH : '',
       smartMerge: true,
       backupSaves: true,
+      copySaves: true,
     },
     profiles: [
       {
@@ -206,6 +295,8 @@ export function createFakeState(scenario: string): AppState {
         createdAt: '2025-12-01T09:00:00Z',
         mods: library.map((mod, index) => ({
           key: mod.key,
+          fileId: mod.fileId,
+          pinned: index === 2,
           enabled: index !== 4 && index !== 7,
           selected: null,
         })),
@@ -214,15 +305,25 @@ export function createFakeState(scenario: string): AppState {
         id: 'coop',
         name: 'Co-op with friends',
         createdAt: '2025-12-20T19:30:00Z',
-        mods: library.slice(0, 2).map((mod) => ({ key: mod.key, enabled: true, selected: null })),
+        mods: library.slice(0, 2).map((mod) => ({
+          key: mod.key,
+          fileId: mod.fileId,
+          pinned: mod === library[0],
+          enabled: true,
+          selected: null,
+        })),
       },
     ],
     activeProfileId: 'default',
     library,
     session: {
-      phase: scenario === 'running' ? 'running' : 'idle',
-      modded: scenario === 'running',
-      message: '',
+      phase: isWaiting ? 'waiting' : hasSession ? 'running' : 'idle',
+      modded: hasSession,
+      message: isWaiting
+        ? 'The Steam game is back to normal. SnowMan tidies the Mods folder when the Epic game is closed.'
+        : '',
+      game: active?.name ?? '',
+      phrase: active?.phrase ?? 'the game',
     },
     account: {
       signedIn: false,
@@ -230,12 +331,13 @@ export function createFakeState(scenario: string): AppState {
       hasApiKey: scenario !== 'empty' && scenario !== 'setup',
       hasBuiltInKey: false,
     },
-    gameReady: isFound && !isBroken,
+    gameReady: !!active && !isBroken,
     modsPathProblem: '',
     gameUpdate: scenario === 'updating' ? 'running' : scenario === 'update' ? 'waiting' : 'none',
     gameProblem: isBroken ? 'initial.pak was not found in the game folder.' : '',
     dataPath: 'C:\\Users\\driver\\AppData\\Roaming\\SnowMan',
-    needsRestore: scenario === 'unrestored',
+    needsRestore: scenario === 'unrestored' || scenario === 'untidy',
+    onlyModsFolderLeft: scenario === 'untidy',
     revision: 0,
     appVersion: '0.2.0-dev',
   };
@@ -254,7 +356,9 @@ export function createFakeCatalog(): CatalogMod[] {
     modioId: mod.modioId,
     name: mod.name,
     author: mod.author,
-    version: mod.version,
+    // The newest version, which is another one where an update is available.
+    fileId: mod.fileId + (mod.updateAvailable ? 1000 : 0),
+    version: mod.updateAvailable ? '2.0' : mod.version,
   }));
 
   return Array.from({ length: 130 }, (_, index) => {

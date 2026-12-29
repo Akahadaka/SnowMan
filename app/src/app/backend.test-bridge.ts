@@ -1,5 +1,6 @@
 import '@angular/compiler';
-import { Injector, runInInjectionContext, type Type } from '@angular/core';
+import { Injector, runInInjectionContext, type StaticProvider, type Type } from '@angular/core';
+import { vi } from 'vitest';
 import { BACKEND, type BackendBridge, type CommandName } from './backend.bridge';
 import type { BackendEvents } from './backend.types';
 import { NotificationStore } from './notification.store';
@@ -53,14 +54,28 @@ export function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** Builds a store with the given backend, without TestBed or a DOM. */
-export function createStore<T>(store: Type<T>, backend: BackendBridge) {
+/** Builds a store, or the class of a component, with the given backend and without TestBed or a DOM. */
+export function createStore<T>(
+  store: Type<T>,
+  backend: BackendBridge,
+  providers: StaticProvider[] = [],
+) {
   const notifications = new NotificationStore();
   const injector = Injector.create({
     providers: [
       { provide: BACKEND, useValue: backend },
       { provide: NotificationStore, useValue: notifications },
+      ...providers,
     ],
   });
   return { store: runInInjectionContext(injector, () => new store()), notifications };
+}
+
+/** Node has no `localStorage`. Undo it with `vi.unstubAllGlobals()`. */
+export function stubLocalStorage(): void {
+  const values = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+  });
 }

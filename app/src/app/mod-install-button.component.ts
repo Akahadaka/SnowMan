@@ -3,6 +3,7 @@ import { AppStateStore, modioKey } from './app-state.store';
 import type { CatalogMod } from './backend.types';
 import { DecodeEntitiesPipe } from './decode-entities.pipe';
 import { describeTask, progressPercent } from './display-format';
+import { decodeHtmlEntities } from './html-entities';
 import { IconComponent } from './icon.component';
 
 /** Installs or updates a mod.io mod and shows how that is going. */
@@ -22,7 +23,11 @@ import { IconComponent } from './icon.component';
       </div>
     } @else if (installed() && !hasUpdate()) {
       <span class="inline-flex h-8 items-center gap-1.5 text-sm font-semibold">
-        <app-icon class="text-success" name="check" /> Installed
+        @if (installed()?.pinned) {
+          <app-icon class="text-primary" name="pin" /> {{ pinnedText() }}
+        } @else {
+          <app-icon class="text-success" name="check" /> Installed
+        }
       </span>
     } @else {
       @if (failure(); as problem) {
@@ -54,7 +59,11 @@ export class ModInstallButtonComponent {
   protected readonly installed = computed(() =>
     this.store.installedByModioId().get(this.mod().modioId),
   );
-  protected readonly hasUpdate = computed(() => !!this.installed()?.mod.updateAvailable);
+  protected readonly hasUpdate = computed(() => !!this.installed()?.canUpdate);
+  protected readonly pinnedText = computed(() => {
+    const version = this.installed()?.mod.version;
+    return version ? `Pinned at ${decodeHtmlEntities(version)}` : 'Pinned';
+  });
   protected readonly isBusy = computed(() => this.store.isPending(this.key()));
   protected readonly progressText = computed(() => {
     const task = this.task();

@@ -1,7 +1,7 @@
 import { computed } from '@angular/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TestBridge, createStore, deferred } from './backend.test-bridge';
-import { createTestMod, createTestState } from './backend.test-data';
+import { TestBridge, createStore, deferred, stubLocalStorage } from './backend.test-bridge';
+import { createTestMod, createTestState, epicGame, steamGame } from './backend.test-data';
 import type { AppState, Settings, TaskProgress } from './backend.types';
 import { AppStateStore } from './app-state.store';
 
@@ -29,8 +29,14 @@ const messages = (notifications: { notifications(): readonly { message: string }
   notifications.notifications().map((entry) => entry.message);
 
 describe('AppStateStore', () => {
-  beforeEach(() => void vi.useFakeTimers());
-  afterEach(() => void vi.useRealTimers());
+  beforeEach(() => {
+    vi.useFakeTimers();
+    stubLocalStorage();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it('loads the state and then follows the backend', async () => {
     const { backend, store } = await setUp();
@@ -38,7 +44,13 @@ describe('AppStateStore', () => {
 
     backend.emit('state-changed', {
       ...initial,
-      session: { phase: 'running', modded: true, message: '' },
+      session: {
+        phase: 'running',
+        modded: true,
+        message: '',
+        game: 'Steam',
+        phrase: 'the Steam game',
+      },
     });
     expect(store.isLocked()).toBe(true);
   });
@@ -91,6 +103,89 @@ describe('AppStateStore', () => {
       store.updateSettings({ launchMode: 'direct' }),
     ]);
     expect(store.state()?.settings).toMatchObject({ smartMerge: false, launchMode: 'direct' });
+  });
+
+  it('does not save the folders of one game over those of the next', async () => {
+    const { backend, store } = await setUp();
+    const onEpic: AppState = {
+      ...initial,
+      installations: [steamGame, epicGame],
+      activeInstallationId: epicGame.id,
+      settings: { ...initial.settings, store: 'epic', installPath: epicGame.installPath },
+    };
+    const switched = deferred<AppState>();
+    backend.on('select_installation', () => switched.promise);
+    backend.on('update_settings', ({ settings }: { settings: Settings }) => ({
+      ...onEpic,
+      settings,
+    }));
+
+    const both = Promise.all([
+      store.selectInstallation(epicGame.id),
+      store.updateSettings({ smartMerge: false }),
+    ]);
+    switched.resolve(onEpic);
+    expect(await both).toEqual([true, true]);
+    expect(backend.callsTo('update_settings')).toEqual([
+      { settings: { ...onEpic.settings, smartMerge: false } },
+    ]);
+  });
+
+  it('starts the game only once a switch before it is through', async () => {
+    const { backend, store } = await setUp({ ...initial, installations: [steamGame, epicGame] });
+    const onEpic = {
+      ...initial,
+      installations: [steamGame, epicGame],
+      activeInstallationId: epicGame.id,
+    };
+    const searched = deferred<AppState>();
+    backend.on('detect_games', () => searched.promise);
+    backend.on('select_installation', () => onEpic);
+    backend.on('launch_game', () => onEpic);
+    const all = [store.detectGames(), store.selectInstallation(epicGame.id), store.launch(true)];
+    expect(store.isPending('launch_game'), 'the buttons are off meanwhile').toBe(true);
+    await Promise.resolve();
+    expect(backend.callsTo('launch_game')).toEqual([]);
+    searched.resolve({ ...initial, installations: [steamGame, epicGame] });
+    expect(await Promise.all(all)).toEqual([true, true, true]);
+    expect(backend.calls.map((call) => call.name).slice(-3)).toEqual([
+      'detect_games',
+      'select_installation',
+      'launch_game',
+    ]);
+    expect(store.isPending('launch_game')).toBe(false);
+  });
+
+  it('does not start the other game when the switch before it is refused', async () => {
+    const { backend, store, notifications } = await setUp({
+      ...initial,
+      installations: [steamGame, epicGame],
+    });
+    backend.on('select_installation', () => Promise.reject('The folder is gone.'));
+    backend.on('launch_game', () => initial);
+    const switched = store.selectInstallation(epicGame.id);
+    const launched = store.launch(true);
+    expect(await switched).toBe(false);
+    expect(await launched).toBe(false);
+    expect(backend.callsTo('launch_game')).toEqual([]);
+    expect(store.isPending('launch_game')).toBe(false);
+    expect(messages(notifications)).toContain('The folder is gone.');
+    // Pressed again, it is the player's choice.
+    expect(await store.launch(true)).toBe(true);
+  });
+
+  it('announces a game that appears, but only once', async () => {
+    const { backend, store, notifications } = await setUp();
+    const found = { ...initial, installations: [steamGame, epicGame] };
+    backend.on('detect_games', () => found);
+    expect(await store.detectGames()).toBe(true);
+    backend.emit('state-changed', found);
+    expect(messages(notifications)).toEqual([
+      'SnowRunner was also found on Epic. Switch above the profile.',
+    ]);
+
+    const restarted = await setUp(found);
+    expect(messages(restarted.notifications)).toEqual([]);
   });
 
   it('tracks a task until it is done', async () => {
@@ -166,6 +261,35 @@ describe('AppStateStore', () => {
     expect(messages(notifications)).toEqual([]);
   });
 
+  it('does not count pinned mods as updates', async () => {
+    const state = createTestState([
+      createTestMod('a', { updateAvailable: true }),
+      createTestMod('b', { updateAvailable: true }),
+    ]);
+    state.profiles[0].mods[0].pinned = true;
+    const { store } = await setUp(state);
+    expect(store.updateCount()).toBe(1);
+  });
+
+  it('shows progress of a chosen version under the key of its mod', async () => {
+    const { backend, store, notifications } = await setUp();
+    const answer = deferred<AppState>();
+    backend.on('install_version', () => answer.promise);
+    const install = store.installVersion(7, { fileId: 3, version: '0.9' });
+    expect(store.isPending('modio-7')).toBe(true);
+    expect(backend.callsTo('install_version')).toEqual([{ modioId: 7, fileId: 3, version: '0.9' }]);
+    answer.resolve(initial);
+    expect(await install).toBe(true);
+    expect(store.isPending('modio-7')).toBe(false);
+
+    // The dialog that asked shows why there is no list.
+    expect(await store.listVersions(7)).toEqual({
+      versions: [],
+      problem: 'No handler for mod_versions',
+    });
+    expect(messages(notifications)).toEqual([]);
+  });
+
   it('offers a profile file that was opened from Explorer', async () => {
     const { backend, store } = await setUp();
     backend.on('take_opened_profile', () => 'SNOWMAN1:abc');
@@ -186,11 +310,23 @@ describe('AppStateStore', () => {
   it('announces how a session ended', async () => {
     const { backend, store, notifications } = await setUp({
       ...initial,
-      session: { phase: 'restoring', modded: true, message: '' },
+      session: {
+        phase: 'restoring',
+        modded: true,
+        message: '',
+        game: 'Steam',
+        phrase: 'the Steam game',
+      },
     });
     backend.emit('state-changed', {
       ...initial,
-      session: { phase: 'idle', modded: false, message: 'Game files restored' },
+      session: {
+        phase: 'idle',
+        modded: false,
+        message: 'Game files restored',
+        game: 'Steam',
+        phrase: 'the Steam game',
+      },
     });
     expect(store.isLocked()).toBe(false);
     expect(messages(notifications)).toEqual(['Game files restored']);

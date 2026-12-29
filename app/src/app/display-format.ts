@@ -1,4 +1,5 @@
 import type { Strategy, TaskProgress } from './backend.types';
+import { decodeHtmlEntities } from './html-entities';
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
 const MINUTE = 60;
@@ -48,8 +49,8 @@ export function formatUnixDate(seconds: number): string {
   );
 }
 
-/** Describes how long ago something happened. Both arguments are Unix seconds. */
-export function formatTimeSince(seconds: number, now: number): string {
+/** Describes how long ago something happened, in Unix seconds. After 30 days it gives the date. */
+export function formatTimeSince(seconds: number, now: number, formatDate = formatUnixDate): string {
   if (seconds <= 0) {
     return 'never';
   }
@@ -67,7 +68,12 @@ export function formatTimeSince(seconds: number, now: number): string {
   if (elapsed < 30 * DAY) {
     return `${pluralise(Math.floor(elapsed / DAY), 'day')} ago`;
   }
-  return `on ${formatUnixDate(seconds)}`;
+  return `on ${formatDate(seconds)}`;
+}
+
+/** Authors can leave the version empty. */
+export function describeVersion(version: string): string {
+  return version ? `version ${decodeHtmlEntities(version)}` : 'the version without a number';
 }
 
 export function pluralise(count: number, singular: string, plural = `${singular}s`): string {
@@ -102,4 +108,9 @@ export function describeTask(task: TaskProgress): string {
     case 'failed':
       return task.error || 'Failed';
   }
+}
+
+/** Lets a phrase begin a sentence. */
+export function capitalise(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

@@ -1,0 +1,183 @@
+<header class="border-b border-base-300 px-6 pb-4 pt-5">
+  <h1 class="text-2xl font-bold">Logs</h1>
+  <p class="text-sm text-base-content/70">
+    What SnowMan, your mods and the game wrote down. New lines appear by themselves.
+    @if (logs.game(); as game) {
+      The logs of mods are those of {{ game }}.
+    }
+  </p>
+</header>
+
+@if (logs.listError(); as error) {
+  <p class="px-6 pt-4 text-sm text-error" role="alert">{{ error }}</p>
+}
+
+@if (logs.groups().length > 0) {
+  <div
+    class="grid min-h-0 flex-1 grid-cols-[13rem_minmax(0,1fr)] min-[1100px]:grid-cols-[16rem_minmax(0,1fr)]"
+  >
+    <nav class="overflow-y-auto border-r border-base-300 px-3 py-4" aria-label="Logs">
+      @for (group of logs.groups(); track group.source) {
+        <section class="mb-4" [attr.aria-labelledby]="'logs-' + group.source">
+          <h2
+            class="px-2 pb-1 text-xs font-semibold text-base-content/70"
+            [id]="'logs-' + group.source"
+          >
+            {{ sourceLabels[group.source] }}
+          </h2>
+          <ul class="grid gap-0.5">
+            @for (file of group.files; track file.id) {
+              <li>
+                <button
+                  type="button"
+                  class="w-full rounded-lg px-2 py-1.5 text-left hover:bg-base-200"
+                  [class.bg-base-200]="file.id === logs.selected()?.id"
+                  [attr.aria-current]="file.id === logs.selected()?.id ? 'true' : null"
+                  [title]="file.id"
+                  (click)="logs.select(file.id)"
+                >
+                  <span
+                    class="block break-words text-sm"
+                    [class.font-semibold]="file.id === logs.selected()?.id"
+                    >{{ file.name }}</span
+                  >
+                  @if (file.mods.length > 0) {
+                    <span class="block break-words text-xs">{{
+                      file.mods.join(', ') | decodeEntities
+                    }}</span>
+                  }
+                  <span class="block text-xs text-base-content/70"
+                    >{{ timeSince(file.modified) }}, {{ formatBytes(file.size) }}</span
+                  >
+                </button>
+              </li>
+            }
+          </ul>
+        </section>
+      }
+      @if (logs.emptyCount(); as count) {
+        <p class="px-2 text-xs text-base-content/70">
+          {{ pluralise(count, 'empty log') }} not shown.
+        </p>
+      }
+    </nav>
+
+    @if (logs.selected(); as file) {
+      <section class="flex min-h-0 flex-col" aria-labelledby="log-name">
+        <div class="border-b border-base-300 px-4 py-3">
+          <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+            <div class="min-w-0 flex-1 basis-48">
+              <h2 id="log-name" class="break-words font-semibold">{{ file.name }}</h2>
+              <p class="break-all text-xs text-base-content/70">{{ file.id }}</p>
+            </div>
+            <div class="flex gap-2">
+              @if (logs.content(); as content) {
+                <button type="button" class="btn btn-outline btn-sm" (click)="copy(content.text)">
+                  <app-icon name="copy" /> Copy
+                </button>
+              }
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                (click)="logs.showInExplorer(file.id)"
+              >
+                <app-icon name="folder" /> Show in folder
+              </button>
+            </div>
+          </div>
+          <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <input
+              #query
+              type="search"
+              class="input input-sm input-bordered min-w-40 flex-1"
+              placeholder="Search this log"
+              aria-label="Search this log"
+              [value]="search()"
+              (input)="setSearch(query.value)"
+            />
+            <label class="flex cursor-pointer items-center gap-2 text-sm">
+              <input
+                #problems
+                type="checkbox"
+                class="toggle toggle-primary toggle-sm"
+                [checked]="isProblemsOnly()"
+                (change)="setProblemsOnly(problems.checked)"
+              />
+              Only problems ({{ problemCount() }})
+            </label>
+          </div>
+        </div>
+
+        @if (logs.readError(); as error) {
+          <p class="px-4 py-3 text-sm text-error" role="alert">{{ error }}</p>
+        }
+        @if (logs.content(); as content) {
+          <div
+            #viewport
+            class="relative min-h-0 flex-1 overflow-y-auto py-2 font-mono text-xs leading-5"
+            tabindex="0"
+            role="region"
+            aria-labelledby="log-name"
+            (scroll)="rememberPosition(viewport)"
+          >
+            @if (hiddenCount(); as count) {
+              <div class="px-4 py-2 font-sans">
+                <button type="button" class="btn btn-outline btn-xs" (click)="showEarlier()">
+                  Show earlier lines ({{ count }})
+                </button>
+              </div>
+            } @else if (content.isTruncated) {
+              <p class="px-4 py-2 font-sans text-base-content/70">
+                This log is very long, so only its last part is shown.
+              </p>
+            }
+            @for (line of visibleLines(); track line.index) {
+              <div
+                class="flex gap-2 px-4"
+                [class.bg-error/10]="line.level === 'error'"
+                [class.bg-warning/10]="line.level === 'warning'"
+              >
+                <span class="flex h-5 w-3.5 shrink-0 items-center">
+                  @if (line.level !== 'info') {
+                    <app-icon
+                      class="size-3.5"
+                      [class.text-error]="line.level === 'error'"
+                      [class.text-warning]="line.level === 'warning'"
+                      [name]="line.level === 'error' ? 'alert' : 'info'"
+                    />
+                    <span class="sr-only">{{
+                      line.level === 'error' ? 'Error:' : 'Warning:'
+                    }}</span>
+                  }
+                </span>
+                <!-- prettier-ignore -->
+                <p class="min-h-5 min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]"><span class="text-base-content/60">@for (part of splitMatches(line.time, search()); track $index) {@if (part.isMatch) {<mark>{{ part.text }}</mark>} @else {{{ part.text }}}}</span>@for (part of splitMatches(line.text, search()); track $index) {@if (part.isMatch) {<mark>{{ part.text }}</mark>} @else {{{ part.text }}}}</p>
+              </div>
+            } @empty {
+              <div class="px-4 py-2 font-sans text-sm">
+                @if (isFiltered()) {
+                  <p>
+                    {{
+                      search() ? 'No line matches your search.' : 'No line looks like a problem.'
+                    }}
+                  </p>
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm mt-2"
+                    (click)="clearFilters()"
+                  >
+                    Show all lines
+                  </button>
+                } @else {
+                  <p>This log is empty.</p>
+                }
+              </div>
+            }
+          </div>
+        }
+      </section>
+    }
+  </div>
+} @else if (logs.isLoaded() && !logs.listError()) {
+  <p class="px-6 py-6">There are no logs yet. Mods and the game write theirs while you play.</p>
+}

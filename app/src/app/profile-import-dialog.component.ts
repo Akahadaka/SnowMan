@@ -19,11 +19,10 @@ import { suggestCopyName } from './profile-names';
 
 const STATUS_LABELS: Readonly<Record<SharedModStatus, string>> = {
   installed: 'Already installed',
-  otherVersion: 'Changing version',
   download: 'To download',
   unavailable: 'Not shared',
 };
-const STATUS_ORDER: SharedModStatus[] = ['download', 'otherVersion', 'installed', 'unavailable'];
+const STATUS_ORDER: SharedModStatus[] = ['download', 'installed', 'unavailable'];
 
 /** Shows what a shared profile holds, then downloads it. `AppStateStore.openImport` opens it. */
 @Component({

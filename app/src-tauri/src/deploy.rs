@@ -3,13 +3,14 @@
 //! Every change is written to a journal before it is made. Whatever interrupts a session (a crash, a
 //! power cut), the next start can still put the game back exactly as it was.
 
-use crate::analyse::{PlanFile, Target};
+use crate::analyse::{is_loader_dll, PlanFile, Target};
 use crate::error::{Context, Result};
-use crate::game::GameFolders;
+use crate::game::{self, GameFolders};
 use crate::merge::{merge_strings, merge_versions, same_content};
-use crate::model::{DeployPreview, FileConflict};
+use crate::model::{DeployPreview, FileConflict, StoreId};
 use crate::pak::{normalise, patch, Content, Pak, PakEntry, PakSnapshot, Replacement};
 use crate::profile_config::{self, SavedKeys};
+use crate::proxy_loaders::{self, Loader};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -23,8 +24,10 @@ const JOURNAL: &str = "journal.json";
 const STASH: &str = ".snowman";
 
 pub struct DeployMod {
-    pub key: String,
+    /// The version's folder in SnowMan's data. The prepared copies of its paks go by the same name.
+    pub folder: String,
     pub name: String,
+    pub pinned: bool,
     /// Folder the files' `source` paths are relative to.
     pub root: PathBuf,
     /// In the order they apply, those of the mod's base first.
@@ -74,8 +77,9 @@ struct Edit {
 }
 
 struct ModioFolder {
-    key: String,
+    folder: String,
     name: String,
+    pinned: bool,
     id: i64,
     json: Vec<u8>,
     files: Vec<(String, PathBuf)>,
@@ -100,9 +104,11 @@ fn stays_inside(path: &str) -> bool {
 }
 
 /// Reads all mods, settles conflicts and lists what has to change. Changes nothing.
-pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Result<Prepared> {
+pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Result<Prepared> {
+    let paks_folder = &game.paks;
     let mut edits: BTreeMap<String, BTreeMap<String, Edit>> = BTreeMap::new();
     let mut game_files: BTreeMap<String, (usize, String, PathBuf)> = BTreeMap::new();
+    let mut loaders: Vec<Loader> = Vec::new();
     let mut modio = Vec::new();
     let mut preview = DeployPreview::default();
 
@@ -176,6 +182,16 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
                     }
                     // Windows does not tell upper and lower case apart.
                     let place = path.replace('\\', "/");
+                    if is_loader_dll(&place) {
+                        // An option replaces the loader of its own mod.
+                        loaders.retain(|l| l.writer != at || !l.name.eq_ignore_ascii_case(&place));
+                        loaders.push(Loader {
+                            writer: at,
+                            name: place,
+                            source,
+                        });
+                        continue;
+                    }
                     let old = game_files.insert(place.to_lowercase(), (at, place, source));
                     if let Some((other, ..)) = old.filter(|(other, ..)| *other != at) {
                         preview.conflicts.push(FileConflict {
@@ -192,14 +208,41 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
                 .paks
                 .extend(paks.iter().map(|(name, _)| format!("{}/{name}", item.name)));
             modio.push(ModioFolder {
-                key: item.key.clone(),
+                folder: item.folder.clone(),
                 name: item.name.clone(),
+                pinned: item.pinned,
                 id: item.modio_id,
                 json: item.modio_json.clone(),
                 files: paks,
             });
         }
     }
+
+    let libraries: Vec<PathBuf> = game_files
+        .values()
+        .map(|(_, _, source)| source.clone())
+        .filter(|source| is_library(source))
+        .collect();
+    let settled = proxy_loaders::settle(
+        loaders,
+        mods,
+        &game.bin,
+        &game_files.keys().cloned().collect(),
+        &libraries,
+    );
+    for loader in settled.loaders {
+        let place = (loader.writer, loader.name.clone(), loader.source);
+        game_files.insert(loader.name.to_lowercase(), place);
+    }
+    for (target, writers) in settled.conflicts {
+        preview.conflicts.push(FileConflict {
+            target,
+            mods: writers.iter().map(|&m| mods[m].name.clone()).collect(),
+            merged: false,
+        });
+    }
+    preview.notes = settled.notes;
+    preview.warnings.extend(settled.warnings);
 
     let mut paks = BTreeMap::new();
     for (pak_name, edits) in edits {
@@ -264,26 +307,42 @@ pub fn prepare(mods: &[DeployMod], paks_folder: &Path, smart_merge: bool) -> Res
     })
 }
 
-/// Mods whose paks are already in the game's folder in another version. The game's copy is used.
-pub fn describe_game_copies(prepared: &Prepared, mods_path: &str) -> Vec<String> {
+/// Mods whose paks are already in the game's folder in another version. The game's copy is used, and
+/// the game keeps it up to date, so that a pinned mod does not get the version it is pinned to.
+pub fn describe_game_copies(prepared: &Prepared, mods_path: &str, pinned: bool) -> Vec<String> {
     let Ok(installed) = modio_folder(mods_path) else {
         return Vec::new();
     };
     let size = |path: &Path| path.metadata().map(|m| m.len()).ok();
+    let file_id = |record: &[u8]| {
+        let record: serde_json::Value = serde_json::from_slice(record).ok()?;
+        record["modfile"]["id"].as_i64().filter(|&id| id > 0)
+    };
+    let differs = |item: &&ModioFolder| {
+        let folder = installed.join(item.id.to_string());
+        let theirs = fs::read(folder.join("modio.json")).ok();
+        let theirs = theirs.and_then(|record| file_id(&record));
+        let ours = file_id(&item.json);
+        folder.exists()
+            && (theirs.is_some() && ours.is_some() && theirs != ours
+                || item
+                    .files
+                    .iter()
+                    .any(|(name, source)| size(&folder.join(name)) != size(source)))
+    };
     prepared
         .modio
         .iter()
-        .filter(|item| {
-            let folder = installed.join(item.id.to_string());
-            folder.exists()
-                && item
-                    .files
-                    .iter()
-                    .any(|(name, source)| size(&folder.join(name)) != size(source))
-        })
+        .filter(|item| item.pinned == pinned)
+        .filter(differs)
         .map(|item| {
+            let advice = if pinned {
+                "so the version you pinned cannot be used. Unsubscribe in the game's mod browser, or unpin the mod."
+            } else {
+                "which is the one that will be used. Update it there or unsubscribe in the game's mod browser."
+            };
             format!(
-                "{}: you are subscribed to this mod in the game, and the game has a different version of it. That version is used. Update it or unsubscribe in the game's mod browser.",
+                "{}: you are subscribed to this mod in the game, and the game has a different version of it, {advice}",
                 item.name
             )
         })
@@ -407,7 +466,8 @@ enum Op {
     Folder {
         path: PathBuf,
     },
-    /// A mod folder that is entirely ours; removed with its contents.
+    /// A mod folder that is entirely ours; removed with its contents. All installations of the game
+    /// share the folder it is in.
     ModFolder {
         path: PathBuf,
     },
@@ -418,6 +478,21 @@ enum Op {
 }
 
 impl Op {
+    fn is_in_mods_folder(&self) -> bool {
+        matches!(self, Self::ModFolder { .. })
+    }
+
+    fn is_in_use(&self, in_use: &InUse) -> bool {
+        match self {
+            Self::ModFolder { .. } => in_use.mods_folder,
+            Self::Profile { path, .. } => {
+                let path = game::resolve(path);
+                in_use.any_profile || in_use.profiles.iter().any(|p| game::resolve(p) == path)
+            }
+            _ => false,
+        }
+    }
+
     fn path(&self) -> &Path {
         match self {
             Self::Pak { snapshot } => &snapshot.path,
@@ -429,10 +504,21 @@ impl Op {
     }
 }
 
+/// The installation that a session belongs to. Not by its id, which means nothing without the list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JournalGame {
+    pub store: StoreId,
+    pub install_path: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Journal {
     ops: Vec<Op>,
+    /// Missing in the journal of an older SnowMan.
+    #[serde(default)]
+    game: Option<JournalGame>,
     /// Every change was made, so the game may have written to the deployed files.
     #[serde(default)]
     is_complete: bool,
@@ -447,10 +533,38 @@ pub struct Places<'a> {
     pub game: &'a GameFolders,
     pub mods_path: &'a str,
     pub profile_config_path: &'a str,
+    pub owner: JournalGame,
+    /// What messages call the game.
+    pub called: &'a str,
+}
+
+const RESHADE_LOGS: &str = "reshade-logs";
+
+/// ReShade's log of the last session of an installation, which does not stay in its folder `bin`.
+pub fn kept_reshade_log(data: &Path, bin: &Path) -> PathBuf {
+    let place = game::resolve(bin).to_string_lossy().to_lowercase();
+    data.join(RESHADE_LOGS)
+        .join(format!("{:08x}", crc32fast::hash(place.as_bytes())))
+        .join("ReShade.log")
 }
 
 pub fn has_journal(data: &Path) -> bool {
     data.join(JOURNAL).is_file()
+}
+
+fn read_journal(data: &Path) -> Result<Journal> {
+    let bytes = fs::read(data.join(JOURNAL)).context(|| "Cannot read the journal")?;
+    serde_json::from_slice(&bytes).context(|| "The restore journal is damaged")
+}
+
+/// The installation that has to be restored, if there is one and the journal names it.
+pub fn journal_game(data: &Path) -> Option<JournalGame> {
+    read_journal(data).ok()?.game
+}
+
+/// Whether the game itself is back to normal and only the shared Mods folder has to be tidied.
+pub fn is_only_mods_folder_left(data: &Path) -> bool {
+    read_journal(data).is_ok_and(|j| j.ops.iter().all(Op::is_in_mods_folder))
 }
 
 /// Writes a file so that it is either completely there or not at all.
@@ -523,21 +637,14 @@ fn check_writable(path: &Path) -> Result<()> {
         .context(|| format!("{} cannot be changed", path.display()))
 }
 
-/// Applies the prepared changes. On failure everything already changed is put back.
-pub fn apply(prepared: Prepared, places: &Places) -> Result<()> {
+/// Applies the prepared changes. Returns whether that changed the game's profile file.
+///
+/// After a failure there can be a journal, and then the caller has to restore: only it knows which
+/// games run.
+pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
     if has_journal(places.data) {
         return Err("The previous session has not been restored yet.".into());
     }
-    let result = apply_steps(prepared, places);
-    if let Err(error) = &result {
-        if let Err(restore_error) = restore(places.data) {
-            return Err(format!("{error} Restoring also failed: {restore_error}"));
-        }
-    }
-    result
-}
-
-fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
     let mut ops = Vec::new();
 
     for pak in prepared.paks.keys() {
@@ -572,23 +679,26 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
         });
         writes.push((source.clone(), path));
     }
-    // ReShade makes these itself. The settings are kept for the next session.
+    // ReShade makes these itself. The settings are kept for the next session, the log for the reader.
     if prepared.game_files.keys().any(|p| p.ends_with(".dll")) {
         for name in ["ReShade.log", "ReShade.ini", "ReShadePreset.ini"] {
             let path = places.game.bin.join(name);
             if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {
                 continue;
             }
-            let kept = name
-                .ends_with(".ini")
-                .then(|| places.data.join("reshade").join(name));
-            if let Some(kept) = kept.as_ref().filter(|k| k.is_file()) {
-                writes.push((kept.clone(), path.clone()));
-            }
+            let kept = if name.ends_with(".log") {
+                kept_reshade_log(places.data, &places.game.bin)
+            } else {
+                let kept = places.data.join("reshade").join(name);
+                if kept.is_file() {
+                    writes.push((kept.clone(), path.clone()));
+                }
+                kept
+            };
             ops.push(Op::File {
                 path,
                 backup: None,
-                source: kept,
+                source: Some(kept),
             });
         }
     }
@@ -599,7 +709,10 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
         let installed = modio_folder(places.mods_path)?;
         let config = Path::new(places.profile_config_path);
         if places.profile_config_path.is_empty() || !config.is_file() {
-            return Err("The game's profile file was not found, so mod paks cannot be switched on. Start the game once, then check the path in Settings.".into());
+            return Err(format!(
+                "The profile file of {0} was not found, so mod paks cannot be switched on. Start {0} once without mods first. If that does not help, check the path in Settings.",
+                places.called
+            ));
         }
         check_writable(config)?;
         let before = fs::read(config).context(|| "Cannot read the game's profile")?;
@@ -613,7 +726,7 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
                 continue;
             }
             for (name, source) in &item.files {
-                let stashed = stash(places.mods_path, &item.key, name, source)?;
+                let stashed = stash(places.mods_path, &item.folder, name, source)?;
                 links.push((stashed, folder.join(name)));
             }
             ops.push(Op::ModFolder {
@@ -622,7 +735,7 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
             let json = places
                 .data
                 .join("mods")
-                .join(&item.key)
+                .join(&item.folder)
                 .join("deployed-modio.json");
             if let Some(parent) = json.parent() {
                 fs::create_dir_all(parent).context(|| "Cannot create the mod's data folder")?;
@@ -644,12 +757,13 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
         new_profile = Some((path, after));
     }
     if ops.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     // Nothing has been changed up to here, and nothing may be before the journal is on disk.
     let mut journal = Journal {
         ops,
+        game: Some(places.owner.clone()),
         is_complete: false,
         notes: Vec::new(),
     };
@@ -670,11 +784,14 @@ fn apply_steps(prepared: Prepared, places: &Places) -> Result<()> {
             sync_file(dest).context(|| format!("Cannot write {}", dest.display()))?;
         }
     }
+    let mut is_profile_changed = false;
     if let Some((path, bytes)) = new_profile {
+        is_profile_changed = fs::read(&path).is_ok_and(|before| before != bytes);
         write_atomic(&path, &bytes)?;
     }
     journal.is_complete = true;
-    write_journal(places.data, &journal)
+    write_journal(places.data, &journal)?;
+    Ok(is_profile_changed)
 }
 
 /// Mods switched on in the game's own browser load whatever SnowMan does, unless they are turned off
@@ -708,17 +825,37 @@ pub fn forget(data: &Path) -> Result<()> {
     })
 }
 
-/// Puts everything back. Returns notes for the user; an error leaves the rest for another attempt.
-pub fn restore(data: &Path) -> Result<Vec<String>> {
+/// What another installation that runs has in common with the one of the session.
+#[derive(Debug, Default)]
+pub struct InUse {
+    pub mods_folder: bool,
+    /// The profile files of the others. Two copies from one store have the same one, and a game writes
+    /// the list of mods that it read at its start back into it.
+    pub profiles: Vec<PathBuf>,
+    /// The profile file of one is not known, so it can be any.
+    pub any_profile: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Restored {
+    /// For the user.
+    pub notes: Vec<String>,
+    /// What was in use has to be put back later.
+    pub is_waiting: bool,
+}
+
+/// Puts everything back. The steps for what is in use stay in the journal. An error leaves the rest for
+/// another attempt.
+pub fn restore(data: &Path, in_use: &InUse) -> Result<Restored> {
     let path = data.join(JOURNAL);
     if !path.is_file() {
-        return Ok(Vec::new());
+        return Ok(Restored::default());
     }
-    let bytes = fs::read(&path).context(|| "Cannot read the journal")?;
-    let mut journal: Journal =
-        serde_json::from_slice(&bytes).context(|| "The restore journal is damaged")?;
+    let mut journal = read_journal(data)?;
+    let is_kept = |op: &Op| op.is_in_use(in_use);
     // A missing drive looks the same as deleted files, but its files still hold the mods.
-    if let Some(op) = journal.ops.iter().find(|op| drive_is_missing(op.path())) {
+    let mut now = journal.ops.iter().filter(|op| !is_kept(op));
+    if let Some(op) = now.find(|op| drive_is_missing(op.path())) {
         return Err(format!(
             "The drive of {} is not connected. Connect it, under the same letter, to restore the game files.",
             op.path().display()
@@ -729,6 +866,10 @@ pub fn restore(data: &Path) -> Result<Vec<String>> {
     let mut failures = Vec::new();
     let mut remaining = Vec::new();
     while let Some(op) = journal.ops.pop() {
+        if is_kept(&op) {
+            remaining.push(op);
+            continue;
+        }
         match undo(&op, is_complete, &mut notes) {
             Ok(()) => {}
             Err(e) => {
@@ -737,20 +878,30 @@ pub fn restore(data: &Path) -> Result<Vec<String>> {
             }
         }
     }
-    if failures.is_empty() {
+    if remaining.is_empty() {
         fs::remove_file(&path).context(|| "Cannot remove the journal")?;
         let _ = fs::remove_dir_all(data.join("backups").join("session"));
-        return Ok(notes);
+        return Ok(Restored {
+            notes,
+            is_waiting: false,
+        });
     }
     remaining.reverse();
     write_journal(
         data,
         &Journal {
             ops: remaining,
+            game: journal.game,
             is_complete,
-            notes,
+            notes: notes.clone(),
         },
     )?;
+    if failures.is_empty() {
+        return Ok(Restored {
+            notes,
+            is_waiting: true,
+        });
+    }
     Err(failures.join(" "))
 }
 
@@ -760,8 +911,8 @@ fn drive_is_missing(path: &Path) -> bool {
         .is_some_and(|root| root.has_root() && !root.exists())
 }
 
-/// Keeps settings changed in the game (ReShade) with the mod, for next time.
-fn keep_settings(path: &Path, backup: Option<&Path>, source: &Path) {
+/// Keeps what ReShade wrote during the session: settings for next time, and its log to read.
+fn keep_written(path: &Path, backup: Option<&Path>, source: &Path) {
     let Ok(now) = fs::read(path) else { return };
     let same = |other: &Path| fs::read(other).is_ok_and(|bytes| bytes == now);
     // The same as the backup: an earlier attempt has already put the user's own file back.
@@ -815,8 +966,15 @@ fn undo(op: &Op, is_complete: bool, notes: &mut Vec<String>) -> Result<()> {
             let is_ini = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("ini"));
-            if let Some(source) = source.as_ref().filter(|_| is_ini && is_complete) {
-                keep_settings(path, backup.as_deref(), source);
+            let is_kept_log = source
+                .as_ref()
+                .and_then(|s| s.parent()?.parent())
+                .is_some_and(|folder| folder.ends_with(RESHADE_LOGS));
+            if let Some(source) = source
+                .as_ref()
+                .filter(|_| (is_ini || is_kept_log) && is_complete)
+            {
+                keep_written(path, backup.as_deref(), source);
             }
             // A deploy that was cut off can have left half a file, which is ours all the same.
             if let Some(source) = source.as_ref().filter(|_| is_complete) {
@@ -935,8 +1093,8 @@ pub fn installed_ids(folder: &Path) -> Vec<i64> {
     ids
 }
 
-fn stash(mods_path: &str, key: &str, name: &str, source: &Path) -> Result<PathBuf> {
-    let dest = Path::new(mods_path).join(STASH).join(key).join(name);
+fn stash(mods_path: &str, folder: &str, name: &str, source: &Path) -> Result<PathBuf> {
+    let dest = Path::new(mods_path).join(STASH).join(folder).join(name);
     let stamp = |p: &Path| {
         let meta = p.metadata().ok()?;
         Some((meta.len(), meta.modified().ok()?))
@@ -952,10 +1110,10 @@ fn stash(mods_path: &str, key: &str, name: &str, source: &Path) -> Result<PathBu
     Ok(dest)
 }
 
-/// Removes the prepared copies of a mod's paks.
-pub fn clear_stash(mods_path: &str, key: &str) {
-    if !mods_path.is_empty() && !key.is_empty() {
-        let _ = fs::remove_dir_all(Path::new(mods_path).join(STASH).join(key));
+/// Removes the prepared copies of a version's paks.
+pub fn clear_stash(mods_path: &str, folder: &str) {
+    if !mods_path.is_empty() && !folder.is_empty() {
+        let _ = fs::remove_dir_all(Path::new(mods_path).join(STASH).join(folder));
     }
 }
 
@@ -972,7 +1130,7 @@ fn link_or_copy(source: &Path, dest: &Path) -> Result<()> {
 
 /// Checksums of every file below a folder, to show that a restore was complete.
 #[cfg(test)]
-fn fingerprint(folder: &Path) -> std::collections::HashMap<PathBuf, u32> {
+pub fn fingerprint(folder: &Path) -> std::collections::HashMap<PathBuf, u32> {
     crate::archive::walk(folder)
         .unwrap()
         .into_iter()

@@ -32,13 +32,35 @@
       </p>
     </section>
 
+    <section aria-labelledby="help-versions">
+      <h2 id="help-versions" class="text-lg font-bold">Versions and pins</h2>
+      <p class="mt-1">
+        Each profile knows which version of a mod it uses. Updating a mod, or installing its newest
+        version in another profile, changes it in every profile that has it. To keep a mod as it is
+        in one profile, press the pin in its row: no update changes it, whichever profile the update
+        comes from. Unpin it to follow the updates again. A pin covers that mod only, so pin the
+        mods that it needs too if they have to stay the same.
+      </p>
+      <p class="mt-2">
+        To go back to an older version, open the mod’s details and choose Other versions. This
+        changes the current profile only and pins the mod. Old versions may not suit the current
+        game. The list comes from mod.io and needs an API key or a sign-in; pinning does not.
+      </p>
+      <p class="mt-2">
+        If you are also subscribed to a mod in the game’s own mod browser, the game uses its own
+        copy and keeps it up to date. If that is another version than the one you pinned here, Start
+        modded stops and says so: unsubscribe in the game, or unpin the mod.
+      </p>
+    </section>
+
     <section aria-labelledby="help-share">
       <h2 id="help-share" class="text-lg font-bold">Playing together</h2>
       <p class="mt-1">
         Co-op works best when every player has the same mods. Share on the Profiles page gives you a
         code or a file for the others. When they import it, SnowMan downloads the same versions and
-        sets the same order and options. Mods that were imported from a file are the exception: send
-        those files along.
+        sets the same order and options. Mods that you pinned are pinned for them too; the others
+        can be updated by anyone, so pin what has to stay the same. Mods that were imported from a
+        file are the exception: send those files along.
       </p>
     </section>
 
@@ -50,6 +72,52 @@
         SnowMan takes the mods out again. Afterwards it checks by itself how your mods fit the new
         version. It cannot see waiting updates from the Epic Games Store.
       </p>
+    </section>
+
+    <section aria-labelledby="help-installations">
+      <h2 id="help-installations" class="text-lg font-bold">Playing from two stores</h2>
+      <p class="mt-1">
+        If SnowRunner is installed from both Steam and Epic, choose above the profile which one to
+        play. Mods and profiles are shared, and SnowMan remembers the last profile of each game.
+        Both games use the same Mods folder, so SnowMan tidies it only when neither is running.
+      </p>
+    </section>
+
+    <section aria-labelledby="help-saves">
+      <h2 id="help-saves" class="text-lg font-bold">Going back to an earlier save</h2>
+      <p class="mt-1">
+        While SnowMan runs, it copies every save that the game makes. If a bug wrecks your truck, or
+        a mod breaks your save, open the Saves page, find the last good save and choose Go back to
+        this save. Then quit the game, in any way you like: SnowMan can only put a save back while
+        the game is closed. What you undo is kept as a copy too, so you can change your mind.
+      </p>
+      <p class="mt-2">
+        Of older saves only some are kept; a save that you name always stays. Name it in its menu on
+        the Saves page.
+      </p>
+      <p class="mt-2">
+        You can close the window while you play. That does not stop SnowMan: it goes on copying your
+        saves without a window, and quits after the game. Open SnowMan again to get the window back.
+        If you start the game elsewhere, for example from Steam or Epic, see “Copy saves whenever
+        you play” on the Saves page.
+      </p>
+      <p class="mt-2">
+        The switch for Epic there puts a small file (version.dll) into the game’s folder, which
+        starts SnowMan without a window whenever the game starts. Nothing runs while you do not
+        play. Switching it off removes the file. If an antivirus program asks about it, that is why.
+      </p>
+      <p class="mt-2">
+        After going back, keep SnowMan open when you start the game. Otherwise a map can show its
+        newer state.
+      </p>
+      <p class="mt-2">
+        If going back was interrupted, SnowMan repairs the slot by itself. If it cannot, choose
+        “Leave it as it is…” in the sidebar. The slot may then hold parts of two saves, so go back
+        to a good save before you play.
+      </p>
+      <a class="btn btn-outline btn-sm mt-3" routerLink="/saves">
+        <app-icon name="history" /> Open the saves
+      </a>
     </section>
 
     <section aria-labelledby="help-restore">
@@ -91,31 +159,14 @@
     </section>
 
     <section aria-labelledby="help-log">
-      <h2 id="help-log" class="text-lg font-bold">Log</h2>
-      <p class="mt-1">Include this when you report a problem.</p>
-      <div class="mt-3 flex flex-wrap gap-2">
-        <button
-          type="button"
-          class="btn btn-outline btn-sm"
-          [disabled]="isLoadingLog()"
-          (click)="loadLog()"
-        >
-          {{ log() === null ? 'Show log' : 'Reload' }}
-        </button>
-        @if (log(); as text) {
-          <button type="button" class="btn btn-outline btn-sm" (click)="copyLog(text)">
-            <app-icon name="copy" /> Copy
-          </button>
-        }
-      </div>
-      @if (log() !== null) {
-        <pre
-          class="mt-3 max-h-80 overflow-auto rounded bg-base-200 p-3 text-xs"
-          tabindex="0"
-          aria-label="Log"
-          >{{ log() || 'The log is empty.' }}</pre
-        >
-      }
+      <h2 id="help-log" class="text-lg font-bold">Logs</h2>
+      <p class="mt-1">
+        If a mod does nothing, its log may say why. The Logs page shows those of your mods, the game
+        and SnowMan. Include the right one when you report a problem.
+      </p>
+      <a class="btn btn-outline btn-sm mt-3" routerLink="/logs">
+        <app-icon name="fileText" /> Open the logs
+      </a>
     </section>
   </div>
 </div>

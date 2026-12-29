@@ -38,6 +38,18 @@ import { ModalDialogComponent } from './modal-dialog.component';
           </ul>
         }
 
+        @if (result.notes.length) {
+          <h3 class="mt-4 font-semibold">Solved by SnowMan</h3>
+          <ul class="mt-1 grid gap-1">
+            @for (note of result.notes; track $index) {
+              <li class="flex items-start gap-2 text-sm">
+                <app-icon class="mt-0.5 text-success" name="check" />
+                <span class="min-w-0 break-words">{{ note | decodeEntities }}</span>
+              </li>
+            }
+          </ul>
+        }
+
         <h3 class="mt-4 font-semibold">Conflicts</h3>
         @if (result.conflicts.length) {
           <ul class="mt-1 divide-y divide-base-300">
@@ -67,13 +79,18 @@ import { ModalDialogComponent } from './modal-dialog.component';
           </ul>
         } @else {
           <p class="mt-1 flex items-center gap-2 text-sm">
-            <app-icon class="text-success" name="check" /> No two active mods change the same file.
+            <app-icon class="text-success" name="check" />
+            {{
+              result.notes.length
+                ? 'Nothing else needs your attention.'
+                : 'No two active mods change the same file.'
+            }}
           </p>
         }
       } @else {
         <p class="flex items-center gap-2 py-6" role="status">
           <span class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
-          Comparing the active mods with the game files…
+          Comparing the active mods with the files of {{ store.activeGame() }}…
         </p>
       }
       <button dialogActions type="button" class="btn btn-primary btn-sm" (click)="closed.emit()">
@@ -86,14 +103,14 @@ import { ModalDialogComponent } from './modal-dialog.component';
 export class DeployPreviewDialogComponent implements OnInit {
   readonly closed = output<void>();
 
+  protected readonly store = inject(AppStateStore);
   protected readonly preview = signal<DeployPreview | null>(null);
   protected readonly summary = computed(() => {
     const preview = this.preview();
     const files = pluralise(preview?.files ?? 0, 'file');
     const paks = preview?.paks.length ? ` in ${preview.paks.join(', ')}` : '';
-    return `Start modded would change ${files}${paks}.`;
+    return `Start modded would change ${files} of ${this.store.activeGame()}${paks}.`;
   });
-  private readonly store = inject(AppStateStore);
   private isOpen = true;
 
   constructor() {

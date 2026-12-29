@@ -11,15 +11,9 @@ Nothing open. (Steam library folders are scanned since iteration 13.)
 
 ## Save Management
 
-- **Add save file versioning and rollback history**
-  Track timestamped versions of backed-up save data so users can inspect and
-  restore older save states, not just the most recent backup. This would allow
-  safer experimentation with profiles and deployments when mod changes affect
-  game progression or save compatibility. Extend this to watch the active save
-  directory while the game is running, detect periodic save-file updates
-  (roughly every 10 minutes), and keep a rolling version history automatically
-  after launch.
-  _Raised during Iteration 07._
+- ~~**Start with the game from Epic**~~
+  Built in iteration 23, see `plan/spec-23-epic-starter.md`.
+  _Raised during Iteration 14._
 
 ## mod.io Metadata and Updates
 
@@ -48,3 +42,10 @@ Nothing open. (Steam library folders are scanned since iteration 13.)
   SnowMan places paks in the game's mod.io folder and enables them itself. If the game turns out to
   remove mods that the account is not subscribed to, subscribe through the API (needs sign-in).
   _Raised during Iteration 13._
+
+## Logs
+
+- **Tell the player when a mod's log reports a problem**
+  After a modded session, look for errors in the logs that mods wrote during it, and say so on the
+  mod's row. Needs real logs first, to see how often the marking of lines is wrong.
+  _Raised during Iteration 18._
