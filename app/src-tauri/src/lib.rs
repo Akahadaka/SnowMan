@@ -19,6 +19,9 @@ mod pak;
 mod pe;
 mod profile_config;
 mod proxy_loaders;
+mod save_folder;
+mod save_manager;
+mod save_store;
 mod secrets;
 
 use app::{App, Event, SessionGame};
