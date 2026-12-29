@@ -12,6 +12,34 @@ npm ci
 npm run check && npm test && npm run build
 ```
 
+## Before any deploy
+
+The `firebase` command is not part of this folder. `npx` gets it, in the version that `website.yml` uses too. In PowerShell, from the
+main folder of the repo:
+
+```powershell
+npm --prefix functions ci
+npx firebase-tools@16.0.1 login        # opens the browser
+npx firebase-tools@16.0.1 login:list   # is it the right account?
+npx firebase-tools@16.0.1 projects:list # has to show snowrunner-mod-manager
+```
+
+**This has to work before the first deploy**, because the emergency stop of `usage` needs the same tool and sign-in. It
+does not use the gcloud configuration.
+
+- Deploy one function by its name, never `--only functions`, which deploys all of them.
+- Any deploy still asks for the settings and secrets of **all** functions, if they are missing: `MODIO_API_KEY` for
+  `publishCatalogue`, and `GA_API_SECRET`, `GA_MEASUREMENT_ID` and `USAGE_ENABLED` for `usage`. They share the file
+  `functions/.env.snowrunner-mod-manager`, see step 4 below.
+- If the other function is not wanted yet, type `none` for its secret, and set the real one before its own deploy. If `usage` is
+  the one that waits, write both lines of the file first, with `USAGE_ENABLED=false`.
+
+## `publishCatalogue`, the list of mods
+
+`src/publish-catalogue.ts` starts it every hour, `src/catalogue-publisher.ts` does the work. Nobody can call it from outside. The rules
+are in [spec 25](../plan/spec-25-modio-catalogue-service.md), and the steps for its bucket, key and deploy in
+[architecture.md](../docs/internal/architecture.md#setting-the-service-up).
+
 ## `usage`, the relay for usage data
 
 `src/usage.ts` checks an event from SnowMan and passes it on to Google Analytics. The rules are in
@@ -37,15 +65,15 @@ It listens on `http://127.0.0.1:5055/usage`, prints what Google would receive, a
 
 ### The owner's steps for the first deploy
 
-In this order, in PowerShell, from the main folder of the repo. The Google Analytics property comes first; see the spec. The region
-and the name of the function do not change after the first release, because released apps know its address.
+First do what is [above](#before-any-deploy). Then in this order, in PowerShell, from the main folder of the repo. The Google
+Analytics property comes first; see the spec. The region and the name of the function do not change after the first release, because
+released apps know its address.
 
-Every `gcloud` line has to use the gcloud configuration `nashwalt`, and sets it itself. `firebase` does not use it: check with
-`firebase login:list` that it is the right account.
+Every `gcloud` line has to use the gcloud configuration `nashwalt`, and sets it itself.
 
 1. **Link billing and set the spend cap.** Firebase console, Usage and billing: change to the Blaze plan, then Service-level spend
-   caps, Cloud Functions. The cap covers all functions of the project, can react some minutes late, and stops them for the rest of
-   the month.
+   caps, Cloud Functions. The cap covers all functions of the project, so `publishCatalogue` too. It can react some minutes late, and
+   stops them for the rest of the month.
 
 2. **Exclude the logs.** The platform logs each request with its IP address, and prints a body that is no JSON. One exclusion drops
    both. It keeps the entries of our own code (`source` is `relay`) and the platform's messages about the service. Anything else that
@@ -67,7 +95,7 @@ Every `gcloud` line has to use the gcloud configuration `nashwalt`, and sets it 
    The command asks for the value, so it does not end up in the history of the shell:
 
    ```powershell
-   firebase functions:secrets:set GA_API_SECRET
+   npx firebase-tools@16.0.1 functions:secrets:set GA_API_SECRET
    ```
 
 4. **Write the settings** into `functions/.env.snowrunner-mod-manager`. Git ignores this file, because with the measurement id others
@@ -81,7 +109,7 @@ Every `gcloud` line has to use the gcloud configuration `nashwalt`, and sets it 
 5. **Deploy only this function.** If it offers to clean up old images, accept.
 
    ```powershell
-   firebase deploy --only functions:usage
+   npx firebase-tools@16.0.1 deploy --only functions:usage
    ```
 
    A changed setting or secret counts only after the same command. The address is
@@ -130,5 +158,5 @@ Every `gcloud` line has to use the gcloud configuration `nashwalt`, and sets it 
 - **At once: delete the function.** SnowMan works as before without it. The next deploy brings it back at the same address.
 
   ```powershell
-  firebase functions:delete usage --region europe-west1
+  npx firebase-tools@16.0.1 functions:delete usage --region europe-west1
   ```
