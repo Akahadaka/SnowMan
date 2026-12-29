@@ -1,0 +1,62 @@
+---
+// A screenshot of the app in the theme of the page. Small screens get a narrower one, so that it can be read.
+// docs/internal/website.md says how the pictures are made.
+import type { ImageMetadata } from 'astro';
+
+interface Props {
+  /** The files are src/assets/app-<name>-<wide or narrow>-<light or dark>.webp. */
+  name: string;
+  alt: string;
+}
+
+const { name, alt } = Astro.props;
+const files = import.meta.glob<{ default: ImageMetadata }>('../assets/app-*.webp', { eager: true });
+
+function find(shape: 'wide' | 'narrow', theme: string): ImageMetadata {
+  const file = files[`../assets/app-${name}-${shape}-${theme}.webp`];
+  if (!file) throw new Error(`There is no ${shape} picture of ${name} for the ${theme} theme`);
+  return file.default;
+}
+
+const themes = ['light', 'dark'].map((theme) => ({
+  theme,
+  wide: find('wide', theme),
+  narrow: find('narrow', theme),
+}));
+---
+
+<div class="app-picture">
+  {/* The browser does not load the picture of the other theme: it is lazy and not displayed. */}
+  {themes.map(({ theme, wide, narrow }) => (
+    <picture data-picture-theme={theme}>
+      <source
+        media="(max-width: 640px)"
+        srcset={narrow.src}
+        width={narrow.width}
+        height={narrow.height}
+      />
+      <img src={wide.src} width={wide.width} height={wide.height} alt={alt} loading="lazy" />
+    </picture>
+  ))}
+</div>
+
+<style>
+  .app-picture {
+    overflow: hidden;
+    border: 1px solid var(--rule);
+    border-radius: 12px;
+    background: var(--bank);
+    box-shadow: 0 26px 50px -30px var(--shadow);
+  }
+
+  img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  :global([data-theme='light']) [data-picture-theme='dark'],
+  :global([data-theme='dark']) [data-picture-theme='light'] {
+    display: none;
+  }
+</style>

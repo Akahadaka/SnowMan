@@ -61,6 +61,8 @@ describe('the built site', () => {
   it('has no broken internal link, image or anchor', () => {
     const broken = [];
     for (const [file, root] of pages) {
+      // Starlight gives the 404 page an address of its own, which nobody is sent to.
+      if (file === '404.html') root.querySelector('link[rel="canonical"]')?.remove();
       const base = new URL(file.replace(/index\.html$/, ''), `${SITE_URL}/`);
       for (const address of root.querySelectorAll('*').flatMap(addressesOf)) {
         const url = new URL(address, base);
@@ -141,17 +143,39 @@ describe('the built site', () => {
       root = pages.get('index.html');
     });
 
-    it('weighs under 500 KB, even with every image in every size', () => {
-      const parts = new Set(
-        root
-          .querySelectorAll('script, img, source, link')
-          .filter((element) => element.getAttribute('rel') !== 'sitemap')
-          .flatMap(addressesOf)
-          .filter((address) => !address.startsWith('data:'))
-          .map((address) => fileFor(new URL(address, SITE_URL).pathname)),
-      );
-      const weight = [...parts.add('index.html')].reduce((sum, file) => sum + sizeOf(file), 0);
-      assert.ok(weight < 500 * KILOBYTE, `${Math.round(weight / KILOBYTE)} KB`);
+    for (const theme of ['light', 'dark']) {
+      it(`weighs under 500 KB in the ${theme} theme`, () => {
+        const other = theme === 'light' ? 'dark' : 'light';
+        const parts = new Set(['index.html']);
+        for (const element of root.querySelectorAll('script, img, source, link')) {
+          const isOther = element.parentNode.getAttribute?.('data-picture-theme') === other;
+          // Small screens load the narrow pictures instead of the wide ones, which weigh more.
+          if (isOther || element.rawTagName === 'source') continue;
+          if (['canonical', 'sitemap'].includes(element.getAttribute('rel'))) continue;
+          for (const address of addressesOf(element)) {
+            if (!address.startsWith('data:')) {
+              parts.add(fileFor(new URL(address, SITE_URL).pathname));
+            }
+          }
+        }
+        // Everything that the style sheets refer to, such as fonts.
+        for (const sheet of [...parts].filter((file) => file.endsWith('.css'))) {
+          for (const [, address] of read(sheet).matchAll(/url\(["']?(\/[^"')]+)/g)) {
+            parts.add(fileFor(address));
+          }
+        }
+        assert.ok([...parts].some((file) => file.endsWith('.woff2')) && parts.size > 5);
+        const weight = [...parts].reduce((sum, file) => sum + sizeOf(file), 0);
+        assert.ok(weight < 500 * KILOBYTE, `${Math.round(weight / KILOBYTE)} KB`);
+      });
+    }
+
+    it('keeps the spaces around bold words and links', () => {
+      // Astro drops a line break beside an element unless the source says {' '}.
+      const glued = root
+        .querySelector('main')
+        .innerHTML.match(/[\w.,;:](?=<(?:a|b)[ >])|<\/(?:a|b)>(?=\w)/g);
+      assert.equal(glued, null);
     });
 
     it('links to the download, the docs and GitHub', () => {

@@ -1,0 +1,99 @@
+/* What the parts of the landing page share. The colours that the docs use too are in theme.css. */
+@font-face {
+  font-family: Archivo;
+  src: url('@fontsource-variable/archivo/files/archivo-latin-standard-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --snow: #191e24;
+  --bank: #1d232a;
+  --deep: #15191e;
+  --ink: #ffffff;
+  --soft: #b3c0cb;
+  --rule: #36414c;
+  --link: #7db8da;
+  --shadow: rgb(0 0 0 / 0.9);
+  --blue: #1f6f9f;
+  --blue-dark: #17587f;
+  /* Only for what a mod adds. */
+  --amber: #f5a623;
+  --track-bed: #14181d;
+  --track-wall: #0a0d10;
+  --track-floor: #265f82;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --snow: #f3f7fa;
+  --bank: #ffffff;
+  --deep: #e3ecf2;
+  --ink: #15191e;
+  --soft: #46535f;
+  --rule: #c9d7e1;
+  --link: #1f6f9f;
+  --shadow: rgb(18 63 92 / 0.55);
+  --track-bed: #dce8f0;
+  --track-wall: #123f5c;
+  --track-floor: #1f6f9f;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--snow);
+  color: var(--ink);
+  font:
+    400 1.0625rem/1.6 Archivo,
+    'Segoe UI',
+    system-ui,
+    sans-serif;
+}
+
+h1,
+h2 {
+  margin: 0;
+  font-stretch: 118%;
+  font-weight: 780;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: clamp(2.1rem, 1.2rem + 3vw, 3.75rem);
+  letter-spacing: -0.028em;
+  line-height: 1.04;
+}
+
+h2 {
+  font-size: clamp(1.75rem, 1.2rem + 1.8vw, 2.75rem);
+  letter-spacing: -0.022em;
+  line-height: 1.08;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+a {
+  color: var(--link);
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  border-radius: 4px;
+  outline: 3px solid var(--link);
+  outline-offset: 3px;
+}
+
+.wrap {
+  width: min(100% - 2.5rem, 75rem);
+  margin-inline: auto;
+}

@@ -1,0 +1,102 @@
+---
+// One of the game's packages before, during and after a modded session.
+const rows = [
+  { when: 'Before', what: 'The game’s own content', hasMods: false, isChecked: false },
+  { when: 'You play', what: 'The same content', hasMods: true, isChecked: false },
+  { when: 'You quit', what: 'The same content', hasMods: false, isChecked: true },
+];
+---
+
+<figure>
+  <figcaption>
+    <b>A .pak file of the game</b> <span>Old length</span>
+  </figcaption>
+  <ol role="list">
+    {rows.map(({ when, what, hasMods, isChecked }) => (
+      <li>
+        <span class="when">{when}</span>
+        <span class="own">{what}</span>
+        {hasMods && <span class="mods">Your mods</span>}
+        {isChecked && <span class="checked">Cut and checked</span>}
+      </li>
+    ))}
+  </ol>
+</figure>
+
+<style>
+  figure {
+    margin: 2rem 0;
+    font-size: 0.9375rem;
+  }
+
+  figcaption {
+    display: flex;
+    justify-content: space-between;
+    margin-left: 5rem;
+    padding-bottom: 0.5rem;
+    color: var(--soft);
+  }
+
+  figcaption b {
+    font-weight: 500;
+  }
+
+  figcaption span {
+    width: 42%;
+    padding-left: 0.5rem;
+  }
+
+  ol {
+    position: relative;
+    display: grid;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  /* The old length, through all rows. */
+  ol::after {
+    position: absolute;
+    inset: -0.5rem auto -0.5rem calc(5rem + (100% - 5rem) * 0.58);
+    border-left: 2px dashed var(--ink);
+    content: '';
+  }
+
+  li {
+    display: grid;
+    grid-template-columns: 5rem minmax(0, 58fr) minmax(0, 42fr);
+    align-items: center;
+    min-height: 2.75rem;
+  }
+
+  .when {
+    font-weight: 700;
+  }
+
+  .own,
+  .mods,
+  .checked {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    padding: 0.25rem 0.75rem;
+    line-height: 1.2;
+  }
+
+  .own {
+    background: var(--blue);
+    color: #fff;
+  }
+
+  .mods {
+    width: 75%;
+    background: var(--amber);
+    color: #15191e;
+    font-weight: 700;
+  }
+
+  .checked {
+    color: var(--soft);
+  }
+</style>

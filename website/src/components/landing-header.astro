@@ -1,0 +1,120 @@
+---
+import logo from '../assets/snowman-logo.svg?url';
+import { REPOSITORY_URL } from '../site-details.mjs';
+---
+
+<header>
+  <div class="wrap">
+    <a class="brand" href="/">
+      <img src={logo} alt="" width="34" height="34" />
+      SnowMan
+    </a>
+    <nav aria-label="Main">
+      <a href="/docs/">Docs</a>
+      <a href={REPOSITORY_URL}>GitHub</a>
+    </nav>
+    <button type="button" id="theme-switch" aria-label="Dark theme" aria-pressed="false" hidden>
+      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+        <circle
+          cx="10"
+          cy="10"
+          r="7.5"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+        ></circle>
+        <path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor"></path>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<script>
+  // Starlight keeps the reader's choice under this name, so the docs open in the same theme.
+  const STORAGE_KEY = 'starlight-theme';
+  const page = document.documentElement;
+  const button = document.querySelector<HTMLButtonElement>('#theme-switch')!;
+
+  function show(theme: string) {
+    page.dataset.theme = theme;
+    button.ariaPressed = String(theme === 'dark');
+  }
+
+  button.addEventListener('click', () => {
+    const theme = page.dataset.theme === 'dark' ? 'light' : 'dark';
+    show(theme);
+    try {
+      localStorage.setItem(STORAGE_KEY, theme);
+    } catch {
+      // Storage can be blocked. The choice then lasts until the next page.
+    }
+  });
+
+  show(page.dataset.theme ?? 'dark');
+  button.hidden = false;
+</script>
+
+<style>
+  header {
+    position: relative;
+    z-index: 2;
+    border-bottom: 1px solid var(--rule);
+    background: var(--snow);
+  }
+
+  .wrap {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    height: 4.25rem;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    margin-right: auto;
+    color: var(--ink);
+    font-size: 1.1875rem;
+    font-stretch: 118%;
+    font-weight: 780;
+    text-decoration: none;
+  }
+
+  nav {
+    display: flex;
+    gap: 1.25rem;
+  }
+
+  nav a {
+    padding-block: 0.6rem;
+    color: var(--ink);
+    font-weight: 550;
+    text-decoration: none;
+  }
+
+  nav a:hover {
+    text-decoration: underline;
+  }
+
+  button {
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    margin-right: -0.6rem;
+    place-items: center;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  button[hidden] {
+    display: none;
+  }
+
+  button:hover {
+    background: var(--deep);
+  }
+</style>

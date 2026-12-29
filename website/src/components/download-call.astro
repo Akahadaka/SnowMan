@@ -1,0 +1,60 @@
+---
+// The download button, or its honest stand-in while there is no release (HAS_RELEASE in site-details.mjs).
+import { DOWNLOAD_URL, HAS_RELEASE } from '../site-details.mjs';
+
+interface Props {
+  secondLink: { href: string; label: string };
+}
+
+const { secondLink } = Astro.props;
+---
+
+<div>
+  <p class="links">
+    <a class="button" href={DOWNLOAD_URL}>
+      {HAS_RELEASE ? 'Download for Windows' : 'See releases on GitHub'}
+    </a>
+    <a class="second" href={secondLink.href}>
+      {secondLink.label}
+    </a>
+  </p>
+  {!HAS_RELEASE && <p class="not-yet">The first release is not out yet.</p>}
+</div>
+
+<style>
+  p {
+    margin: 0;
+  }
+
+  .links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem 1.6rem;
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 3.375rem;
+    padding: 0.5rem 1.6rem;
+    border-radius: 8px;
+    background: var(--blue);
+    color: #fff;
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .button:hover {
+    background: var(--blue-dark);
+  }
+
+  .second {
+    font-weight: 600;
+  }
+
+  .not-yet {
+    margin-top: 1rem;
+    font-weight: 600;
+  }
+</style>

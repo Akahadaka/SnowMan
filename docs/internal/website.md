@@ -21,8 +21,15 @@ npx firebase-tools@16.0.1 emulators:start --only hosting --project demo-snowman 
 
 After the first release, set `HAS_RELEASE` to `true`. If the address changes, `SITE_URL` is the only place.
 
+## Pictures
+
+`src/assets/app-*.webp` are screenshots of the app with its pretend backend (`npm start` in `app/`), wide and narrow, light and dark.
+`public/social-preview.png` is what other sites show with a link. The scripts that make them are in the planning repo, in
+`feature/24-website` (`shoot.mjs`, `social.mjs`). Take them again when the app changes visibly.
+
 ## Things to know
 
+- Astro drops a line break beside an element. Where a space belongs there, write `{' '}`. A test finds words that are glued together.
 - Starlight is 0.x: a minor version can break things. Versions are exact, so update on purpose and run the tests.
 - `npm audit` reports `css-what` and `domutils`. They come with Astro's SVG optimiser, run only while building, and only see
   our own files.
