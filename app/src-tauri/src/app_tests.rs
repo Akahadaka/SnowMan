@@ -3201,6 +3201,13 @@ fn finds_what_a_mod_needs_without_a_key() {
     let (entry, record) = w.app.look_up(7).unwrap();
     assert!(entry.has_dependencies);
     assert_eq!(record.unwrap()["dependencies"], json!(true));
+
+    // A mod's own file is rarely written again, so its numbers are old.
+    let mut popular = w.app.catalog.get(7).unwrap();
+    popular.downloads = 5000;
+    w.app.catalog.save(&[popular]).unwrap();
+    w.app.look_up(7).unwrap();
+    assert_eq!(w.app.catalog.get(7).unwrap().downloads, 5000);
     // Mod 8 is found and tried, but this test has no files to download.
     let error = w
         .app
@@ -3240,8 +3247,9 @@ fn the_last_catalogue_works_while_the_service_is_down() {
         .unwrap_err()
         .contains("cannot be reached"));
     assert_eq!(w.app.catalog.status().unwrap().count, 2);
-    assert_eq!(w.app.mod_details(7).unwrap().description, "Short");
-    assert!(w.app.mod_details(99).is_err());
+    // The dialog shows what the catalogue knows, says why there is no more, and can try again.
+    let error = w.app.mod_details(7).unwrap_err();
+    assert!(error.contains("internet connection"), "{error}");
     let (entry, record) = w.app.look_up(7).unwrap();
     assert!(record.is_none());
     // Remembered, so that the player hears that something is missing.

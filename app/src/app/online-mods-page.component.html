@@ -4,8 +4,9 @@
       <h1 class="text-2xl font-bold">Online mods</h1>
       <p class="text-sm text-base-content/70">
         <span aria-live="polite">{{ syncText() || freshness() }}</span>
-        · from
-        <button type="button" class="link" (click)="openModio()">mod.io</button>
+        @if (!isCatalogEmpty()) {
+          · from <button type="button" class="link" (click)="openModio()">mod.io</button>
+        }
       </p>
     </div>
     <button

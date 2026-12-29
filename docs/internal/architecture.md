@@ -72,10 +72,11 @@ before a release names it, because bucket names are worldwide. In PowerShell:
 $env:CLOUDSDK_ACTIVE_CONFIG_NAME = 'nashwalt'
 $bucket = 'gs://snowrunner-mod-manager-catalogue'
 # us-central1 has free traffic. Without soft delete, a removed mod is gone at once.
-gcloud storage buckets create $bucket --location=us-central1 --uniform-bucket-level-access --soft-delete-duration=0
+gcloud storage buckets create $bucket --project=snowrunner-mod-manager --location=us-central1 --uniform-bucket-level-access --soft-delete-duration=0
 # Everybody may read a file by its name, but not list them.
 gcloud storage buckets add-iam-policy-binding $bucket --member=allUsers --role=roles/storage.legacyObjectReader
 
+npm --prefix functions ci
 npx firebase-tools login
 npx firebase-tools functions:secrets:set MODIO_API_KEY    # asks for the key
 npx firebase-tools deploy --only functions:publishCatalogue
@@ -83,7 +84,7 @@ npx firebase-tools deploy --only functions:publishCatalogue
 
 The first fill takes six or seven runs, so as many hours. To go on at once, start the job by hand in Cloud Scheduler. Look at the
 result with `npx firebase-tools functions:log --only publishCatalogue`. If a run says that mod.io lists far fewer mods than before and
-that is true, delete `state.json.gz` from the bucket.
+that is true, put an empty file called `accept-fewer-mods` into the bucket. The next run accepts the list and removes the file.
 
 To replace the key, set the secret again and deploy again.
 

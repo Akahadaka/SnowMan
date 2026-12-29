@@ -37,7 +37,7 @@ pub fn for_one_version(error: String) -> String {
 
 pub const PAGE_SIZE: u32 = 100;
 /// How often mod.io may ask to wait before a refresh gives up.
-const MOST_WAITS: u32 = 3;
+pub const MOST_WAITS: u32 = 3;
 const LONGEST_WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Default)]
@@ -146,8 +146,14 @@ pub struct ModsPage {
     pub total: u32,
 }
 
-/// One page of all mods, or of those changed since a moment (Unix seconds). Waits if mod.io is busy.
-pub fn list_mods(offset: u32, since: Option<i64>, credentials: &Credentials) -> Result<ModsPage> {
+/// One page of all mods, or of those changed since a moment (Unix seconds). If mod.io is busy, waits as
+/// long as it asks, but only so many times.
+pub fn list_mods(
+    offset: u32,
+    since: Option<i64>,
+    credentials: &Credentials,
+    most_waits: u32,
+) -> Result<ModsPage> {
     let mut query = vec![
         ("_limit", PAGE_SIZE.to_string()),
         ("_offset", offset.to_string()),
@@ -163,7 +169,7 @@ pub fn list_mods(offset: u32, since: Option<i64>, credentials: &Credentials) -> 
         let is_busy = response.status() == StatusCode::TOO_MANY_REQUESTS;
         let header = response.headers().get("retry-after");
         match wait_after(header.and_then(|h| h.to_str().ok())) {
-            Some(wait) if is_busy && waits < MOST_WAITS => std::thread::sleep(wait),
+            Some(wait) if is_busy && waits < most_waits => std::thread::sleep(wait),
             _ => break check(response)?,
         }
         waits += 1;

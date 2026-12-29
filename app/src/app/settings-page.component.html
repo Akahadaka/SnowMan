@@ -179,12 +179,19 @@
         <div>
           <h2 id="settings-account" class="text-lg font-bold">mod.io</h2>
           <p class="text-sm text-base-content/70">
-            Nothing to set up. SnowMan keeps a list of all mods for you and downloads them from
-            mod.io.
+            @if (isAskingModio()) {
+              SnowMan asks mod.io directly, with your own
+              {{ store.state()?.account?.signedIn ? 'sign-in' : 'key' }}.
+            } @else {
+              Nothing to set up. SnowMan keeps a list of all mods for you and downloads them from
+              mod.io.
+            }
           </p>
         </div>
-        <details>
-          <summary class="cursor-pointer font-semibold">Advanced: use your own key</summary>
+        <details [open]="isAskingModio()">
+          <summary class="cursor-pointer font-semibold">
+            Advanced: use your own key or sign-in
+          </summary>
           <p class="mt-1 text-sm text-base-content/70">
             SnowMan then asks mod.io directly. That also works when SnowMan’s own list cannot be
             reached, and shows new mods up to an hour sooner.

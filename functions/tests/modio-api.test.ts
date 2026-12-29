@@ -4,11 +4,11 @@ import { ModioApi } from '../src/modio-api.js';
 const KEY = 'secret0key';
 
 /** Answers in turn, and records what was asked and how long was slept. */
-function setUp(answers: (() => Response | Error)[]) {
+function setUp(answers: (() => Response | Error)[], giveUpAt = Infinity) {
   const asked: URL[] = [];
   const slept: number[] = [];
   let time = 0;
-  const api = new ModioApi(KEY, {
+  const api = new ModioApi(KEY, giveUpAt, {
     fetch: async (url) => {
       asked.push(new URL(String(url)));
       const answer = answers.shift()?.() ?? new Error('nothing left');
@@ -71,7 +71,15 @@ describe('ModioApi', () => {
   it('gives up when the wait is long or does not end', async () => {
     await expect(setUp([busy('3600')]).api.readAll('/mods')).rejects.toThrow('3600');
     const forever = Array.from({ length: 10 }, () => busy('1'));
-    await expect(setUp(forever).api.readAll('/mods')).rejects.toThrow('busy');
+    const { api, slept } = setUp(forever);
+    await expect(api.readAll('/mods')).rejects.toThrow('busy');
+    expect(slept.filter((ms) => ms === 1000)).toHaveLength(5);
+  });
+
+  it('does not wait beyond the end of the run', async () => {
+    const { api, slept } = setUp([busy('60'), page([1])], 30_000);
+    await expect(api.readAll('/mods')).rejects.toThrow('busy');
+    expect(slept).toEqual([]);
   });
 
   it('never puts the key into an error', async () => {

@@ -1,6 +1,7 @@
 # Spec 25: Browse mods without a mod.io key
 
-Status: **in progress**. Replaces the backlog item "Secure mod.io API key handling" of iteration 11.
+Status: **built, not deployed**. The service needs the owner, see [below](#needs-the-owner). Open: AC-07 with a real key, and everything with the real
+bucket. Replaces the backlog item "Secure mod.io API key handling" of iteration 11.
 
 ## Goal
 
@@ -54,6 +55,7 @@ listable. The files are gzip, unpacked by the app itself.
 Every hour, one instance only:
 
 1. Read the whole list. If it is not complete, or has less than 80% of the mods of last time, stop and change nothing.
+   The owner can accept a shorter list by hand.
 2. Fetch files and dependencies of mods that are new or have changed (`date_updated` or current file), then of those checked
    longest ago, because a withdrawn file or a changed dependency need not change the mod's date. It ends after a time
    budget, and the next run goes on. The first fill takes a few runs.
@@ -82,7 +84,9 @@ There is **no public function**: nobody can make our key ask mod.io anything. We
 
 - **AC-01** Publisher: the first fill is spread over several runs, each within its time budget. A run without changes only
   refreshes the catalogue and checks the oldest mods.
-- **AC-02** Publisher: a mod that is gone from mod.io is gone from every published file after the next complete run.
+- **AC-02** Publisher: a mod that is gone from mod.io is gone from the catalogue, and its file is deleted, after the next
+  complete run. Only its number and name can stay, where another mod needs it and mod.io still says so. Players then hear that
+  a required mod is missing.
 - **AC-03** Publisher: an incomplete list, one with far fewer mods, or an error from mod.io deletes nothing.
 - **AC-04** Publisher: 429 waits for `retry-after`, 0 for 60 seconds. The key is in no error, log or published file.
 - **AC-05** Publisher: private details of authors are in no published file.

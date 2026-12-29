@@ -979,7 +979,7 @@ impl App {
                 token: None,
                 api_key: Some(key.into()),
             };
-            modio::list_mods(0, None, &candidate)?;
+            modio::list_mods(0, None, &candidate, 0)?;
         }
         self.set_secret(Secret::ApiKey, Some(key).filter(|k| !k.is_empty()))?;
         Ok(self.changed())
@@ -1086,21 +1086,7 @@ impl App {
 
     pub fn mod_details(&self, id: i64) -> Result<ModDetails> {
         let credentials = lock(&self.credentials).clone();
-        let record = match modio::fetch_mod(id, &credentials) {
-            Ok(record) => record,
-            Err(error) if credentials.can_ask_modio() => return Err(error),
-            Err(error) => {
-                // Without SnowMan's service, the catalogue still knows a little.
-                let known = self.catalog.get(id).ok_or_else(|| error.clone())?;
-                self.log(&format!("{}: {error}", known.name));
-                return Ok(ModDetails {
-                    modio_id: id,
-                    description: known.summary,
-                    images: Vec::new(),
-                    dependencies: Vec::new(),
-                });
-            }
-        };
+        let record = modio::fetch_mod(id, &credentials)?;
         let images = record["media"]["images"]
             .as_array()
             .map(|a| {
@@ -1514,13 +1500,17 @@ impl App {
         let credentials = lock(&self.credentials).clone();
         match modio::fetch_mod(id, &credentials) {
             Ok(record) => {
-                let entry = modio::parse_mod(&record).ok_or("mod.io sent an incomplete record.")?;
-                // SnowMan's service may have listed a change that it has not looked up yet.
-                let listed = self.catalog.get(id).filter(|c| {
-                    !credentials.can_ask_modio() && c.date_updated > entry.date_updated
-                });
-                if let Some(listed) = listed {
-                    return Ok((listed, None));
+                let mut entry =
+                    modio::parse_mod(&record).ok_or("mod.io sent an incomplete record.")?;
+                let listed = self.catalog.get(id);
+                if let Some(listed) = listed.filter(|_| !credentials.can_ask_modio()) {
+                    // SnowMan's service may have listed a change that it has not looked up yet.
+                    if listed.date_updated > entry.date_updated {
+                        return Ok((listed, None));
+                    }
+                    // It keeps these numbers up to date in the list only.
+                    entry.downloads = listed.downloads;
+                    entry.subscribers = listed.subscribers;
                 }
                 self.catalog.save(std::slice::from_ref(&entry))?;
                 Ok((entry, Some(record)))

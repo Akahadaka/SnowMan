@@ -26,6 +26,8 @@ export class ModioApi {
 
   constructor(
     private readonly key: string,
+    /** No waiting beyond this moment, so that what was read can still be used. */
+    private readonly giveUpAt: number = Infinity,
     private readonly surroundings: Surroundings = REAL,
   ) {}
 
@@ -59,13 +61,17 @@ export class ModioApi {
       api_key: this.key,
     }).toString();
 
-    for (let waits = 0; waits <= MOST_WAITS; waits++) {
+    for (let waits = 0; ; waits++) {
       const response = await this.send(path, url);
       if (response.status === 429) {
         // 0 stands for a rolling limit of one minute.
         const seconds = Number(response.headers.get('retry-after')) || 60;
         if (seconds > LONGEST_WAIT_SECONDS) {
           throw new Error(`mod.io asks to wait for ${seconds} seconds.`);
+        }
+        const isTooLate = this.surroundings.now() + seconds * 1000 > this.giveUpAt;
+        if (waits === MOST_WAITS || isTooLate) {
+          throw new Error('mod.io stayed busy.');
         }
         await this.surroundings.sleep(seconds * 1000);
         continue;
@@ -75,7 +81,6 @@ export class ModioApi {
       }
       return response.json().catch(() => undefined);
     }
-    throw new Error('mod.io stayed busy.');
   }
 
   private async send(path: string, url: URL): Promise<Response> {

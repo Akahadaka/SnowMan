@@ -12,6 +12,7 @@ const BUCKET = 'snowrunner-mod-manager-catalogue';
 const LONGEST_RUN_SECONDS = 1800;
 /** Leaves time to publish what was looked up. */
 const LOOK_UP_SECONDS = 1500;
+const LAST_WAIT_SECONDS = 1650;
 
 const modioApiKey = defineSecret('MODIO_API_KEY');
 
@@ -33,11 +34,12 @@ export const publishCatalogue = onSchedule(
     if (getApps().length === 0) {
       initializeApp();
     }
+    const startedAt = Date.now();
     await publish({
-      api: new ModioApi(modioApiKey.value().trim()),
+      api: new ModioApi(modioApiKey.value().trim(), startedAt + LAST_WAIT_SECONDS * 1000),
       store: bucketStore(),
       now: Date.now,
-      deadline: Date.now() + LOOK_UP_SECONDS * 1000,
+      deadline: startedAt + LOOK_UP_SECONDS * 1000,
       log: (message) => logger.info(message),
     });
   },

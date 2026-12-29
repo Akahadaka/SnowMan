@@ -20,7 +20,9 @@ const FORMAT: u32 = 1;
 const MAX_DOWNLOAD: u64 = 16 << 20;
 const MAX_UNPACKED: u64 = 128 << 20;
 
-const UNREACHABLE: &str = "SnowMan's list of mods cannot be reached. Try again later, or add your own mod.io API key in Settings.";
+const UNREACHABLE: &str =
+    "SnowMan's list of mods cannot be reached. Check your internet connection, or try again later.";
+const UNAVAILABLE: &str = "SnowMan's list of mods is not available right now. Try again later, or use your own mod.io API key, see Settings.";
 const UNREADABLE: &str = "SnowMan's list of mods could not be read. Try again later.";
 const TOO_NEW: &str = "SnowMan's list of mods needs a newer SnowMan. Update SnowMan.";
 const NOT_LISTED: &str =
@@ -76,10 +78,10 @@ fn fetch<T: DeserializeOwned>(name: &str) -> Result<T> {
     match response.status() {
         StatusCode::OK => {}
         // Google says "forbidden" for a missing file, unless one may list the files.
-        StatusCode::NOT_FOUND | StatusCode::FORBIDDEN if name.starts_with("mods/") => {
+        StatusCode::NOT_FOUND | StatusCode::FORBIDDEN if is_available(&address) => {
             return Err(NOT_LISTED.into())
         }
-        _ => return Err(UNREACHABLE.into()),
+        _ => return Err(UNAVAILABLE.into()),
     }
     let mut packed = Vec::new();
     response
@@ -87,6 +89,14 @@ fn fetch<T: DeserializeOwned>(name: &str) -> Result<T> {
         .read_to_end(&mut packed)
         .map_err(|_| UNREACHABLE)?;
     read(&packed)
+}
+
+/// Google gives the same answer for a missing file and for a service that is switched off.
+fn is_available(address: &str) -> bool {
+    CLIENT
+        .head(format!("{address}/catalogue.json.gz"))
+        .send()
+        .is_ok_and(|response| response.status() == StatusCode::OK)
 }
 
 fn read<T: DeserializeOwned>(packed: &[u8]) -> Result<T> {
@@ -147,7 +157,7 @@ pub mod tests {
     pub fn serve(files: Vec<(&str, Vec<u8>)>) {
         let files: Vec<(String, Vec<u8>)> = files
             .into_iter()
-            .map(|(name, content)| (format!("GET /{name}.json.gz "), content))
+            .map(|(name, content)| (format!(" /{name}.json.gz "), content))
             .collect();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
@@ -157,7 +167,7 @@ pub mod tests {
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
                 let request = lines.next().unwrap().unwrap();
                 while lines.next().is_some_and(|l| !l.unwrap().is_empty()) {}
-                let found = files.iter().find(|(start, _)| request.starts_with(start));
+                let found = files.iter().find(|(name, _)| request.contains(name));
                 let (status, content) =
                     found.map_or(("403 Forbidden", &[][..]), |(_, c)| ("200 OK", c));
                 let _ = write!(
@@ -224,7 +234,8 @@ pub mod tests {
         go_offline();
         assert_eq!(fetch_catalog().err().unwrap(), UNREACHABLE);
         serve(vec![]);
-        // Not even the list: nothing was published yet.
-        assert_eq!(fetch_catalog().err().unwrap(), UNREACHABLE);
+        // Not even the list: nothing was published yet, or the service is switched off.
+        assert_eq!(fetch_catalog().err().unwrap(), UNAVAILABLE);
+        assert_eq!(fetch_mod(1).err().unwrap(), UNAVAILABLE);
     }
 }

@@ -93,6 +93,9 @@ const api: Api = {
       return structuredClone(mods) as T[];
     }
     const id = Number(path.split('/')[4]);
+    if (broken === 'broken ones' && mods.find((entry) => entry['id'] === id)?.['broken']) {
+      throw new Error('mod.io is down');
+    }
     if (path.endsWith('/dependencies')) {
       return [{ mod_id: 1, name: 'Mod 1', submitted_by: author }] as T[];
     }
@@ -197,13 +200,13 @@ describe('publishCatalogue', () => {
   });
 
   it('removes mods that are gone, also files that an interrupted run left', async () => {
-    mods = mods1To(6);
+    mods = mods1To(12);
     await run();
     store.files.set(path(99), store.files.get(path(1))!);
     mods.pop();
     await run();
-    expect(store.catalogueIds()).toEqual([1, 2, 3, 4, 5]);
-    expect(await store.list('v1/mods/')).toHaveLength(5);
+    expect(store.catalogueIds()).toEqual(mods.map((entry) => entry['id']));
+    expect(await store.list('v1/mods/')).toHaveLength(11);
   });
 
   it('changes nothing if the list is missing, empty or much shorter', async () => {
@@ -243,11 +246,51 @@ describe('publishCatalogue', () => {
     expect(asked[1]).toBe('/games/306/mods/2/files');
   });
 
-  it('stops asking when mod.io fails for every mod', async () => {
+  it('stops asking when mod.io fails for every mod, but still publishes the list', async () => {
     mods = mods1To(50);
+    await run();
+    mods.pop();
+    mods[0]!['stats'].downloads_total = 99;
     broken = '/files';
+    asked = [];
     await expect(run()).rejects.toThrow('in a row');
     expect(asked.length).toBeLessThan(10);
+    expect(store.catalogueIds()).toHaveLength(49);
+    expect(store.json('v1/catalogue.json.gz')['mods'][0].stats.downloads_total).toBe(99);
+    expect(store.files.has(path(50))).toBe(false);
+  });
+
+  it('is not held up by mods that can never be read', async () => {
+    mods = mods1To(12);
+    for (const bad of mods.slice(0, 6)) {
+      bad['stats'].downloads_total = 1000;
+      bad['broken'] = true;
+    }
+    broken = 'broken ones';
+    await expect(run()).rejects.toThrow('in a row');
+    await expect(run()).rejects.toThrow('in a row');
+    expect(store.catalogueIds()).toEqual([7, 8, 9, 10, 11, 12]);
+  });
+
+  it('keeps the whole list when its own notes are lost', async () => {
+    mods = mods1To(20);
+    await run();
+    store.files.delete('state.json.gz');
+    await run(5);
+    expect(store.catalogueIds()).toHaveLength(20);
+    store.files.delete('state.json.gz');
+    mods = mods1To(10);
+    await expect(run()).rejects.toThrow('fewer');
+  });
+
+  it('accepts a much shorter list once, when the owner says so', async () => {
+    mods = mods1To(10);
+    await run();
+    mods = mods1To(4);
+    store.files.set('accept-fewer-mods', Buffer.from(''));
+    await run();
+    expect(store.catalogueIds()).toEqual([1, 2, 3, 4]);
+    expect(store.files.has('accept-fewer-mods')).toBe(false);
   });
 
   it('never lists a mod without its file, whatever storage does', async () => {
