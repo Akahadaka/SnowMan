@@ -21,6 +21,7 @@ use crate::model::{
     SharedModPreview, SharedModStatus, SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
+use crate::published_catalog;
 use crate::secrets::{self, Secret};
 use crate::telemetry::{
     Area, Event as Usage, ModCount, ModSource, Mods, Outcome, StartMode, Stores, Telemetry,
@@ -221,6 +222,18 @@ impl SavedPlan {
 const CANNOT_TELL: &str = "Some files of the game cannot be opened at the moment, so SnowMan cannot tell whether this version fits the game. The mod stays as it is. Try again later.";
 
 const NO_PC_FILE: &str = "The author has not published a PC file for this mod.";
+const OTHER_GAME_RUNS: &str =
+    "Close the other game first. SnowMan still has to put back what both games share.";
+const SESSION_IS_OPEN: &str = "Wait until the game has closed and its files are restored.";
+
+/// Errors that mean SnowMan has refused to install a mod, not that installing it went wrong.
+const REFUSALS: [&str; 5] = [
+    CANNOT_TELL,
+    NO_PC_FILE,
+    OTHER_GAME_RUNS,
+    SESSION_IS_OPEN,
+    published_catalog::NOT_LISTED,
+];
 
 /// What the player has decided about a mod in one profile.
 struct Choice {
@@ -711,18 +724,12 @@ impl App {
         });
     }
 
-    /// Leaves out what SnowMan has refused.
+    /// Leaves out refusals and mods that are not there. Only the error tells: a session can have begun
+    /// during a download that fails for another reason.
     fn note_failed_install(&self, source: ModSource, error: &str) {
-        let is_possible = self.game().is_ok() && self.require_idle().is_ok();
-        if is_possible && ![CANNOT_TELL, NO_PC_FILE].contains(&error) {
+        let has_no_game = || self.game().is_err_and(|e| e == error);
+        if !REFUSALS.contains(&error) && !modio::is_gone(error) && !has_no_game() {
             self.note_install(source, Outcome::Failed);
-        }
-    }
-
-    /// `is_wanted`: it had to be one particular file. If that is gone, the next attempt counts.
-    fn note_failed_download(&self, error: &str, is_wanted: bool) {
-        if !is_wanted || !modio::is_gone(error) {
-            self.note_failed_install(ModSource::Modio, error);
         }
     }
 
@@ -739,7 +746,7 @@ impl App {
 
     /// Passes on the result of a step of signing in.
     fn note_sign_in<T>(&self, result: Result<T>) -> Result<T> {
-        if matches!(&result, Err(error) if error != modio::WRONG_CODE) {
+        if matches!(&result, Err(e) if ![modio::WRONG_CODE, modio::NO_KEY].contains(&&**e)) {
             self.note_problem(Area::SignIn);
         }
         result
@@ -994,15 +1001,12 @@ impl App {
     fn require_idle(&self) -> Result<()> {
         let phase = self.session().phase;
         if phase == SessionPhase::Waiting {
-            return Err(
-                "Close the other game first. SnowMan still has to put back what both games share."
-                    .into(),
-            );
+            return Err(OTHER_GAME_RUNS.into());
         }
         if phase == SessionPhase::Idle && !deploy::has_journal(&self.data) {
             return Ok(());
         }
-        Err("Wait until the game has closed and its files are restored.".into())
+        Err(SESSION_IS_OPEN.into())
     }
 
     /// Steam's plans for the game of the session, or else for the active one.
@@ -1598,7 +1602,7 @@ impl App {
         let result = self.download_and_install(id, reach, wanted, &mut label);
         self.finish(&key, &label, &result);
         if let Err(error) = &result {
-            self.note_failed_download(error, wanted.is_some());
+            self.note_failed_install(ModSource::Modio, error);
         }
         result
     }
@@ -1861,6 +1865,9 @@ impl App {
     pub fn import_local(&self, path: &str, replace: bool) -> Result<AppState> {
         self.game()?;
         let source = Path::new(path);
+        if !source.exists() {
+            return Err("This file or folder is no longer there.".into());
+        }
         let wanted = local_name(source)?;
         let mut name = wanted.clone();
         let mut number = 2;

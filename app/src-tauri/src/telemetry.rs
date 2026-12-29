@@ -300,10 +300,12 @@ impl Telemetry {
     }
 
     pub fn state(&self) -> Option<UsageData> {
-        let state = lock(&self.shared.as_ref()?.state);
+        let shared = self.shared.as_ref()?;
+        let state = lock(&shared.state);
         let saved = &state.saved;
         Some(UsageData {
             is_on: saved.is_on,
+            is_sending: saved.is_on && shared.may_send,
             is_notice_due: saved.is_on && saved.notice_answered < NOTICE,
             id: saved.id.clone().unwrap_or_default(),
             former_id: state.former_id.clone(),

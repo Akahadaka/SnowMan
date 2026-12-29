@@ -195,6 +195,8 @@ pub struct AppState {
 #[serde(rename_all = "camelCase")]
 pub struct UsageData {
     pub is_on: bool,
+    /// The switch is on, and this run may send: the notice was on screen in an earlier one.
+    pub is_sending: bool,
     /// The player has not answered the notice yet.
     pub is_notice_due: bool,
     /// The random id that the data is sent under. Empty if there is none.

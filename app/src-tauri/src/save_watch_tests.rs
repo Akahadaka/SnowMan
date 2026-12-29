@@ -5,6 +5,8 @@ use crate::model::{SaveCopy, SaveDifficulty};
 use crate::save_folder::tests::{map_file, save_text};
 use std::fs::File;
 use std::os::windows::fs::OpenOptionsExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 const SLOT: &str = "CompleteSave1.cfg";
 const MAP: &str = "1_sts_level_us_01_01.cfg";
@@ -1064,4 +1066,58 @@ fn a_game_that_starts_in_the_middle_of_going_back_is_no_failure() {
         }
     }
     assert!(was_told);
+}
+
+#[test]
+fn going_back_that_fails_counts_although_the_game_runs_by_then() {
+    // Whether the game also writes to the slot.
+    for (writes, told) in [(true, "parts of two saves"), (false, "as it was before")] {
+        // Holds the slot's file at a later moment each time: the right one is after it was found to be
+        // free, and before it is replaced. More than one round, as the computer can be busy.
+        let was_told = (1..12).cycle().take(36).any(|asked| {
+            let mut w = world();
+            w.save(100);
+            w.settle();
+            w.save(200);
+            w.settle();
+            let copy = w.copy_with(100).id;
+            let relay = watch(&mut w.app);
+            let held: Arc<Mutex<Option<File>>> = Arc::default();
+            let (hold, slot) = (Arc::clone(&held), w.save_file(SLOT));
+            let (pretend, left) = (Arc::clone(&w.pretend), Mutex::new(asked));
+            w.app.computer.running = Box::new(move || {
+                let mut left = lock(&left);
+                *left -= 1;
+                if *left == 0 {
+                    let mut options = File::options();
+                    let options = options.read(true).share_mode(1);
+                    *lock(&hold) = Some(options.open(&slot).unwrap());
+                }
+                lock(&pretend).running.clone()
+            });
+            let is_over = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    // The map file is replaced first.
+                    let is_new = || fs::read(w.save_file(MAP)).is_ok_and(|f| f == map_file(b"100"));
+                    while !is_new() && !is_over.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    w.start_game("game");
+                    if writes {
+                        let _ = fs::write(w.save_file(MAP), map_file(b"300"));
+                    }
+                });
+                w.app.go_back_to_save(&copy).unwrap();
+                is_over.store(true, Ordering::Relaxed);
+            });
+            let notice = w.app.saves_status().notice;
+            let was_told = notice.is_some_and(|n| n.message.contains(told));
+            if was_told {
+                assert_eq!(noted(&w.app, &relay), ["save_restored failed"], "{told}");
+            }
+            was_told
+        });
+        assert!(was_told, "never: {told}");
+    }
 }

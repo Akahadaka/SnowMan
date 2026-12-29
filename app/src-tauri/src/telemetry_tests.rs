@@ -212,6 +212,7 @@ fn the_run_that_first_shows_the_notice_sends_nothing() {
     let run = relay.run(data);
     run.note(problem(Area::Catalogue));
     assert!(state(&run).is_on && state(&run).is_notice_due);
+    assert!(!state(&run).is_sending);
     assert!(!data.join(FILE).exists());
 
     // A window that is opened twice in one run.
@@ -222,10 +223,12 @@ fn the_run_that_first_shows_the_notice_sends_nothing() {
         run.note(problem(Area::Catalogue));
     }
     assert!(state(&run).is_notice_due, "until it is answered");
+    assert!(!state(&run).is_sending, "not in this run");
     assert_eq!(state(&run).id, "");
     assert!(text(data).contains("\"id\":null"), "{}", text(data));
 
     let run = relay.run(data);
+    assert!(state(&run).is_sending && state(&run).is_notice_due);
     run.note(problem(Area::SignIn));
     run.note(problem(Area::RestoreGame));
     let first = relay.next().body;
@@ -278,6 +281,21 @@ fn a_message_holds_what_the_relay_expects() {
         expected["country"] = json!(country);
     }
     assert_eq!(body, expected);
+}
+
+#[test]
+fn time_counts_from_the_event_before() {
+    let (dir, relay) = (data(), Relay::new());
+    let run = relay.telemetry(dir.path());
+    let pause = Duration::from_millis(200);
+    std::thread::sleep(pause);
+    let started = Instant::now();
+    run.note(problem(Area::Catalogue));
+    run.note(problem(Area::Catalogue));
+    let most = elapsed_ms(started.elapsed());
+    let next = || relay.next().body["elapsed_ms"].as_u64().unwrap();
+    assert!(next() >= elapsed_ms(pause), "since the start of SnowMan");
+    assert!(next() <= most, "since the first event");
 }
 
 #[test]
@@ -368,6 +386,7 @@ fn switching_off_drops_what_waits_and_the_id() {
     assert!(!text(dir.path()).contains(id));
     let off = UsageData {
         is_on: false,
+        is_sending: false,
         is_notice_due: false,
         id: String::new(),
         former_id: id.into(),
@@ -388,6 +407,36 @@ fn switching_off_drops_what_waits_and_the_id() {
     run.set_on(false).unwrap();
     // Only this run knows it.
     assert_eq!(state(&relay.run(dir.path())).former_id, "");
+}
+
+#[test]
+fn switching_off_wins_over_switching_on_at_the_same_time() {
+    // The computer that runs the tests can be too busy for the right moment.
+    let was_tried = (0..30).any(|_| {
+        let (dir, relay) = (data(), Relay::new());
+        write(dir.path(), &known(Some("1.2")));
+        let run = relay.run(dir.path());
+        let shared = run.shared.as_ref().unwrap();
+        // Keeps the first one busy until the second has begun.
+        let folder = block(dir.path());
+        let was_on = std::thread::scope(|scope| {
+            let on = scope.spawn(|| run.set_on(true));
+            while shared.file.try_lock().is_ok() && !on.is_finished() {
+                std::thread::yield_now();
+            }
+            let off = scope.spawn(|| run.set_on(false));
+            while state(&run).is_on {
+                std::thread::yield_now();
+            }
+            fs::remove_dir(folder).unwrap();
+            off.join().unwrap().unwrap();
+            on.join().unwrap().is_ok()
+        });
+        assert!(!state(&run).is_on);
+        assert!(!state(&relay.run(dir.path())).is_on);
+        was_on
+    });
+    assert!(was_tried);
 }
 
 #[test]

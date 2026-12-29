@@ -1,6 +1,7 @@
 //! Which usage data `App` notes, and when. How it is sent is tested in `telemetry_tests.rs`.
 
 use super::*;
+use crate::published_catalog::tests::ADDRESS_OF_TEST;
 use crate::telemetry::tests::{hold as hold_choice, Relay};
 use crate::telemetry::{Event as Noted, StartMode, Stores};
 
@@ -93,10 +94,7 @@ fn an_import_is_noted_once_and_a_refusal_never() {
 
 #[test]
 fn a_download_counts_only_if_it_was_tried() {
-    if modio::built_in_key().is_some() {
-        // With one, SnowMan would ask mod.io about the pretend mod.
-        return;
-    }
+    go_offline();
     let mut w = world();
     let first = w.app.state().active_profile_id;
     w.install_version(1, Reach::Update(Some(&first)));
@@ -140,16 +138,82 @@ fn a_download_counts_only_if_it_was_tried() {
 }
 
 #[test]
-fn a_wanted_file_that_is_gone_leaves_the_result_to_the_next_try() {
+fn a_mod_that_is_not_there_is_no_failure() {
     let mut w = world();
     let relay = watch(&mut w.app);
+    // Not in SnowMan's list, and not in the catalogue.
+    publish_two_mods(1000);
+    let error = w.app.install_modio(9).unwrap_err();
+    assert!(error.contains("does not have this mod"), "{error}");
+    assert!(noted(&w.app, &relay).is_empty());
+    // mod.io's own answer. If one version was wanted, SnowMan then tries the newest, which counts.
     let gone = "This mod is no longer on mod.io.";
     assert!(modio::is_gone(gone));
-    w.app.note_failed_download(gone, true);
-    w.app.note_failed_download(CANNOT_TELL, false);
+    w.app.note_failed_install(ModSource::Modio, gone);
+    w.app.note_failed_install(ModSource::Modio, CANNOT_TELL);
     assert!(noted(&w.app, &relay).is_empty());
-    w.app.note_failed_download(gone, false);
+    let missing = w.dir.path().join("Missing.zip");
+    let missing = missing.to_string_lossy();
+    assert!(w.app.import_local(&missing, true).is_err());
+    assert!(noted(&w.app, &relay).is_empty());
+
+    // Without the list nobody can tell whether the mod is there.
+    go_offline();
+    assert!(w.app.install_modio(9).is_err());
     assert_eq!(noted(&w.app, &relay), ["mod_installed modio failed"]);
+}
+
+#[test]
+fn a_download_that_works_is_noted() {
+    let mut w = world();
+    let zip = fs::read(mod_archive(&w)).unwrap();
+    published(vec![("download", zip)]);
+    let server = ADDRESS_OF_TEST.with_borrow(Clone::clone).unwrap();
+    w.publish(1);
+    let mut entry = w.app.catalog.get(7).unwrap();
+    entry.download_url = format!("{server}/download.json.gz");
+    w.app.catalog.save(&[entry]).unwrap();
+    let relay = watch(&mut w.app);
+    w.app.install_modio(7).unwrap();
+    assert_eq!(w.app.state().library[0].key, "modio-7");
+    assert_eq!(noted(&w.app, &relay), ["mod_installed modio ok"]);
+}
+
+#[test]
+fn what_else_goes_on_does_not_decide_whether_it_counts() {
+    let mut w = world();
+    let relay = watch(&mut w.app);
+    let zip = mod_archive(&w);
+    let begin = || w.app.begin_session(true).map(|_| ());
+    let install = |fill: &dyn Fn(&Path) -> Result<()>| {
+        let error = w
+            .app
+            .install(&origin(7, 1), Reach::Update(None), |_, files| fill(files))
+            .unwrap_err();
+        w.app.note_failed_install(ModSource::Modio, &error);
+        noted(&w.app, &relay)
+    };
+    // The player starts the game during a download, and then the connection drops.
+    let events = install(&|_| {
+        begin()?;
+        Err("The download was interrupted. Try again.".into())
+    });
+    assert_eq!(
+        events,
+        ["mod_installed modio failed"],
+        "with an open session"
+    );
+    assert!(install(&|_| Ok(())).is_empty(), "it was open before");
+    w.app.restore("").unwrap();
+    // The download has worked, but by now the mod cannot be added.
+    let events = install(&|files| {
+        archive::import(Path::new(&zip), files)?;
+        begin()
+    });
+    assert!(events.is_empty(), "{events:?}");
+    w.app.restore("").unwrap();
+    fs::rename(w.dir.path().join("game"), w.dir.path().join("away")).unwrap();
+    assert!(install(&|_| Ok(())).is_empty(), "there is no game");
 }
 
 #[test]
@@ -260,6 +324,7 @@ fn a_game_that_cannot_be_restored_counts_once_snowman_gives_up() {
 
 #[test]
 fn only_what_the_player_asked_for_is_a_problem() {
+    go_offline();
     let mut w = world();
     let relay = watch(&mut w.app);
     w.app.refresh_old_catalog();
@@ -268,26 +333,24 @@ fn only_what_the_player_asked_for_is_a_problem() {
         assert!(w.app.sync_catalog().is_err(), "it is being refreshed");
     }
     assert!(w.app.request_email_code("nobody").is_err());
+    // Signing in needs a key, and there is none.
+    assert!(w.app.request_email_code("someone@example.invalid").is_err());
+    assert!(w.app.exchange_email_code("", "ABCDE").is_err());
     let wrong: Result<()> = Err(modio::WRONG_CODE.into());
     w.app.note_sign_in(wrong).unwrap_err();
     assert!(noted(&w.app, &relay).is_empty());
     let offline: Result<()> = Err("mod.io cannot be reached.".into());
     w.app.note_sign_in(offline).unwrap_err();
     assert_eq!(noted(&w.app, &relay), ["problem_met sign_in"]);
-    // Without a key each of these fails before it goes online.
-    if modio::built_in_key().is_none() {
-        assert!(w.app.sync_catalog().is_err());
-        assert!(w.app.request_email_code("someone@example.invalid").is_err());
-        assert!(w.app.exchange_email_code("", "ABCDE").is_err());
-        assert_eq!(
-            noted(&w.app, &relay),
-            [
-                "problem_met catalogue",
-                "problem_met sign_in",
-                "problem_met sign_in"
-            ]
-        );
-    }
+    // The list cannot be reached.
+    assert!(w.app.sync_catalog().is_err());
+    assert_eq!(noted(&w.app, &relay), ["problem_met catalogue"]);
+    published(vec![("catalogue", b"broken".to_vec())]);
+    assert!(w.app.sync_catalog().is_err());
+    assert_eq!(noted(&w.app, &relay), ["problem_met catalogue"]);
+    publish_two_mods(1000);
+    w.app.sync_catalog().unwrap();
+    assert!(noted(&w.app, &relay).is_empty());
 }
 
 #[test]
@@ -322,7 +385,9 @@ fn the_switch_works_during_a_session_and_tells_the_window() {
 fn the_window_reads_the_usage_data_in_camel_case() {
     let (w, _relay) = world_with_a_mod();
     let state = serde_json::to_value(w.app.state()).unwrap();
-    let expected = json!({ "isOn": true, "isNoticeDue": false, "id": "", "formerId": "" });
+    let expected = json!({
+        "isOn": true, "isSending": true, "isNoticeDue": false, "id": "", "formerId": ""
+    });
     assert_eq!(state["usage"], expected);
     let state = serde_json::to_value(world().app.state()).unwrap();
     assert_eq!(state["usage"], Value::Null);

@@ -39,6 +39,9 @@ pub struct Journal {
     pub to: Hashes,
 }
 
+/// Why nothing was changed, if that is the player's doing and no failure.
+pub const STARTED_AGAIN: &str = "The game was started again.";
+
 /// Why SnowMan did not go back.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
@@ -135,7 +138,7 @@ pub fn go_back(
             continue;
         }
         if !(request.is_closed)() {
-            return Err(unchanged("The game was started again.".into()));
+            return Err(unchanged(STARTED_AGAIN.into()));
         }
         store
             .mark_left(&before, request.made_at)

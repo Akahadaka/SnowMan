@@ -1121,8 +1121,7 @@ impl App {
                 self.tell_error(&place.id, failure.message());
                 if let Failure::Unfinished(_) = failure {
                     self.note_recovering(failure.message());
-                } else if self.is_closed(&place.id) {
-                    // Otherwise the game was started again.
+                } else if failure.message() != save_manager::STARTED_AGAIN {
                     self.note_restored(telemetry::Outcome::Failed);
                 }
             }
