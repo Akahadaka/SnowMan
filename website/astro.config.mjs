@@ -28,6 +28,7 @@ export default defineConfig({
             'docs/getting-started',
             'docs/everyday-use',
             'docs/how-the-game-stays-safe',
+            'profiles',
           ],
         },
         {

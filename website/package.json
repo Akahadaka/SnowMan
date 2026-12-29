@@ -2,6 +2,7 @@
   "name": "snowman-website",
   "version": "0.0.0",
   "private": true,
+  "license": "GPL-3.0-only",
   "type": "module",
   "engines": {
     "node": ">=22.23.4"

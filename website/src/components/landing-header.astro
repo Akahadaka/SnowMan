@@ -11,7 +11,10 @@ import { REPOSITORY_URL } from '../site-details.mjs';
     </a>
     <nav aria-label="Main">
       <a href="/docs/">Docs</a>
-      <a href={REPOSITORY_URL}>GitHub</a>
+      <a href="/profiles/">Profiles</a>
+      <a class="github" href={REPOSITORY_URL}>
+        GitHub
+      </a>
     </nav>
     <button type="button" id="theme-switch" aria-label="Dark theme" aria-pressed="false" hidden>
       <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
@@ -116,6 +119,13 @@ import { REPOSITORY_URL } from '../site-details.mjs';
 
   button:hover {
     background: var(--deep);
+  }
+
+  /* No room for all of it on a phone. The button below and the footer lead to GitHub too. */
+  @media (max-width: 440px) {
+    .github {
+      display: none;
+    }
   }
 
   @media (max-width: 400px) {

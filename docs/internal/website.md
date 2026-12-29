@@ -19,7 +19,14 @@ npm run check && npm run build && npm test     # what CI does
 npx firebase-tools@16.0.1 emulators:start --only hosting --project demo-snowman   # from the root: 404s, redirects and search
 ```
 
-After the first release, set `HAS_RELEASE` to `true`. If the address changes, `SITE_URL` is the only place.
+The site says that there is no release yet until GitHub has one: CI asks GitHub and sets `HAS_RELEASE` for the build. To see the
+other state here, build with `HAS_RELEASE=true`. If the address changes, `SITE_URL` is the only place.
+
+## Ready-made profiles
+
+`src/content/docs/profiles.mdx` describes them, and the lists of mods come from the files in `public/profiles/`. When a file
+gets another mod, add its author, page and size to `src/data/starter-profile-mods.json`, and `hasCode` if it has `.dll` or
+`.asi` files. The build stops if one is missing. How the profiles were made is in `research/starter-profiles` of the planning repo.
 
 ## Pictures
 
@@ -42,21 +49,21 @@ After the first release, set `HAS_RELEASE` to `true`. If the address changes, `S
 ## Deploying
 
 `.github/workflows/website.yml` builds and tests every pull request. It also deploys a preview for pull requests from this repository
-and the live site from one branch, once these repository variables exist:
+and the live site from `main`. These repository variables turn it on, and all three are set:
 
 | Variable | Value |
 |---|---|
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | `projects/846637249625/locations/global/workloadIdentityPools/github/providers/snowman` |
 | `GCP_DEPLOY_ACCOUNT` | `website-deploy@snowrunner-mod-manager.iam.gserviceaccount.com` |
-| `WEBSITE_LIVE_BRANCH` | `develop` or `main` |
+| `WEBSITE_LIVE_BRANCH` | `main`, so that the documentation matches the released version |
 
-Setting the variables deploys nothing by itself. Choose **Re-run all jobs** on the latest Website run of the live branch, or push a
-change of the website.
+To deploy the live site without a change: **Actions** > **Website** > **Run workflow**, on `main`. To stop all deploys, delete
+the variables.
 
 GitHub proves to Google which repository a workflow runs in, so no key is stored. The account can only deploy Hosting. Google
 has no role for previews alone, so a workflow on any branch of this repository could also deploy the live site.
 
-This is how the identity is made. **It has not been done yet.**
+This is how the identity was made, on 2026-12-29:
 
 ```powershell
 $env:CLOUDSDK_ACTIVE_CONFIG_NAME = 'nashwalt'

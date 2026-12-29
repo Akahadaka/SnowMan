@@ -10,12 +10,19 @@ description: Install SnowMan, find the game and start it with mods for the first
 
 ## Install SnowMan
 
-Download the file that ends in `-setup.exe` from
-[SnowMan's releases on GitHub](https://github.com/Akahadaka/SnowMan/releases) and run it. If the list is empty, the first
-release is not out yet.
+There are two downloads in [SnowMan's releases on GitHub](https://github.com/Akahadaka/SnowMan/releases). If the list is
+empty, the first release is not out yet.
 
-The installer is not signed, so Windows may warn you about it. It installs SnowMan for everybody on the PC, and asks for
-permission to do that.
+- **Installer** (ends in `-setup.exe`): the best choice for most players. It installs SnowMan for everybody on the PC, and
+  asks for permission to do that. A double click on a `.snowman` file then opens it in SnowMan.
+- **Portable** (ends in `-portable.zip`): nothing to install. Unpack it into a folder that stays where it is, and run
+  `SnowMan.exe`. It needs Microsoft's WebView2, which is part of Windows 11 and on most PCs with Windows 10.
+
+Neither is signed, so Windows may warn you about it.
+
+The portable version keeps your mods and profiles where the installed one does, in `%APPDATA%\com.akahadaka.snowman`, and not
+beside the program. Before you move or delete the program, switch off **Start with Windows** and **Start with the game from
+Epic**, if you use them.
 
 ## First start
 

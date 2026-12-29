@@ -185,6 +185,7 @@ describe('the built site', () => {
         REPOSITORY_URL,
         '/docs/',
         '/docs/how-the-game-stays-safe/',
+        '/profiles/',
       ];
       assert.deepEqual(
         expected.filter((address) => !links.has(address)),
@@ -194,6 +195,10 @@ describe('the built site', () => {
 
     it('says so while there is no release to download', () => {
       assert.equal(/first release/i.test(root.querySelector('main')?.text ?? ''), !HAS_RELEASE);
+    });
+
+    it('names the licence', () => {
+      assert.match(root.querySelector('main').text, /GPL-3\.0/);
     });
 
     it('says that SnowMan is unofficial', () => {
