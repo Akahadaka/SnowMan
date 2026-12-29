@@ -50,6 +50,11 @@ Nothing open. (Steam library folders are scanned since iteration 13.)
   a shared profile an identity and the moment it was shared, both inside the code. If the player already
   has it, offer "Update" first and "Make a new profile" second, show what changes, and warn if the file is
   older than what they have. Codes from before have no identity: offer the profile of the same name.
+  If the player changed the profile since, list those changes and offer both "Match the shared profile" and
+  "Merge". Merging compares three lists: the one last received (so keep it with the profile), the player's
+  and the new one. What only one side changed is taken over, what the sharer removed goes, and the
+  sharer wins where both changed the same mod. The player's own mods go before the shared ones, so that the
+  shared ones win file conflicts. Say after a merge that co-op needs equal mods, and name the extra ones.
   Build on spec 19, which changes the same dialog and import.
   _Raised after Iteration 23._
 
