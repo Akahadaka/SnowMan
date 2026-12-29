@@ -458,11 +458,19 @@ async fn dismiss_save_notice(app: Shared<'_>) -> Result<SavesStatus> {
     background(&app, |a| Ok(a.dismiss_save_notice())).await
 }
 
-/// The notice about usage data is on screen.
+/// The notice about usage data is on the page. It counts once the window is not minimised, which
+/// the page cannot tell: WebView2 calls it visible all the same.
 #[tauri::command]
-async fn usage_notice_shown(app: Shared<'_>) -> Result<()> {
-    background(&app, |a| {
-        a.telemetry.notice_shown();
+async fn usage_notice_shown(app: Shared<'_>, window: tauri::WebviewWindow) -> Result<()> {
+    background(&app, move |a| {
+        while let Ok(is_minimised) = window.is_minimized() {
+            if !is_minimised {
+                a.telemetry.notice_shown();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // Closed without being restored: the next window shows the notice again.
         Ok(())
     })
     .await

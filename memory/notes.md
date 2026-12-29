@@ -70,6 +70,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 26: the app sends to a relay of ours, not to Google. Reason: Google's secret must not be in a program whose code is public.
 - Iteration 26: the switch has a file and a command of its own. Reason: settings are locked during a session, and off always has to work.
 - Iteration 26: a damaged `usage.json` means off. Reason: it may have said so.
+- Iteration 26: WebView2 calls a page visible while its window is minimised, so the program and not the page decides when the notice counts as shown.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.

@@ -1,6 +1,6 @@
 # Spec 26: Usage data
 
-Status: **in progress**. Builds on specs [13](spec-13-snowrunner-mod-manager.md), [14](spec-14-save-manager.md),
+Status: **built, not deployed**. Until the owner has done the steps below, nothing is sent and no notice shows. Open: AC-09. Builds on specs [13](spec-13-snowrunner-mod-manager.md), [14](spec-14-save-manager.md),
 [16](spec-16-two-installations.md) and [24](spec-24-website.md).
 
 ## Goal
@@ -63,7 +63,7 @@ SnowMan unless it is turned off; in later runs, that SnowMan sends it now. It al
 SnowMan that are used and whether they work, the store, the country), that Google Analytics gets it with a random id, and links
 to the privacy page. The word "anonymous" is not used anywhere, nor is "consent" for the app.
 
-It counts as shown once it is on screen in a visible window and no dialog covers it. Screen readers are told that it is there. Messages
+It counts as shown once it is on screen, in a window that is not minimised, and no dialog covers it. Screen readers are told that it is there. Messages
 do not cover its buttons.
 
 If there is an id when **Turn off** is pressed, Settings opens at **Usage data**, where the old id is.
