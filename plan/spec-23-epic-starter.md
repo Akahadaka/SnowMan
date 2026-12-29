@@ -1,6 +1,6 @@
 # Spec 23: SnowMan starts with the game from Epic
 
-Status: **building**. Builds on [spec 14](spec-14-save-manager.md), section 8.
+Status: **built**. AC-08 is open. AC-09 passed on 2026-12-28 up to the title screen: no career was loaded, so the game made no save. Builds on [spec 14](spec-14-save-manager.md), section 8.
 
 ## Goal
 
@@ -65,3 +65,16 @@ Tested with the real Epic game on 2026-12-28 (`starter-dll` in the planning repo
 ## Not in this iteration
 
 - A starter for Steam. Starting mods from Epic's own Play button.
+
+## The test in the real game
+
+Done on 2026-12-28 with the release build, a data folder of its own, and the game started through Epic's launcher. The
+starter was put in and taken out with the switch in Settings. In between, its text was pointed at a small program that
+sets the data folder and starts the same SnowMan, because Epic does not pass that on.
+
+| Step | Result |
+|---|---|
+| Switched on | `version.dll` and `snowman-starter.txt` are in the folder, nothing else |
+| Game started from Epic | Title screen, running for 80 s. SnowMan runs without a visible window |
+| Game closed | SnowMan quit after 16 s. The `CompleteSave` files are unchanged |
+| Switched off | The folder has the same files as before |
