@@ -86,6 +86,8 @@ export interface LibraryMod {
   updateAvailable: boolean;
   /** Where the player got an imported mod: its page on Nexus Mods, if they said so. */
   page?: string;
+  /** The checksum of the imported file. Folders have none, nor do imports by an older SnowMan. */
+  sha256?: string;
 }
 
 /** What importing a file would mean, before it is done. */
@@ -105,8 +107,8 @@ export interface FileByHand {
   name: string;
   /** Its page on Nexus Mods. Without one, only the other player has the file. */
   page: string;
-  /** It has no checksum, so it is only recognised if the player enters its page. */
-  needsPage: boolean;
+  /** Without one, it is only recognised by its page, and without that not at all. */
+  hasChecksum: boolean;
   /** The names of the mods here that come from the same page. */
   here: string[];
 }
@@ -319,8 +321,8 @@ export interface SharedModPreview {
   status: SharedModStatus;
   /** Its page on Nexus Mods, if it has one. */
   page: string;
-  /** It has no checksum, so it is only recognised if the player enters its page. */
-  needsPage: boolean;
+  /** Without one, it is only recognised by its page, and without that not at all. */
+  hasChecksum: boolean;
 }
 
 /** What a profile code holds, before anything is downloaded. */

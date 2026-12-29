@@ -462,6 +462,7 @@ fn a_shared_profile_reports_what_it_cannot_fetch() {
     assert!(result.notes.is_empty() && result.failed.is_empty());
     let missing = FileByHand {
         name: "T".into(),
+        has_checksum: true,
         ..FileByHand::default()
     };
     assert_eq!(result.to_fetch, [missing]);
@@ -590,6 +591,24 @@ fn a_page_is_checked_stored_and_removed() {
 }
 
 #[test]
+fn a_page_that_is_changed_during_an_import_stays() {
+    let w = world();
+    let zip = w.archive("Truck.zip", &[(TRUCK, "<Truck/>")]);
+    let key = w.import_new(&zip, PAGE);
+    let origin = Origin {
+        key: key.clone(),
+        modio_id: 0,
+        ..origin(0, 0)
+    };
+    let fill = |_: &Path, files: &Path| {
+        w.app.set_page(&key, OTHER_PAGE)?;
+        archive::import(Path::new(&zip), files)
+    };
+    w.app.install(&origin, Reach::Update(None), fill).unwrap();
+    assert_eq!(w.library_mod(&key).page, OTHER_PAGE);
+}
+
+#[test]
 fn the_game_does_not_get_to_see_a_page() {
     let w = world();
     w.import_pak("mine", "x");
@@ -671,16 +690,16 @@ fn a_friend_is_told_which_files_to_fetch() {
     let look = |app: &App| -> Vec<(SharedModStatus, String, bool)> {
         let mods = app.inspect_profile(&code).unwrap().mods;
         mods.into_iter()
-            .map(|m| (m.status, m.page, m.needs_page))
+            .map(|m| (m.status, m.page, m.has_checksum))
             .collect()
     };
-    let by_hand = |page: &str, needs_page| (SharedModStatus::ByHand, page.to_string(), needs_page);
+    let by_hand = |page: &str, has| (SharedModStatus::ByHand, page.to_string(), has);
     assert_eq!(
         look(&friend.app),
         [
-            by_hand("", false),
-            by_hand(PAGE, false),
-            by_hand(OTHER_PAGE, true)
+            by_hand("", true),
+            by_hand(PAGE, true),
+            by_hand(OTHER_PAGE, false)
         ]
     );
     let result = friend.app.import_profile(&code, "Too early").unwrap();
@@ -707,7 +726,7 @@ fn a_friend_is_told_which_files_to_fetch() {
     let to_compare = FileByHand {
         name: "Hud".into(),
         page: PAGE.into(),
-        needs_page: false,
+        has_checksum: true,
         here: vec!["Hud".into()],
     };
     assert_eq!(result.to_compare, [to_compare]);
@@ -1074,6 +1093,37 @@ fn says_which_reshade_an_add_on_misses() {
     assert!(bin.join("Hud.addon64").is_file());
     w.app.restore("").unwrap();
     assert!(!bin.join("Hud.addon64").exists() && bin.join("dxgi.dll").exists());
+}
+
+#[test]
+fn the_reshade_that_counts_is_the_one_that_a_session_would_load() {
+    let w = world();
+    let bin = w.dir.path().join("game/Sources/Bin");
+    let hud = w.archive("Hud.zip", &[("Hud.addon64", "code")]);
+    let key = w.import_new(&hud, "");
+    w.app.set_enabled(&key, true).unwrap();
+    // A newer one offers more. It is kept over the older one of a mod.
+    let library = |functions: &[&str], text: &[u8]| write_library(functions, &[], text);
+    let path = w.dir.path().join("Shade.zip");
+    let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+    zip.start_file("dxgi.dll", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&library(&["CreateDXGIFactory", "ReShadeVersion"], ADD_ON))
+        .unwrap();
+    zip.finish().unwrap();
+    let shade = w.import_new(&path.to_string_lossy(), "");
+    w.app.set_enabled(&shade, true).unwrap();
+    assert_eq!(reshade_problem(&w.app), None);
+    let newer = library(
+        &["CreateDXGIFactory", "CreateDXGIFactory2", "ReShadeVersion"],
+        NORMAL,
+    );
+    fs::write(bin.join("dxgi.dll"), &newer).unwrap();
+    let problem = reshade_problem(&w.app).unwrap();
+    assert_eq!(problem.0, ReshadeProblemKind::NormalBuild);
+    w.app.begin_session(true).unwrap();
+    assert_eq!(fs::read(bin.join("dxgi.dll")).unwrap(), newer);
+    w.app.restore("").unwrap();
 }
 
 #[test]

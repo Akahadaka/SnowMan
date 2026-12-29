@@ -1,7 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import type { ImportResult } from './backend.types';
 import { DecodeEntitiesPipe } from './decode-entities.pipe';
-import { describeMissingFile, describeOtherFile, summariseImport } from './files-by-hand';
+import {
+  describeMissingFile,
+  describeOtherFile,
+  isRecognisable,
+  summariseImport,
+} from './files-by-hand';
 import { IconComponent } from './icon.component';
 import { ModalDialogComponent } from './modal-dialog.component';
 import { NexusLinkComponent } from './nexus-link.component';
@@ -41,10 +46,12 @@ import { NexusLinkComponent } from './nexus-link.component';
             </li>
           }
         </ul>
-        <p class="mt-2 text-sm">
-          Keep the code. When you have imported the missing mods, import it again and delete this
-          profile.
-        </p>
+        @if (isCodeNeeded()) {
+          <p class="mt-2 text-sm">
+            Keep the code. When you have imported the missing mods that SnowMan can recognise,
+            import it again and delete this profile.
+          </p>
+        }
       }
       @if (result().toCompare.length) {
         <h3 class="mt-4 font-semibold">Maybe another file</h3>
@@ -111,5 +118,7 @@ export class ImportResultDialogComponent {
 
   protected readonly describeMissingFile = describeMissingFile;
   protected readonly describeOtherFile = describeOtherFile;
+  /** Whether importing the code again would find more mods. */
+  protected readonly isCodeNeeded = computed(() => this.result().toFetch.some(isRecognisable));
   protected readonly summary = computed(() => summariseImport(this.result()));
 }

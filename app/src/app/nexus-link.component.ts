@@ -12,7 +12,7 @@ import { IconComponent } from './icon.component';
       <button
         type="button"
         class="link inline-flex items-center gap-1 text-xs"
-        [attr.aria-label]="'Get ' + (name() | decodeEntities) + ' on Nexus Mods'"
+        [attr.aria-label]="'Get it on Nexus Mods: ' + (name() | decodeEntities)"
         (click)="store.openUrl(page())"
       >
         <app-icon class="size-3" name="external" /> Get it on Nexus Mods

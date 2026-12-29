@@ -399,8 +399,8 @@ pub struct FileByHand {
     pub name: String,
     /// Its page on Nexus Mods. Without one, only the other player has the file.
     pub page: String,
-    /// It has no checksum, so it is only recognised if the player enters its page.
-    pub needs_page: bool,
+    /// Without one, it is only recognised by its page, and without that not at all.
+    pub has_checksum: bool,
     /// The names of the mods here that come from the same page.
     pub here: Vec<String>,
 }
@@ -439,8 +439,8 @@ pub struct SharedModPreview {
     pub status: SharedModStatus,
     /// Its page on Nexus Mods, if it has one.
     pub page: String,
-    /// It has no checksum, so it is only recognised if the player enters its page.
-    pub needs_page: bool,
+    /// Without one, it is only recognised by its page, and without that not at all.
+    pub has_checksum: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

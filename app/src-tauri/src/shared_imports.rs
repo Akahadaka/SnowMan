@@ -70,14 +70,9 @@ pub fn describe_file(
     FileByHand {
         name: wanted.name.clone(),
         page: wanted.page.clone(),
-        needs_page: needs_page(wanted),
+        has_checksum: !wanted.sha256.is_empty(),
         here,
     }
-}
-
-/// Whether only its page can tell that it is here.
-pub fn needs_page(wanted: &SharedMod) -> bool {
-    !wanted.page.is_empty() && wanted.sha256.is_empty()
 }
 
 #[cfg(test)]

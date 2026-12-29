@@ -3,8 +3,17 @@ import { listNames, pluralise } from './display-format';
 
 const NEEDS_PAGE = 'when you import it, or SnowMan cannot recognise it.';
 
+/** Whether SnowMan can tell that an imported file is the shared one. */
+export function isRecognisable({ page, hasChecksum }: { page: string; hasChecksum: boolean }) {
+  return !!page || hasChecksum;
+}
+
 /** What the player can do about a mod that has to be fetched by hand. */
-export function describeMissingFile({ page, needsPage, here }: FileByHand): string {
+export function describeMissingFile(file: FileByHand): string {
+  const { page, hasChecksum, here } = file;
+  if (!isRecognisable(file)) {
+    return 'Ask the other player for the file and import it into this profile. SnowMan cannot recognise it, so set its place and options yourself.';
+  }
   if (!page) {
     return 'Ask the other player for the file.';
   }
@@ -16,7 +25,7 @@ export function describeMissingFile({ page, needsPage, here }: FileByHand): stri
         : 'If that is it, add it to the profile yourself.';
     sentences.push(`You have ${listNames(here)} from the same page. ${advice}`);
   }
-  if (needsPage) {
+  if (!hasChecksum) {
     sentences.push(`Enter its page ${NEEDS_PAGE}`);
   }
   return sentences.join(' ');
@@ -33,17 +42,29 @@ export function describePreparation(mods: readonly SharedModPreview[]): string[]
   if (!missing.length) {
     return [];
   }
-  const have = missing.length > 1 ? 'have' : 'has';
-  const [them, They] = missing.length > 1 ? ['them', 'They are'] : ['it', 'It is'];
-  const lines = [
-    `${pluralise(missing.length, 'mod')} ${have} to be fetched by hand. For the same order and options, get ${them} first with “Import file” on the Installed page, then come back to this code. ${They} also added to the profile that is open now; take ${them} out of it afterwards.`,
-  ];
-  if (missing.some((mod) => !mod.page)) {
+  const lines: string[] = [];
+  const first = missing.filter(isRecognisable);
+  if (first.length) {
+    const have = first.length > 1 ? 'have' : 'has';
+    const [them, They] = first.length > 1 ? ['them', 'They are'] : ['it', 'It is'];
+    lines.push(
+      `${pluralise(first.length, 'mod')} ${have} to be fetched by hand. For the same order and options, get ${them} first with “Import file” on the Installed page, then come back to this code. ${They} also added to the profile that is open now; take ${them} out of it afterwards.`,
+    );
+  }
+  if (first.some((mod) => !mod.page)) {
     lines.push('Ask the other player for the files of mods that have no link.');
   }
-  const unknown = missing.filter((mod) => mod.needsPage).map((mod) => mod.name);
+  const needPage = first.filter((mod) => !mod.hasChecksum).map((mod) => mod.name);
+  if (needPage.length) {
+    lines.push(`Enter the page of ${listNames(needPage)} ${NEEDS_PAGE}`);
+  }
+  const unknown = missing.filter((mod) => !isRecognisable(mod)).map((mod) => mod.name);
   if (unknown.length) {
-    lines.push(`Enter the page of ${listNames(unknown)} ${NEEDS_PAGE}`);
+    const [file, them, place] =
+      unknown.length > 1 ? ['files', 'them', 'their places'] : ['file', 'it', 'its place'];
+    lines.push(
+      `Import ${listNames(unknown)} after this profile, with the ${file} from the other player. SnowMan cannot recognise ${them}, so set ${place} and options yourself.`,
+    );
   }
   return lines;
 }

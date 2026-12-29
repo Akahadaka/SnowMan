@@ -1,6 +1,8 @@
 //! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
 
-use crate::analyse::{is_add_on, ComponentKind, InstallPlan, Strategy, Target, GAME_EDITS};
+use crate::analyse::{
+    is_add_on, ComponentKind, InstallPlan, PlanFile, Strategy, Target, GAME_EDITS,
+};
 use crate::archive;
 use crate::catalog::Catalog;
 use crate::deploy::{self, DeployMod, InUse, JournalGame, Places, Prepared};
@@ -25,7 +27,7 @@ use crate::modio::{self, Credentials};
 use crate::nexus_page;
 use crate::reshade::{self, Build};
 use crate::secrets::{self, Secret};
-use crate::shared_imports::{describe_file, find_matches, needs_page, Match};
+use crate::shared_imports::{describe_file, find_matches, Match};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -520,12 +522,7 @@ impl App {
     fn reshade_problem(&self, library: &Library) -> Option<ReshadeProblem> {
         let folders = game::folders(&library.settings.install_path).ok()?;
         let mut needed_by = Vec::new();
-        // What will lie beside the game's program: its own files, and those of the mods over them.
-        let mut files: BTreeMap<String, PathBuf> = fs::read_dir(&folders.bin)
-            .ok()?
-            .flatten()
-            .map(|f| (f.file_name().to_string_lossy().to_lowercase(), f.path()))
-            .collect();
+        let mut mods = Vec::new();
         for entry in library.active().mods.iter().filter(|m| m.enabled) {
             let Some(item) = library.find(&entry.key, entry.file_id) else {
                 continue;
@@ -538,31 +535,32 @@ impl App {
             let Some(saved) = read_plan(&folder) else {
                 continue;
             };
-            let selected = entry.selected.as_deref();
-            let mut needs_reshade = false;
-            for file in saved
-                .plan
-                .components
+            let (files, base_files) = chosen_files(saved.plan, entry.selected.as_deref());
+            if files
                 .iter()
-                .filter(|c| InstallPlan::is_on(c, selected))
-                .flat_map(|c| &c.files)
+                .any(|f| matches!(&f.target, Target::Game { path } if is_add_on(path)))
             {
-                if let Target::Game { path } = &file.target {
-                    needs_reshade |= is_add_on(path);
-                    files.insert(path.to_lowercase(), folder.join("files").join(&file.source));
-                }
-            }
-            if needs_reshade {
                 needed_by.push(item.name.clone());
             }
+            mods.push(DeployMod {
+                folder: item.folder.clone(),
+                name: item.name.clone(),
+                pinned: entry.pinned,
+                root: folder.join("files"),
+                files,
+                base_files,
+                modio_id: item.modio_id,
+                modio_json: Vec::new(),
+            });
         }
         if needed_by.is_empty() {
             return None;
         }
-        let beside_the_game = files.iter().filter(|(path, _)| !path.contains('/'));
-        let kind = match reshade::loaded_build(
-            beside_the_game.map(|(name, path)| (name.as_str(), path.as_path())),
-        ) {
+        let files = deploy::files_beside_the_game(&mods, &folders.bin);
+        let files = files
+            .iter()
+            .map(|(name, path)| (name.as_str(), path.as_path()));
+        let kind = match reshade::loaded_build(files) {
             Some(Build::AddOn) => return None,
             Some(Build::Normal) => ReshadeProblemKind::NormalBuild,
             None => ReshadeProblemKind::Missing,
@@ -1312,6 +1310,12 @@ impl App {
         ));
         let result = self.edit(|l| {
             let before = Choice::all(l, &origin.key);
+            if item.modio_id <= 0 && item.page.is_empty() {
+                // Read only now, as the player may have changed it during the import.
+                item.page = l
+                    .newest(&origin.key)
+                    .map_or_else(String::new, |m| m.page.clone());
+            }
             l.put_mod(item);
             l.place(&origin.key, origin.file_id, reach)?;
             if !plan.is_complete() && !before.iter().all(|c| c.is_kept(l, &origin.key)) {
@@ -1895,10 +1899,7 @@ impl App {
             thumbnail_url: String::new(),
             profile_url: String::new(),
             tags: Vec::new(),
-            page: old
-                .as_ref()
-                .filter(|_| page.is_empty())
-                .map_or(page, |m| m.page.clone()),
+            page,
             sha256: String::new(),
             record: None,
         };
@@ -2033,7 +2034,7 @@ impl App {
                     pinned: wanted.pinned,
                     enabled: wanted.enabled,
                     page: wanted.page.clone(),
-                    needs_page: needs_page(wanted),
+                    has_checksum: !wanted.sha256.is_empty(),
                 })
                 .collect(),
             name: shared.name,
@@ -2355,29 +2356,19 @@ impl App {
             if plan.strategy == Strategy::Unsupported {
                 continue;
             }
-            let selected = entry.selected.as_deref();
             let modio_id = if item.modio_id > 0 {
                 item.modio_id
             } else {
                 item.local_id
             };
-            let (base, options): (Vec<_>, Vec<_>) = plan
-                .components
-                .into_iter()
-                .filter(|c| InstallPlan::is_on(c, selected))
-                // The edits beside a mod pak can be switched off, but are a base to their own options.
-                .partition(|c| c.kind == ComponentKind::Base || c.id == GAME_EDITS);
+            let (files, base_files) = chosen_files(plan, entry.selected.as_deref());
             mods.push(DeployMod {
                 folder: item.folder.clone(),
                 name: item.name.clone(),
                 pinned: entry.pinned,
                 root,
-                base_files: base.iter().map(|c| c.files.len()).sum(),
-                files: base
-                    .into_iter()
-                    .chain(options)
-                    .flat_map(|c| c.files)
-                    .collect(),
+                files,
+                base_files,
                 modio_id,
                 modio_json: fs::read(folder.join("modio.json"))
                     .unwrap_or_else(|_| game_record(item, modio_id).to_string().into_bytes()),
@@ -3225,6 +3216,19 @@ fn game_version(folders: &GameFolders) -> Result<Option<String>> {
     // A new version of SnowMan may know better, too.
     let snowman = env!("CARGO_PKG_VERSION");
     Ok(content.map(|content| format!("{content}-{snowman}-{PLAN_FORMAT}")))
+}
+
+/// The files that a selection installs, those of the base first, and how many belong to it.
+fn chosen_files(plan: InstallPlan, selected: Option<&[String]>) -> (Vec<PlanFile>, usize) {
+    let (base, options): (Vec<_>, Vec<_>) = plan
+        .components
+        .into_iter()
+        .filter(|c| InstallPlan::is_on(c, selected))
+        // The edits beside a mod pak can be switched off, but are a base to their own options.
+        .partition(|c| c.kind == ComponentKind::Base || c.id == GAME_EDITS);
+    let base_files = base.iter().map(|c| c.files.len()).sum();
+    let files = base.into_iter().chain(options).flat_map(|c| c.files);
+    (files.collect(), base_files)
 }
 
 fn read_plan(folder: &Path) -> Option<SavedPlan> {

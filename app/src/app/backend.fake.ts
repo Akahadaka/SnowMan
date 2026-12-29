@@ -257,7 +257,7 @@ class FakeBackend implements BackendBridge {
           enabled: index !== 5,
           status: statuses[index % statuses.length],
           page: index % 4 === 3 || index === 2 ? `${NEXUS_PAGES}${index + 1}` : '',
-          needsPage: index === 2,
+          hasChecksum: index !== 2 && index !== 6,
         })),
       };
     },
@@ -282,14 +282,14 @@ class FakeBackend implements BackendBridge {
           'Longer Winch: the shared version 1.0 is no longer on mod.io. You have 1.1, not pinned, so playing together may not work.',
         ],
         toFetch: [
-          { name: 'Crew paint', page: '', needsPage: false, here: [] },
-          { name: 'Night Driving', page: `${NEXUS_PAGES}80`, needsPage: true, here: [] },
+          { name: 'Crew paint', page: '', hasChecksum: false, here: [] },
+          { name: 'Night Driving', page: `${NEXUS_PAGES}80`, hasChecksum: false, here: [] },
         ],
         toCompare: [
           {
             name: 'Ultrawide HUD 1.1',
             page: `${NEXUS_PAGES}81`,
-            needsPage: false,
+            hasChecksum: true,
             here: ['Ultrawide HUD 1.0'],
           },
         ],

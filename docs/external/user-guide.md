@@ -103,7 +103,9 @@ Nobody needs a mod.io account for it. SnowMan tells you about the exceptions:
 - Mods that were imported from a file. SnowMan cannot download them. If you entered a mod's page on Nexus
   Mods, the others get a link to it; send the files of the other ones along. It is best to import these
   files before the profile: SnowMan recognises them and gives them the shared order and options. After an
-  import without them, get the files, import the code again and delete the first profile.
+  import without them, get the files, import the code again and delete the first profile. A mod without a
+  page that was imported from a folder, or by an older SnowMan, cannot be recognised: enter its page or
+  import its file again before you share the profile.
 - Mods of yours from the same page as a shared one. SnowMan uses them, but asks you to compare the files.
 - Versions that the author has deleted. SnowMan then takes the newest one.
 - Mods with program code and complete game files stay off until each player turns them on.
