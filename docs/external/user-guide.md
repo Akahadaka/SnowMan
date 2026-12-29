@@ -165,6 +165,10 @@ without a message. SnowMan tells them apart, and says beside **Start modded** if
 Settings that you change in the game stay, also when you import a newer version of the add-on. If you installed ReShade
 yourself, SnowMan leaves its settings alone.
 
+A mod can also change the settings of the game itself, and those stay when you play without it. SnowMan does not put them
+back, as you may have changed them yourself. Luma, for example, saves its **Rendering Resolution** with the game's video
+settings: set it to native before you stop using Luma. A mod's readme usually says so.
+
 ## Logs
 
 **Logs** shows what SnowMan, your mods and the game wrote down, so there is no need to look for the
