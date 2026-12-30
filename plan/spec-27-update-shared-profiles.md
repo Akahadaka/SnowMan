@@ -23,6 +23,7 @@ wrong, an earlier copy of every profile can be brought back.
   profile is called “Default”. One that is known to come from another shared profile is left out.
 - **Codes come from strangers.** An id is letters, digits and `-`, up to 64. A time that cannot be read
   counts as none, and one in the future as now, or every later file would look old.
+- A code with more than 2,000 mods is refused, because what it lists is kept with the profile.
 - Older versions of SnowMan ignore the new fields. A code with neither works as before.
 
 ### What is remembered
@@ -32,7 +33,14 @@ profile got from it. The two differ if a mod with program code was left off, the
 file still has to be fetched. Without the second, those would look like changes that the player made.
 
 `changed_at` is set in one place, whenever the mods of a profile change. It is what tells that a player opens
-an old file of their *own* profile.
+an old file of their *own* profile. Once a friend has shared the profile back, there is a received list too, so
+each profile also remembers when it was shared from here (the last 100 times). A code with one of those times is the
+player's own.
+
+- **A newer code without news is remembered as soon as it is looked at.** Otherwise the next one would be compared with
+  a list that is out of date, and the sharer's changes would look like the player's.
+- **What SnowMan changes by itself is not the player's doing either:** fitting the options to another version, and
+  what a restored copy could not bring back.
 
 ### What the player has changed
 
@@ -40,6 +48,10 @@ Compared by field: on or off, options, and version with pin. Also mods added and
 
 - **A version counts only if it is pinned, or was unpinned.** Unpinned mods move when any other profile is
   updated, which is not a decision about this one.
+- A file that was fetched after the import starts as SnowMan sets it up. Only what differs from that counts.
+- **Another file of a mod that was imported by hand** is listed as a change, and never as the player's. SnowMan cannot
+  fetch it.
+- A mod with neither a checksum nor a page is recognised by its name, but only within the profile in question.
 - What the shared profile has as well by now is no longer a difference, so nothing is asked about it.
 
 ### The dialog
@@ -78,6 +90,8 @@ Three lists: as last received, the player's, and the new one.
 - The mods are fetched one by one into the profile, as in an import. Mods that are to go are only taken out at
   the end. A failed download leaves the version that was there, and is reported.
 - A mod that is there in the right version is not downloaded again.
+- **Until it is done, nothing else can change the mods of that profile** or delete it. That would be lost, or end up in
+  neither list. Only an update of a mod that reaches this profile too goes through.
 - **A mod with program code that the player has turned on stays on.** One that is off is never turned on.
 - Mods imported by hand are found as in spec 19. After fetching the missing ones, the same code is imported again,
   which now completes the profile.
@@ -112,7 +126,8 @@ Three lists: as last received, the player's, and the new one.
 5. An older file is recognised, also for the player's own profile, and is not chosen by default.
 6. A same name alone never makes Update the default.
 7. Program code that is on stays on, and none is turned on.
-8. There is a copy after each update and deletion, and one an hour at most otherwise. Old ones go by the rule.
+8. There is a copy for each update and deletion, and one an hour at most otherwise. Old ones go by the rule.
 9. A restored copy has the same mods, versions, order, options and switches, in a new profile.
 10. A copy's id that names anything outside the folder is refused.
-11. All of it works with the keyboard, and the choices are announced.
+11. A profile that is being updated cannot be changed or deleted from elsewhere.
+12. All of it works with the keyboard, and the choices are announced.

@@ -137,6 +137,9 @@ pub struct Profile {
     /// What it was when it came from another player. Left out of the copy sent to the UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received: Option<Received>,
+    /// When it was shared from here, so that one's own file is recognised. Also left out for the UI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<String>,
     /// Load order: later mods win.
     pub mods: Vec<ProfileMod>,
 }
@@ -522,6 +525,8 @@ pub enum ModChangeKind {
     Options,
     Pinned,
     Unpinned,
+    /// Another file of a mod that was imported by hand, which only the player can get.
+    File,
     /// Of the load order. It belongs to no mod in particular.
     Order,
 }
@@ -570,8 +575,10 @@ pub struct KnownProfile {
     pub is_certain: bool,
     /// The shared one is from before `known_at`.
     pub is_older: bool,
-    /// When the one that was imported last was shared. Without one, when the profile was changed.
+    /// When the one that was imported last was shared, or when the profile was changed.
     pub known_at: String,
+    /// `known_at` is when the profile was changed.
+    pub is_changed_since: bool,
     /// It is known what was imported last, so also what the player has changed since.
     pub has_base: bool,
     pub can_merge: bool,

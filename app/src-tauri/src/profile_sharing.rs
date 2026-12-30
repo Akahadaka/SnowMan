@@ -6,18 +6,21 @@ use crate::deploy;
 use crate::error::{Context, Result};
 use crate::library::{read_profile_code, Library, Reach, SharedMod, SharedOutcome};
 use crate::model::{
-    AppState, CopyReason, FileByHand, ImportFailure, ImportResult, LibraryMod, ProfileCopy,
-    ProfileMod, Received, ReceivedMod, SharedModPreview, SharedModStatus, SharedProfilePreview,
-    UpdateWay,
+    AppState, CopyReason, FileByHand, ImportFailure, ImportResult, LibraryMod, Profile,
+    ProfileCopy, ProfileMod, Received, ReceivedMod, SharedModPreview, SharedModStatus,
+    SharedProfilePreview, UpdateWay,
 };
 use crate::modio;
 use crate::profile_copies::CopiedMod;
-use crate::profile_updates::{describe_known, Comparison};
+use crate::profile_updates::{
+    describe_known, find_known, find_matches_in, receive_same, Comparison,
+};
 use crate::shared_imports::{describe_file, find_matches, Match};
 use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 const MAX_PROFILE_FILE: u64 = 1 << 20;
 
@@ -32,9 +35,61 @@ struct Filling<'a> {
     is_own: bool,
 }
 
+/// Keeps everybody else from changing a profile while it is filled.
+pub(super) struct FillingGuard<'a>(&'a App, String);
+
+impl Drop for FillingGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.filling).remove(&self.1);
+    }
+}
+
+const BEING_FILLED: &str =
+    "SnowMan is still getting the mods of this profile. Wait until that is done.";
+
+/// Whether a profile was changed by more than the update of a mod that it shares with others.
+fn is_disturbed(old: &Profile, new: &Profile) -> bool {
+    let is_same = |(a, b): (&ProfileMod, &ProfileMod)| {
+        let is_updated = a.file_id != b.file_id;
+        a.key == b.key
+            && a.pinned == b.pinned
+            && (is_updated || a.enabled == b.enabled && a.selected == b.selected)
+    };
+    old.mods.len() != new.mods.len() || !old.mods.iter().zip(&new.mods).all(is_same)
+}
+
 impl App {
+    pub(super) fn begin_filling(&self, id: &str) -> Result<FillingGuard<'_>> {
+        let mut filling = lock(&self.filling);
+        if filling.contains_key(id) {
+            return Err(BEING_FILLED.into());
+        }
+        filling.insert(id.into(), thread::current().id());
+        Ok(FillingGuard(self, id.into()))
+    }
+
+    /// Refuses changes to a profile that another thread is filling. They would be lost, or mixed up.
+    pub(super) fn require_undisturbed(&self, old: &Library, new: &Library) -> Result<()> {
+        let filling = lock(&self.filling);
+        for (id, by) in filling.iter() {
+            let Some(old) = old.profile(id).filter(|_| *by != thread::current().id()) else {
+                continue;
+            };
+            if new.profile(id).is_none_or(|new| is_disturbed(old, new)) {
+                return Err(BEING_FILLED.into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn export_profile(&self, id: &str) -> Result<String> {
-        lock(&self.library).export_profile(id)
+        let code = lock(&self.library).export_profile(id)?;
+        // Only for recognising one's own file later, so it must not get in the way.
+        let at = read_profile_code(&code)?.shared_at;
+        if let Err(error) = self.edit(|l| l.note_sent(id, &at)) {
+            self.log(&error);
+        }
+        Ok(code)
     }
 
     pub fn save_profile_file(&self, id: &str, path: &str) -> Result<()> {
@@ -72,8 +127,18 @@ impl App {
     /// Lists what a shared profile holds, and what it would change here. Downloads nothing.
     pub fn inspect_profile(&self, code: &str) -> Result<SharedProfilePreview> {
         let shared = read_profile_code(code)?;
-        let library = lock(&self.library);
-        let matches = find_matches(&shared.mods, &library.mods);
+        let library = lock(&self.library).clone();
+        let known = find_known(&library, &shared);
+        let matches = known.map_or_else(
+            || find_matches(&shared.mods, &library.mods),
+            |(profile, _)| find_matches_in(&library, profile, &shared.mods),
+        );
+        if let Some((id, received)) = receive_same(&library, &shared) {
+            let is_free = !lock(&self.filling).contains_key(&id);
+            if is_free {
+                self.edit(|l| l.finish_import(&id, "", Some(received), &[]).map(|_| ()))?;
+            }
+        }
         let status = |wanted: &SharedMod, found: &Option<Match>| {
             if wanted.id <= 0 {
                 return match found {
@@ -118,6 +183,7 @@ impl App {
         self.require_idle()?;
         let shared = read_profile_code(code)?;
         let profile = self.add_shared_profile(name, &shared.share_id)?;
+        let _filling = self.begin_filling(&profile)?;
         let matches = find_matches(&shared.mods, &lock(&self.library).mods);
         let wanted: Vec<Option<SharedMod>> = shared.mods.iter().cloned().map(Some).collect();
         let (result, got) = self.fill_profile(&Filling {
@@ -164,14 +230,11 @@ impl App {
         self.game()?;
         self.require_idle()?;
         let shared = read_profile_code(code)?;
-        let _busy = self.start(
-            &format!("profile:{id}"),
-            "This profile is being updated already.",
-        )?;
+        let _filling = self.begin_filling(id)?;
         self.copy_profile(id, CopyReason::Update)?;
         let before = lock(&self.library).clone();
         let profile = before.profile(id).ok_or("That profile no longer exists.")?;
-        let matches = find_matches(&shared.mods, &before.mods);
+        let matches = find_matches_in(&before, profile, &shared.mods);
         let comparison = Comparison::new(&before, profile, &shared.mods, &matches);
         let plan = comparison.plan(way, drop);
         let (mut result, got) = self.fill_profile(&Filling {
@@ -186,6 +249,12 @@ impl App {
             Ok(())
         })?;
         self.clean_up();
+        // Merging also moves the player's own mods to the front, which is not worth a word.
+        if comparison.is_order_different() {
+            result
+                .notes
+                .push("The load order is that of the shared profile now.".into());
+        }
         if !plan.kept.is_empty() {
             result.notes.push(format!(
                 "Different from the shared profile, as you wanted: {}. Playing together needs the same mods, so share this profile with the others if you keep it like this.",
@@ -370,19 +439,45 @@ impl App {
         let copy = self.copies.read(copy)?;
         let matches = find_copied(&copy.mods, &lock(&self.library));
         let wanted: Vec<Option<SharedMod>> =
-            copy.mods.into_iter().map(|m| Some(m.shared)).collect();
+            copy.mods.iter().map(|m| Some(m.shared.clone())).collect();
         let profile = self.add_shared_profile(name, &copy.share_id)?;
-        let (result, _) = self.fill_profile(&Filling {
+        let _filling = self.begin_filling(&profile)?;
+        let (result, got) = self.fill_profile(&Filling {
             profile: &profile,
             wanted: &wanted,
             matches: &matches,
             is_own: true,
         })?;
-        self.edit(|l| {
-            l.finish_import(&profile, "", copy.received, &[])
-                .map(|_| ())
-        })?;
+        let mut received = copy.received;
+        for (copied, got) in copy.mods.iter().zip(&got) {
+            follow_restored(&mut received, copied, got.as_ref());
+        }
+        self.edit(|l| l.finish_import(&profile, "", received, &[]).map(|_| ()))?;
         Ok(result)
+    }
+}
+
+/// What could not be restored as it was is not the player's doing, so it is not to look like it when the
+/// next shared profile comes.
+fn follow_restored(received: &mut Option<Received>, copied: &CopiedMod, got: Option<&ProfileMod>) {
+    let mods = received.iter_mut().flat_map(|r| &mut r.mods);
+    let is_it = |m: &&mut ReceivedMod| m.entry.as_ref().is_some_and(|e| e.key == copied.key);
+    let Some(received) = mods.into_iter().find(is_it) else {
+        return;
+    };
+    let (Some(entry), Some(got)) = (&mut received.entry, got) else {
+        received.entry = None;
+        return;
+    };
+    let old = &copied.shared;
+    if (entry.file_id, entry.pinned) == (old.file, old.pinned) {
+        (entry.file_id, entry.pinned) = (got.file_id, got.pinned);
+    }
+    if entry.enabled == old.enabled {
+        entry.enabled = got.enabled;
+    }
+    if entry.selected == old.selected {
+        entry.selected.clone_from(&got.selected);
     }
 }
 

@@ -19,6 +19,10 @@ const MAX_CODE: u64 = 4 << 20;
 /// Mod folders need a number. These lie far above any that mod.io has given out.
 pub const LOCAL_ID_BASE: i64 = 900_000_000;
 const LOCAL_IDS: i64 = 99_999_999;
+/// Codes come from strangers, and what they list is kept with the profile.
+const MAX_SHARED_MODS: usize = 2000;
+/// How many times of sharing a profile are remembered.
+const MAX_SENT: usize = 100;
 const NOT_INSTALLED: &str = "That mod is no longer installed.";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -119,6 +123,7 @@ impl Library {
                 share_id: String::new(),
                 changed_at: String::new(),
                 received: None,
+                sent: Vec::new(),
                 mods: Vec::new(),
             });
         }
@@ -267,6 +272,7 @@ impl Library {
             share_id: String::new(),
             changed_at: String::new(),
             received: None,
+            sent: Vec::new(),
             mods,
         };
         self.active_profile_id.clone_from(&profile.id);
@@ -344,7 +350,9 @@ impl Library {
                     .mods
                     .iter()
                     .find(|m| m.key == key && m.file_id == entry.file_id);
+                let before = entry.clone();
                 carry_over(entry, old.map(|m| &m.plan), &plan);
+                follow(&mut profile.received, &before, entry);
                 entry.file_id = file_id;
             }
             if let Some(pin) = pin.filter(|_| is_target) {
@@ -499,7 +507,9 @@ impl Library {
         for profile in &mut self.profiles {
             for entry in profile.mods.iter_mut() {
                 if same(&entry.key, entry.file_id) {
+                    let before = entry.clone();
                     carry_over(entry, Some(&self.mods[at].plan), &item.plan);
+                    follow(&mut profile.received, &before, entry);
                 }
             }
         }
@@ -572,6 +582,16 @@ impl Library {
                 profile.changed_at = now();
             }
         }
+    }
+
+    /// Remembers when a profile was shared from here.
+    pub fn note_sent(&mut self, id: &str, at: &str) -> Result<()> {
+        let sent = &mut self.profile_mut(id)?.sent;
+        if sent.last().is_none_or(|last| last != at) {
+            sent.push(at.into());
+        }
+        sent.drain(..sent.len().saturating_sub(MAX_SENT));
+        Ok(())
     }
 
     /// Ends the import of a shared profile into one that is here: takes out what it no longer has, and
@@ -703,6 +723,22 @@ fn carry_over(entry: &mut ProfileMod, old: Option<&InstallPlan>, new: &InstallPl
     let newly_risky = new.opt_in && !old.is_some_and(|old| old.opt_in);
     if new.strategy == Strategy::Unsupported || newly_risky {
         entry.enabled = false;
+    }
+}
+
+/// Fitting a mod to another version is not the player's doing, so what was received changes with it.
+fn follow(received: &mut Option<Received>, before: &ProfileMod, after: &ProfileMod) {
+    let entries = received.iter_mut().flat_map(|r| &mut r.mods);
+    for entry in entries.filter_map(|m| m.entry.as_mut()) {
+        if entry.key != before.key {
+            continue;
+        }
+        if entry.enabled == before.enabled {
+            entry.enabled = after.enabled;
+        }
+        if entry.selected == before.selected {
+            entry.selected.clone_from(&after.selected);
+        }
     }
 }
 
@@ -861,6 +897,9 @@ pub fn read_profile_code(code: &str) -> Result<SharedProfile> {
         .read_to_end(&mut json)
         .map_err(|_| bad)?;
     let mut shared: SharedProfile = serde_json::from_slice(&json).map_err(|_| bad)?;
+    if shared.mods.len() > MAX_SHARED_MODS {
+        return Err("This profile lists too many mods.".into());
+    }
     shared.clean();
     Ok(shared)
 }
@@ -1070,6 +1109,52 @@ pub mod tests {
         let mods = read_profile_code(&code).unwrap().mods;
         let names: Vec<&str> = mods.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["own", "last", "own"]);
+    }
+
+    #[test]
+    fn a_shared_profile_has_a_limit() {
+        let one = serde_json::json!({ "id": 0, "name": "x", "enabled": true });
+        let read = |count: usize| {
+            let json = serde_json::json!({ "mods": vec![one.clone(); count] });
+            read_profile_code(&write_profile_code(json.to_string().as_bytes()).unwrap())
+        };
+        assert!(read(MAX_SHARED_MODS).is_ok());
+        assert!(read(MAX_SHARED_MODS + 1).is_err());
+    }
+
+    #[test]
+    fn an_update_from_another_profile_is_no_change_of_the_player() {
+        let (mut l, ids) = three_profiles();
+        let id = &ids[1];
+        let ids_of = |v: &[&str]| -> Vec<String> { v.iter().map(|s| (*s).to_string()).collect() };
+        l.select_profile(id).unwrap();
+        l.set_selection("a", Some(&ids_of(&["x"]))).unwrap();
+        let received = |l: &Library| l.profile(id).unwrap().received.clone().unwrap().mods;
+        let shared = l.describe_mods(l.active()).next().unwrap().1;
+        let entry = l.entry(id, "a").cloned();
+        let base = Received {
+            at: String::new(),
+            mods: vec![crate::model::ReceivedMod { shared, entry }],
+        };
+        l.finish_import(id, "", Some(base), &[]).unwrap();
+        // The next version has a new part, which is on.
+        let mut next = version("a", 5);
+        let mut part = next.plan.components[2].clone();
+        (part.id, part.default_on) = ("new".into(), true);
+        next.plan.components.push(part);
+        l.put_mod(next);
+        l.place("a", 5, Reach::Update(Some(&ids[0]))).unwrap();
+        let now = l.entry(id, "a").unwrap().selected.clone();
+        assert_eq!(now, Some(ids_of(&["x", "new"])));
+        assert_eq!(received(&l)[0].entry.as_ref().unwrap().selected, now);
+        // What the player has chosen differently stays a difference.
+        l.set_selection("a", Some(&ids_of(&["y"]))).unwrap();
+        l.put_mod(version("a", 6));
+        l.place("a", 6, Reach::Update(None)).unwrap();
+        assert_ne!(
+            received(&l)[0].entry.as_ref().unwrap().selected,
+            l.entry(id, "a").unwrap().selected
+        );
     }
 
     #[test]

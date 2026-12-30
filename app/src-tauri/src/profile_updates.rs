@@ -39,6 +39,8 @@ struct Pair<'a> {
     own: Fields,
     /// What the other player has not.
     unchanged: Fields,
+    /// It was imported by hand on both sides, from different files.
+    is_other_file: bool,
 }
 
 impl Pair<'_> {
@@ -97,6 +99,67 @@ pub fn find_known<'a>(library: &'a Library, shared: &SharedProfile) -> Option<(&
         .or_else(|| choose(&by_name).map(|p| (p, false)))
 }
 
+/// As [`find_matches`], for a profile that is here. In that, a mod that can only be told by its name is
+/// the one that the player imported when asked to.
+pub fn find_matches_in(
+    library: &Library,
+    profile: &Profile,
+    shared: &[SharedMod],
+) -> Vec<Option<Match>> {
+    let mut matches = find_matches(shared, &library.mods);
+    let is_nameless = |m: &SharedMod| m.id <= 0 && m.page.is_empty() && m.sha256.is_empty();
+    for at in 0..shared.len() {
+        let wanted = &shared[at];
+        let same = shared.iter().filter(|m| m.id <= 0 && m.name == wanted.name);
+        if matches[at].is_some() || !is_nameless(wanted) || same.count() > 1 {
+            continue;
+        }
+        let mut here = profile
+            .mods
+            .iter()
+            .filter_map(|m| library.find(&m.key, m.file_id))
+            .filter(|m| m.modio_id <= 0 && m.name == wanted.name)
+            .filter(|m| !matches.iter().flatten().any(|found| found.key == m.key));
+        if let (Some(item), None) = (here.next(), here.next()) {
+            let key = item.key.clone();
+            matches[at] = Some(Match {
+                key,
+                // As far as anybody can tell.
+                is_same_file: true,
+            });
+        }
+    }
+    matches
+}
+
+/// What to remember if a shared profile is newer than what was received last, but has nothing new. Later
+/// ones are then compared with it.
+pub fn receive_same(library: &Library, shared: &SharedProfile) -> Option<(String, Received)> {
+    let (profile, is_certain) = find_known(library, shared)?;
+    let is_news = profile
+        .received
+        .as_ref()
+        .is_none_or(|r| r.at < shared.shared_at);
+    let is_own_file = profile.sent.contains(&shared.shared_at);
+    if !is_certain || !is_news || is_own_file || shared.shared_at.is_empty() {
+        return None;
+    }
+    let matches = find_matches_in(library, profile, &shared.mods);
+    let comparison = Comparison::new(library, profile, &shared.mods, &matches);
+    if !comparison.changes().is_empty() {
+        return None;
+    }
+    let remember = |pair: &Pair| ReceivedMod {
+        shared: pair.wanted.clone(),
+        entry: pair.now.map(|(entry, _)| entry.clone()),
+    };
+    let received = Received {
+        at: shared.shared_at.clone(),
+        mods: comparison.pairs.iter().map(remember).collect(),
+    };
+    Some((profile.id.clone(), received))
+}
+
 /// Everything that the player should know before deciding about a shared profile.
 pub fn describe_known(
     library: &Library,
@@ -105,10 +168,10 @@ pub fn describe_known(
 ) -> Option<KnownProfile> {
     let (profile, is_certain) = find_known(library, shared)?;
     let comparison = Comparison::new(library, profile, &shared.mods, matches);
-    let known_at = profile
-        .received
-        .as_ref()
-        .map_or(&profile.changed_at, |r| &r.at);
+    // A file of the player's own is old as soon as the profile was changed after it.
+    let is_own_file = is_certain && profile.sent.contains(&shared.shared_at);
+    let received = profile.received.as_ref().filter(|_| !is_own_file);
+    let known_at = received.map_or(&profile.changed_at, |r| &r.at);
     let is_older =
         !shared.shared_at.is_empty() && !known_at.is_empty() && shared.shared_at < *known_at;
     let own_changes = comparison.own_changes();
@@ -118,6 +181,7 @@ pub fn describe_known(
         is_certain,
         is_older,
         known_at: known_at.clone(),
+        is_changed_since: received.is_none(),
         has_base: comparison.has_base,
         can_merge: own_changes.iter().any(|c| c.is_kept) && !(is_older && comparison.has_base),
         changes: comparison.changes(),
@@ -133,7 +197,7 @@ impl<'a> Comparison<'a> {
         matches: &[Option<Match>],
     ) -> Self {
         let base: &[ReceivedMod] = profile.received.as_ref().map_or(&[], |r| &r.mods);
-        let base_keys = find_keys(base, library);
+        let base_keys = find_keys(base, library, profile);
         let now = |key: &str| {
             let entry = profile.mods.iter().find(|m| m.key == key)?;
             Some((entry, library.find(key, entry.file_id)?))
@@ -146,12 +210,17 @@ impl<'a> Comparison<'a> {
         let pairs: Vec<Pair> = shared
             .iter()
             .zip(&keys)
-            .map(|(wanted, key)| {
+            .zip(matches)
+            .map(|((wanted, key), found)| {
                 let at = (0..base.len()).find(|at| {
                     let is_same_key = key.is_some() && base_keys[*at] == *key;
                     is_same_key || is_same_mod(&base[*at].shared, wanted)
                 });
-                Pair::new(wanted, key.as_deref().and_then(now), at.map(|at| &base[at]))
+                // Another file of it, while the player has none.
+                let at = at.or_else(|| find_by_page(base, shared, wanted));
+                let is_same_file = found.as_ref().is_none_or(|m| m.is_same_file);
+                let now = key.as_deref().and_then(now);
+                Pair::new(wanted, now, at.map(|at| &base[at]), is_same_file)
             })
             .collect();
         let shared_keys: Vec<&str> = keys.iter().flatten().map(String::as_str).collect();
@@ -177,6 +246,10 @@ impl<'a> Comparison<'a> {
             is_order_different,
             is_order_own: is_order_different && !is_same_order(&here, &received),
         }
+    }
+
+    pub fn is_order_different(&self) -> bool {
+        self.is_order_different
     }
 
     /// What would be different afterwards if the profile became the shared one.
@@ -205,6 +278,9 @@ impl<'a> Comparison<'a> {
                     ModChangeKind::Pinned
                 };
                 add(kind, &item.version);
+            }
+            if pair.is_other_file {
+                add(ModChangeKind::File, "");
             }
             if pair.differs.enabled {
                 add(switched(wanted.enabled), &item.version);
@@ -317,20 +393,29 @@ impl<'a> Comparison<'a> {
         way: UpdateWay,
         got: Vec<Option<ProfileMod>>,
     ) -> Received {
-        let remember = |((pair, wanted), got): ((&Pair, &Option<SharedMod>), _)| {
-            let old = pair.base.and_then(|b| b.entry.clone());
-            let entry = match (wanted, got, old) {
-                (None, _, old) => old,
-                (_, Some(got), Some(old)) if way == UpdateWay::Merge => {
-                    Some(put_back(got, old, pair.kept()))
+        let remember =
+            |((pair, wanted), got): ((&Pair, &Option<SharedMod>), Option<ProfileMod>)| {
+                let old = pair.base.and_then(|b| b.entry.clone());
+                let entry = match (wanted, got, old) {
+                    (None, _, old) => old,
+                    (_, Some(got), old) if way == UpdateWay::Merge => {
+                        let shared = pair.wanted;
+                        let old = old.unwrap_or_else(|| ProfileMod {
+                            key: got.key.clone(),
+                            file_id: shared.file,
+                            pinned: shared.pinned,
+                            enabled: shared.enabled,
+                            selected: shared.selected.clone(),
+                        });
+                        Some(put_back(got, old, pair.kept()))
+                    }
+                    (_, got, _) => got,
+                };
+                ReceivedMod {
+                    shared: pair.wanted.clone(),
+                    entry,
                 }
-                (_, got, _) => got,
             };
-            ReceivedMod {
-                shared: pair.wanted.clone(),
-                entry,
-            }
-        };
         Received {
             at: at.into(),
             mods: self
@@ -349,6 +434,7 @@ impl<'a> Pair<'a> {
         wanted: &'a SharedMod,
         now: Option<(&'a ProfileMod, &'a LibraryMod)>,
         base: Option<&'a ReceivedMod>,
+        is_same_file: bool,
     ) -> Self {
         let differs = now.map_or(Fields::default(), |(entry, item)| Fields {
             version: item.modio_id > 0
@@ -375,6 +461,13 @@ impl<'a> Pair<'a> {
                 enabled: entry.enabled != received.enabled,
                 selected: entry.selected != received.selected,
             },
+            // It could not be had, and the player has got it since. Only what is not as it starts is a
+            // choice.
+            (Some((entry, item)), None) if base.is_some() => Fields {
+                version: entry.pinned,
+                enabled: !entry.enabled && starts_enabled(&item.plan),
+                selected: entry.selected.is_some(),
+            },
             _ => Fields::default(),
         };
         let unchanged = base.map_or(Fields::default(), |ReceivedMod { shared, .. }| Fields {
@@ -389,6 +482,9 @@ impl<'a> Pair<'a> {
             differs,
             own,
             unchanged,
+            is_other_file: now.is_some_and(|(_, item)| {
+                !is_same_file && !item.sha256.is_empty() && !wanted.sha256.is_empty()
+            }),
         }
     }
 
@@ -456,9 +552,9 @@ fn key_of(shared: &SharedMod, found: Option<&Match>) -> Option<String> {
 }
 
 /// The keys here of the mods that were received. One that had to be fetched by hand can be here by now.
-fn find_keys(base: &[ReceivedMod], library: &Library) -> Vec<Option<String>> {
+fn find_keys(base: &[ReceivedMod], library: &Library, profile: &Profile) -> Vec<Option<String>> {
     let shared: Vec<SharedMod> = base.iter().map(|b| b.shared.clone()).collect();
-    let matches = find_matches(&shared, &library.mods);
+    let matches = find_matches_in(library, profile, &shared);
     base.iter()
         .zip(&matches)
         .map(|(b, found)| match &b.entry {
@@ -477,6 +573,15 @@ fn is_same_mod(a: &SharedMod, b: &SharedMod) -> bool {
     } else {
         a.sha256 == b.sha256
     }
+}
+
+/// The received mod from the same page, if that leaves no doubt.
+fn find_by_page(base: &[ReceivedMod], shared: &[SharedMod], wanted: &SharedMod) -> Option<usize> {
+    let is_same = |m: &SharedMod| m.id <= 0 && !m.page.is_empty() && m.page == wanted.page;
+    let mut found = (0..base.len()).filter(|at| is_same(&base[*at].shared));
+    let at = found.next()?;
+    let is_only_one = found.next().is_none() && shared.iter().filter(|m| is_same(m)).count() == 1;
+    (wanted.id <= 0 && is_only_one).then_some(at)
 }
 
 /// Whether what is in both lists is in the same order there.
@@ -545,6 +650,7 @@ mod tests {
                 created_at: String::new(),
                 share_id: String::new(),
                 changed_at: String::new(),
+                sent: Vec::new(),
                 received: received.map(|mods| Received {
                     at: "2026-12-01T00:00:00Z".into(),
                     mods,
@@ -588,7 +694,7 @@ mod tests {
     }
 
     fn compare(library: &Library, wanted: &[SharedMod]) -> Outcome {
-        let matches = find_matches(wanted, &library.mods);
+        let matches = find_matches_in(library, &library.profiles[0], wanted);
         let comparison = Comparison::new(library, &library.profiles[0], wanted, &matches);
         let changes = comparison.changes();
         let own = comparison.own_changes();
@@ -846,6 +952,144 @@ mod tests {
         assert!(!look(&own, "2026-11-30T00:00:00Z").is_older);
         own.profiles[0].changed_at = "2026-12-01T00:00:00Z".into();
         let old = look(&own, "2026-11-30T00:00:00Z");
-        assert!(old.is_older && !old.has_base && old.can_merge);
+        assert!(old.is_older && !old.has_base && old.can_merge && old.is_changed_since);
+
+        // The same with a received list: the file is newer than that, but older than the changes.
+        let mut both = received;
+        both.profiles[0].changed_at = "2026-12-05T00:00:00Z".into();
+        both.profiles[0].sent = vec!["2026-12-03T00:00:00Z".into()];
+        let old = look(&both, "2026-12-03T00:00:00Z");
+        assert!(old.is_older && old.is_changed_since);
+        assert_eq!(old.known_at, "2026-12-05T00:00:00Z");
+        let others = look(&both, "2026-12-04T00:00:00Z");
+        assert!(!others.is_older && !others.is_changed_since);
+    }
+
+    /// A mod that was imported by hand, here and in a shared profile.
+    fn by_hand(name: &str, sha256: &str, page: &str) -> (LibraryMod, SharedMod) {
+        let item = LibraryMod {
+            name: name.into(),
+            sha256: sha256.into(),
+            page: page.into(),
+            file_id: 0,
+            ..item(name, 0, Strategy::PakOverlay, &[("x", "g"), ("y", "g")])
+        };
+        let shared = SharedMod {
+            name: name.into(),
+            file: 0,
+            sha256: sha256.into(),
+            page: page.into(),
+            ..shared(0)
+        };
+        (item, shared)
+    }
+
+    fn hand_entry(name: &str) -> ProfileMod {
+        ProfileMod {
+            key: name.into(),
+            file_id: 0,
+            ..entry(1)
+        }
+    }
+
+    #[test]
+    fn another_file_of_a_mod_imported_by_hand_is_a_difference() {
+        let (here, old) = by_hand("hud", "1", "P");
+        let (_, new) = by_hand("hud", "2", "P");
+        let base = ReceivedMod {
+            shared: old.clone(),
+            entry: Some(hand_entry("hud")),
+        };
+        let mut library = library(vec![hand_entry("hud")], Some(vec![base]));
+        library.mods.push(here);
+        assert!(compare(&library, &[old]).changes.is_empty());
+        let outcome = compare(&library, std::slice::from_ref(&new));
+        assert_eq!(outcome.changes, ["hud File"]);
+        assert!(outcome.own.is_empty());
+
+        // Taken out by the player, also if it is uninstalled and the other one has a newer file.
+        library.profiles[0].mods.clear();
+        library.mods.pop();
+        let outcome = compare(&library, &[new]);
+        assert_eq!(outcome.own, ["hud Removed"]);
+        assert_eq!(outcome.merged.wanted, [None]);
+    }
+
+    #[test]
+    fn a_mod_that_was_fetched_later_can_be_changed_too() {
+        let (here, wanted) = by_hand("hud", "1", "");
+        let wanted = SharedMod {
+            selected: Some(vec!["x".into()]),
+            ..wanted
+        };
+        let base = ReceivedMod {
+            shared: wanted.clone(),
+            entry: None,
+        };
+        let mut library = library(vec![hand_entry("hud")], Some(vec![base]));
+        library.mods.push(here);
+        let outcome = compare(&library, std::slice::from_ref(&wanted));
+        assert_eq!(outcome.changes, ["hud Options"]);
+        assert!(outcome.own.is_empty(), "as it starts, nobody chose that");
+
+        library.profiles[0].mods[0].enabled = false;
+        library.profiles[0].mods[0].selected = Some(vec!["y".into()]);
+        let own = ["hud SwitchedOff", "hud Options"];
+        assert_eq!(compare(&library, std::slice::from_ref(&wanted)).own, own);
+        let next = {
+            let shared = [wanted.clone()];
+            let matches = find_matches_in(&library, &library.profiles[0], &shared);
+            let comparison = Comparison::new(&library, &library.profiles[0], &shared, &matches);
+            let plan = comparison.plan(UpdateWay::Merge, &[]);
+            let got = vec![Some(library.profiles[0].mods[0].clone())];
+            comparison.received("2026-12-02T00:00:00Z", &plan, UpdateWay::Merge, got)
+        };
+        library.profiles[0].received = Some(next);
+        assert_eq!(compare(&library, &[wanted]).own, own, "and stays one");
+    }
+
+    #[test]
+    fn a_mod_without_checksum_and_page_is_told_by_its_name_in_the_profile() {
+        let (here, wanted) = by_hand("folder", "", "");
+        let base = ReceivedMod {
+            shared: wanted.clone(),
+            entry: None,
+        };
+        let mut library = library(vec![hand_entry("folder")], Some(vec![base]));
+        library.mods.push(here);
+        let outcome = compare(&library, std::slice::from_ref(&wanted));
+        assert!(outcome.changes.is_empty() && outcome.own.is_empty());
+        assert_eq!(compare(&library, &[]).merged.gone, ["folder"]);
+        let twice = [wanted.clone(), wanted];
+        let matches = find_matches_in(&library, &library.profiles[0], &twice);
+        assert_eq!(matches, [None, None]);
+        library.profiles[0].mods.clear();
+        let matches = find_matches_in(&library, &library.profiles[0], &twice[..1]);
+        assert_eq!(matches, [None], "only in the profile");
+    }
+
+    #[test]
+    fn a_newer_code_without_news_is_the_next_base() {
+        let mut library = library(vec![entry(1), entry(5)], Some(received(&[1, 2])));
+        let code = |at: &str, mods: Vec<SharedMod>| SharedProfile {
+            name: String::new(),
+            share_id: "own".into(),
+            shared_at: at.into(),
+            mods,
+        };
+        let same = || vec![shared(1), shared(5)];
+        let new = "2026-12-02T00:00:00Z";
+        assert!(receive_same(&library, &code("2026-11-01T00:00:00Z", same())).is_none());
+        assert!(receive_same(&library, &code("", same())).is_none());
+        assert!(receive_same(&library, &code(new, vec![shared(1)])).is_none());
+        let (id, next) = receive_same(&library, &code(new, same())).unwrap();
+        assert_eq!((id.as_str(), next.at.as_str()), ("own", new));
+        library.profiles[0].received = Some(next);
+        // What the other player does now is theirs alone.
+        let outcome = compare(&library, &[shared(1), shared(2)]);
+        assert!(outcome.own.is_empty(), "{:?}", outcome.own);
+        library.profiles[0].received = None;
+        library.profiles[0].sent = vec![new.into()];
+        assert!(receive_same(&library, &code(new, same())).is_none());
     }
 }

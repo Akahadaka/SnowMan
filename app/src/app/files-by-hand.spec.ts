@@ -110,6 +110,7 @@ describe('summariseImport', () => {
     expect(summariseImport(result({ failed: [{ name: 'A', error: '' }] }))).toBe(
       '0 mods succeeded, 1 failed.',
     );
+    expect(summariseImport(result({ notes: ['Order'] }))).toBe('No mods had to be changed.');
     expect(summariseImport(result({ removed: ['A'] }))).toBe('0 mods succeeded, 1 taken out.');
     expect(summariseImport(result({ installed: ['A'], toFetch: [file(), file()] }))).toBe(
       '1 mod succeeded, 2 are left to fetch by hand.',

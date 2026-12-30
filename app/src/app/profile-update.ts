@@ -20,9 +20,11 @@ const CHANGES: Readonly<Record<Exclude<ModChangeKind, 'version' | 'order'>, stri
   options: 'other options',
   pinned: 'pinned to its version',
   unpinned: 'no longer pinned',
+  file: 'another file, which you have to fetch yourself',
 };
 
 const OWN_CHANGES: Readonly<Record<Exclude<ModChangeKind, 'order'>, string>> = {
+  file: 'you have another file',
   added: 'only you have it',
   removed: 'you took it out',
   version: 'you chose another version',
@@ -49,7 +51,11 @@ export function listWays(known: KnownProfile | null): WayOption[] {
       ways.push({
         way: 'merge',
         label: `Merge both in “${known.name}”`,
-        hint: 'Takes what is new and keeps your own changes. Playing together may not work until the others have the same mods.',
+        hint: `${
+          known.hasBase
+            ? 'Takes what is new and keeps your own changes.'
+            : 'Keeps the mods that only you have. For all others, the shared versions, order and options count.'
+        } Playing together may not work until the others have the same mods.`,
       });
     }
   }
@@ -86,9 +92,9 @@ export function describeKnown(
   }
   if (known.isOlder) {
     const [shared, own] = formatBoth(sharedAt, known.knownAt);
-    const since = known.hasBase
-      ? `yours was shared on ${own}`
-      : `you have changed yours since, on ${own}`;
+    const since = known.isChangedSince
+      ? `you have changed yours since, on ${own}`
+      : `yours was shared on ${own}`;
     const which = known.isCertain
       ? `This is an old version of ${name}.`
       : `You have a profile with the same name, ${name}, and this one is older.`;
@@ -101,7 +107,7 @@ export function describeKnown(
     };
   }
   // Without both times, nobody knows whether it is newer. The same time means the same file.
-  const isNewer = known.hasBase && !!known.knownAt && sharedAt > known.knownAt;
+  const isNewer = !known.isChangedSince && !!known.knownAt && sharedAt > known.knownAt;
   return {
     text: isNewer
       ? `This is a newer ${name}, shared on ${DAY.format(new Date(sharedAt))}.`

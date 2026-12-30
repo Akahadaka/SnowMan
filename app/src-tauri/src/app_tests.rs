@@ -3846,3 +3846,125 @@ fn a_deleted_profile_comes_back_as_it_was() {
     assert!(w.app.restore_profile("../state", "No").is_err());
     w.select(&first);
 }
+
+#[test]
+fn a_profile_that_is_being_filled_is_left_alone() {
+    let (host, friend, theirs, own) = a_shared_crew();
+    let _filling = friend.app.begin_filling(&own).unwrap();
+    // From another thread, as every command runs in one of its own.
+    std::thread::scope(|scope| {
+        let others = scope.spawn(|| {
+            let app = &friend.app;
+            assert!(app.set_enabled("modio-8", false).is_err());
+            assert!(app.remove_mod("modio-8", true).is_err());
+            assert!(app.edit(|l| l.move_mod("modio-8", 0)).is_err());
+            assert!(app.delete_profile(&own).is_err());
+            let code = host.app.export_profile(&theirs).unwrap();
+            let update = app.update_profile(&code, &own, UpdateWay::Match, &[]);
+            assert!(update.is_err());
+            // The rest goes on, also an update that reaches this profile.
+            let other = friend.add_profile("Other");
+            friend.install_version(2, Reach::Update(Some(&other)));
+            app.edit(|l| l.rename_profile(&own, "Renamed")).unwrap();
+        });
+        others.join().unwrap();
+    });
+    assert_eq!(friend.version_in(&own), (2, false));
+    friend
+        .app
+        .edit(|l| l.remove_from_profile(&own, "modio-8"))
+        .unwrap();
+}
+
+#[test]
+fn an_old_file_of_ones_own_is_recognised_after_an_import_too() {
+    let (host, _friend, theirs, _own) = a_shared_crew();
+    let received = crate::model::Received {
+        at: "2026-01-01T00:00:00Z".into(),
+        mods: Vec::new(),
+    };
+    host.app
+        .edit(|l| {
+            l.finish_import(&theirs, "", Some(received), &[])
+                .map(|_| ())
+        })
+        .unwrap();
+    let code = host.app.export_profile(&theirs).unwrap();
+    assert!(!host.known(&code).is_older);
+    host.app.remove_mod("modio-8", false).unwrap();
+    host.app
+        .edit(|l| {
+            let profile = l.profiles.iter_mut().find(|p| p.id == theirs).unwrap();
+            profile.changed_at = "2999-01-01T00:00:00Z".into();
+            Ok(())
+        })
+        .unwrap();
+    let known = host.known(&code);
+    assert!(known.is_older && known.is_changed_since);
+    assert!(host.app.state().profiles.iter().all(|p| p.sent.is_empty()));
+}
+
+#[test]
+fn looking_at_a_newer_code_without_news_remembers_it() {
+    let (host, friend, theirs, own) = a_shared_crew();
+    let set_received_at = |at: &str| {
+        friend
+            .app
+            .edit(|l| {
+                let profile = l.profiles.iter_mut().find(|p| p.id == own).unwrap();
+                profile.received.as_mut().unwrap().at = at.into();
+                Ok(())
+            })
+            .unwrap();
+    };
+    set_received_at("2026-01-01T00:00:00Z");
+    let code = host.app.export_profile(&theirs).unwrap();
+    assert!(friend.known(&code).changes.is_empty());
+    let received = lock(&friend.app.library)
+        .profile(&own)
+        .unwrap()
+        .received
+        .clone();
+    assert!(received.unwrap().at.as_str() > "2026-01-01T00:00:00Z");
+}
+
+#[test]
+fn an_update_of_the_order_alone_says_so() {
+    let (host, friend, theirs, own) = a_shared_crew();
+    host.app.edit(|l| l.move_mod("modio-8", 0)).unwrap();
+    let code = host.app.export_profile(&theirs).unwrap();
+    assert_eq!(friend.known(&code).changes.len(), 1);
+    let result = friend
+        .app
+        .update_profile(&code, &own, UpdateWay::Match, &[])
+        .unwrap();
+    assert!(result.installed.is_empty());
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(friend.mods_in(&own), entries(&[(8, 1, true), (7, 1, true)]));
+}
+
+#[test]
+fn what_could_not_be_restored_was_not_taken_out_by_the_player() {
+    let (host, friend) = (world(), world());
+    let hud = |w: &World| w.archive("Hud.zip", &MILD_AND_WILD);
+    let truck = |w: &World| w.archive("Truck.zip", &MILD_AND_WILD[..1]);
+    host.import_new(&hud(&host), "");
+    host.import_new(&truck(&host), "");
+    let gone = friend.import_new(&hud(&friend), "");
+    friend.import_new(&truck(&friend), "");
+    let code = host
+        .app
+        .export_profile(&host.app.state().active_profile_id)
+        .unwrap();
+    friend.app.import_profile(&code, "Crew").unwrap();
+    let own = friend.app.state().active_profile_id;
+    friend.app.delete_profile(&own).unwrap();
+    let copy = friend.app.list_profile_copies().remove(0);
+    friend.app.remove_mod(&gone, true).unwrap();
+    let result = friend.app.restore_profile(&copy.id, "Crew").unwrap();
+    assert_eq!(result.failed.len(), 1);
+    let known = friend.known(&code);
+    assert!(known.is_certain && known.has_base);
+    assert_eq!(known.changes.len(), 1);
+    assert!(known.own_changes.is_empty());
+}

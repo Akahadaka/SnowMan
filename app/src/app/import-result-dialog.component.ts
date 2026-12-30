@@ -49,7 +49,8 @@ import { NexusLinkComponent } from './nexus-link.component';
         @if (isCodeNeeded()) {
           <p class="mt-2 text-sm">
             Keep the code. When you have imported the missing mods that SnowMan can recognise,
-            import it again to update this profile.
+            import it again. If SnowMan does not offer to update this profile, make a new one and
+            delete this one.
           </p>
         }
       }

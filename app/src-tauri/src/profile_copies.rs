@@ -144,14 +144,14 @@ impl ProfileCopies {
         }
         let names = self.names();
         for profile in changed {
+            let own = Name::new(micros, &profile.id);
             // Filling a new profile is many small changes, none of which is worth a copy.
             let created = DateTime::parse_from_rfc3339(&profile.created_at);
-            let created = created.map_or(0, |at| at.timestamp());
-            let own = Name::new(micros, &profile.id);
-            let last = names.iter().find(|n| n.profile == own.profile);
-            let last = last.map_or(0, Name::seconds).max(created);
-            // One from the future, because the clock was put back, must not stop the copies.
-            if (0..PAUSE).contains(&(own.seconds() - last)) {
+            let created = created.ok().map(|at| at.timestamp());
+            // Times in the future, from before the clock was put back, say nothing.
+            let copied = names.iter().filter(|n| n.profile == own.profile);
+            let mut times = copied.map(Name::seconds).chain(created);
+            if times.any(|at| (0..PAUSE).contains(&(own.seconds() - at))) {
                 continue;
             }
             self.add_at(old, profile, CopyReason::Change, micros)?;
@@ -274,8 +274,12 @@ mod tests {
         copies.add_before_at(&new, &old, now + HOUR).unwrap();
         assert_eq!(copies.list().len(), 2);
         // The clock was put back.
-        copies.add_before_at(&old, &new, now - HOUR).unwrap();
+        copies.add_before_at(&old, &new, now - 2 * HOUR).unwrap();
         assert_eq!(copies.list().len(), 3);
+        copies
+            .add_before_at(&new, &old, now - 2 * HOUR + 60_000_000)
+            .unwrap();
+        assert_eq!(copies.list().len(), 3, "the pause counts then too");
     }
 
     #[test]

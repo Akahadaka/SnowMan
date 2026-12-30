@@ -701,6 +701,7 @@ class FakeBackend implements BackendBridge {
       isCertain: true,
       isOlder: false,
       knownAt: new Date(Date.now() - 5 * 86_400_000).toISOString(),
+      isChangedSince: !hasBase,
       hasBase,
       canMerge: true,
       changes: [

@@ -31,6 +31,7 @@ const known = (patch: Partial<KnownProfile> = {}): KnownProfile => ({
   isCertain: true,
   isOlder: false,
   knownAt: '2026-12-20T10:00:00Z',
+  isChangedSince: false,
   hasBase: true,
   canMerge: false,
   changes: [change()],
@@ -61,6 +62,12 @@ describe('the ways to import a shared profile', () => {
     const overruled = known({ ownChanges: [own({ isKept: false })] });
     expect(ways(overruled)).toEqual(['match', 'new']);
     expect(listWays(overruled)[0].label).toBe('Make “Crew” match the shared profile');
+  });
+
+  it('does not promise to keep more than it can tell', () => {
+    const hint = (hasBase: boolean) => listWays(known({ canMerge: true, hasBase }))[1].hint;
+    expect(hint(true)).toContain('keeps your own changes');
+    expect(hint(false)).toContain('Keeps the mods that only you have.');
   });
 
   it('chooses nothing that could be a mistake', () => {
@@ -100,7 +107,7 @@ describe('describeKnown', () => {
       isWarning: true,
     });
     expect(
-      describeKnown(known({ isOlder: true, hasBase: false }), '2026-12-10T12:00:00Z').text,
+      describeKnown(known({ isOlder: true, isChangedSince: true }), '2026-12-10T12:00:00Z').text,
     ).toBe(
       'This is an old version of “Crew”. It was shared on 10 December 2026, and you have changed yours since, on 20 December 2026.',
     );
@@ -124,6 +131,7 @@ describe('describing changes', () => {
     expect(say({ kind: 'version', from: '', to: '1.0' })).toBe('Winch: another version, 1.0');
     expect(say({ kind: 'switchedOn' })).toBe('Winch: switched on');
     expect(say({ kind: 'options' })).toBe('Winch: other options');
+    expect(say({ kind: 'file' })).toBe('Winch: another file, which you have to fetch yourself');
     expect(say({ kind: 'order', name: '' })).toBe('Another load order');
     expect(say({ name: 'Mud &amp; Snow' })).toBe('Mud & Snow: added');
   });

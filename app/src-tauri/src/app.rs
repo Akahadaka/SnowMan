@@ -30,12 +30,13 @@ use crate::secrets::{self, Secret};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 #[path = "profile_sharing.rs"]
@@ -172,6 +173,8 @@ pub struct App {
     opened_profile: Mutex<Option<PathBuf>>,
     saves: Saves,
     copies: ProfileCopies,
+    /// The profiles that are being filled with shared mods, and by which thread.
+    filling: Mutex<HashMap<String, ThreadId>>,
     emit: Emit,
 }
 
@@ -329,6 +332,7 @@ impl App {
             opened_profile: Mutex::default(),
             saves: Saves::open(&data),
             copies: ProfileCopies::open(&data),
+            filling: Mutex::default(),
             data,
             documents,
             secret_service,
@@ -486,6 +490,7 @@ impl App {
         let mut profiles = library.profiles.clone();
         for profile in &mut profiles {
             profile.received = None;
+            profile.sent.clear();
         }
         let mut mods = library.mods.clone();
         for item in &mut mods {
@@ -600,6 +605,7 @@ impl App {
             let mut library = lock(&self.library);
             let mut next = library.clone();
             change(&mut next)?;
+            self.require_undisturbed(&library, &next)?;
             next.refresh_settings();
             next.note_changes(&library);
             if let Err(error) = self.copies.add_before(&library, &next) {

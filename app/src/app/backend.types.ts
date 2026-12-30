@@ -339,7 +339,10 @@ export interface SharedProfilePreview {
   mods: SharedModPreview[];
 }
 
-/** `order` is the load order, which belongs to no mod in particular. */
+/**
+ * `order` is the load order, which belongs to no mod in particular. `file`: another file of a mod that
+ * was imported by hand, which only the player can get.
+ */
 export type ModChangeKind =
   | 'added'
   | 'removed'
@@ -349,6 +352,7 @@ export type ModChangeKind =
   | 'options'
   | 'pinned'
   | 'unpinned'
+  | 'file'
   | 'order';
 
 /** What becoming the shared profile would change about a mod. */
@@ -378,8 +382,10 @@ export interface KnownProfile {
   isCertain: boolean;
   /** The shared one is from before `knownAt`. */
   isOlder: boolean;
-  /** When the one that was imported last was shared. Without one, when the profile was changed. */
+  /** When the one that was imported last was shared, or when the profile was changed. */
   knownAt: string;
+  /** `knownAt` is when the profile was changed. */
+  isChangedSince: boolean;
   /** It is known what was imported last, so also what the player has changed since. */
   hasBase: boolean;
   canMerge: boolean;

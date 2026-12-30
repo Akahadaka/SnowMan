@@ -36,8 +36,14 @@ export function describeOtherFile({ name, here }: FileByHand): string {
   return `The profile uses your ${listNames(here)} for ${listNames([name])}. Both come from the same page, but they may be different files or versions. Compare them.`;
 }
 
-/** What to do before a shared profile is imported, so that all of its mods are there. */
-export function describePreparation(mods: readonly SharedModPreview[]): string[] {
+/**
+ * What to do before a shared profile is imported, so that all of its mods are there. An imported file
+ * also goes to the profile that is open. That is right if `isForOpenProfile`.
+ */
+export function describePreparation(
+  mods: readonly SharedModPreview[],
+  isForOpenProfile = false,
+): string[] {
   const missing = mods.filter((mod) => mod.status === 'byHand');
   if (!missing.length) {
     return [];
@@ -48,7 +54,11 @@ export function describePreparation(mods: readonly SharedModPreview[]): string[]
     const have = first.length > 1 ? 'have' : 'has';
     const [them, They] = first.length > 1 ? ['them', 'They are'] : ['it', 'It is'];
     lines.push(
-      `${pluralise(first.length, 'mod')} ${have} to be fetched by hand. For the same order and options, get ${them} first with “Import file” on the Installed page, then come back to this code. ${They} also added to the profile that is open now; take ${them} out of it afterwards.`,
+      `${pluralise(first.length, 'mod')} ${have} to be fetched by hand. For the same order and options, get ${them} first with “Import file” on the Installed page, then come back to this code.${
+        isForOpenProfile
+          ? ''
+          : ` ${They} also added to the profile that is open now; take ${them} out of it afterwards.`
+      }`,
     );
   }
   if (first.some((mod) => !mod.page)) {
@@ -73,7 +83,7 @@ export function summariseImport(result: ImportResult): string {
   const { installed, leftOff, failed, toFetch, removed } = result;
   const succeeded = installed.length + leftOff.length;
   if (!succeeded && !failed.length && !toFetch.length && !removed.length) {
-    return 'There was nothing to do.';
+    return result.notes.length ? 'No mods had to be changed.' : 'There was nothing to do.';
   }
   const parts = [`${pluralise(succeeded, 'mod')} succeeded`];
   if (failed.length) {

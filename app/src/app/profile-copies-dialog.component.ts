@@ -56,7 +56,8 @@ const REASONS: Readonly<Record<CopyReason, string>> = {
             </li>
           } @empty {
             <li class="py-2.5 text-sm">
-              There are none yet. The first one is made when you change a profile.
+              There are none yet. The first one is made when you change a profile that is at least
+              an hour old, or before you update or delete one.
             </li>
           }
         </ul>

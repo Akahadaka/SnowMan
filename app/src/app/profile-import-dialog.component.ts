@@ -50,6 +50,7 @@ export class ProfileImportDialogComponent {
   private isDestroyed = false;
   /** A name that the user typed is not replaced by one from a code. */
   private isNameTyped = false;
+  private wasImporting = false;
 
   protected readonly statusLabels = STATUS_LABELS;
   protected readonly code = signal('');
@@ -73,7 +74,11 @@ export class ProfileImportDialogComponent {
   protected readonly describeChange = describeChange;
   protected readonly describeOwnChange = describeOwnChange;
   protected readonly explainOwnChange = explainOwnChange;
-  protected readonly preparation = computed(() => describePreparation(this.preview()?.mods ?? []));
+  protected readonly preparation = computed(() => {
+    const isUpdate = this.way() === 'match' || this.way() === 'merge';
+    const isOpen = this.known()?.id === this.store.state()?.activeProfileId;
+    return describePreparation(this.preview()?.mods ?? [], isUpdate && isOpen);
+  });
   protected readonly summary = computed(() => {
     const mods = this.preview()?.mods ?? [];
     const details = STATUS_ORDER.map((status) => ({
@@ -88,6 +93,14 @@ export class ProfileImportDialogComponent {
 
   constructor() {
     inject(DestroyRef).onDestroy(() => (this.isDestroyed = true));
+    // What was compared while mods were still arriving is out of date once they are here.
+    effect(() => {
+      const isImporting = this.isImporting();
+      if (this.wasImporting && !isImporting) {
+        untracked(() => void this.inspect(this.code()));
+      }
+      this.wasImporting = isImporting;
+    });
     // Another file can be opened from Explorer while this is on screen.
     effect(() => {
       const code = this.store.importRequest();

@@ -128,6 +128,9 @@ profile was renamed, and shows what will change. You can then:
   with you, so share the result with them.
 - **Make a new profile** and leave the one you have alone.
 
+If a mod that you imported from a file has another file in the shared profile, SnowMan says so, but you have to fetch it
+yourself. While a profile is being updated, you cannot change its mods.
+
 SnowMan warns you if the file is older than what you have. A profile that you imported before this was
 possible, or that only has the same name, can be updated too. Look at the list of changes first: SnowMan cannot tell then
 which of the differences are yours.
