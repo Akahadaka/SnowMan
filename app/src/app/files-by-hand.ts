@@ -69,14 +69,18 @@ export function describePreparation(mods: readonly SharedModPreview[]): string[]
   return lines;
 }
 
-export function summariseImport({ installed, leftOff, failed, toFetch }: ImportResult): string {
+export function summariseImport(result: ImportResult): string {
+  const { installed, leftOff, failed, toFetch, removed } = result;
   const succeeded = installed.length + leftOff.length;
-  if (!succeeded && !failed.length && !toFetch.length) {
+  if (!succeeded && !failed.length && !toFetch.length && !removed.length) {
     return 'There was nothing to do.';
   }
   const parts = [`${pluralise(succeeded, 'mod')} succeeded`];
   if (failed.length) {
     parts.push(`${failed.length} failed`);
+  }
+  if (removed.length) {
+    parts.push(`${removed.length} taken out`);
   }
   if (toFetch.length) {
     parts.push(`${toFetch.length} ${toFetch.length > 1 ? 'are' : 'is'} left to fetch by hand`);

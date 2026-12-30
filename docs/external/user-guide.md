@@ -30,6 +30,8 @@ profile, install mods, click **Start modded**. Your game folder goes back to nor
 | Undo a disaster in the game | **Saves** > find the last good save > **Go back to this save**, then quit the game |
 | Play together with the same mods | **Manage profiles** > **Share**. Send the code or the file to the others |
 | Use a profile that you were sent | Open the `.snowman` file, or **Manage profiles** > **Import** and paste the code |
+| Get the newest version of a shared profile | Open the newer file or code in the same way, and choose **Update** |
+| Get a profile back | **Manage profiles** > **Earlier copies** > **Restore**. This makes a new profile |
 
 You can close SnowMan's window while you play. SnowMan goes on without it, restores the game when the game closes,
 and then quits. Open SnowMan again to get the window back. If SnowMan or the PC stops in the middle, open SnowMan
@@ -103,16 +105,42 @@ Nobody needs a mod.io account for it. SnowMan tells you about the exceptions:
 - Mods that were imported from a file. SnowMan cannot download them. If you entered a mod's page on Nexus
   Mods, the others get a link to it; send the files of the other ones along. It is best to import these
   files before the profile: SnowMan recognises them and gives them the shared order and options. After an
-  import without them, get the files, import the code again and delete the first profile. A mod without a
+  import without them, get the files, then import the code again and update the profile. A mod without a
   page that was imported from a folder, or by an older SnowMan, cannot be recognised: enter its page or
   import its file again before you share the profile.
 - Mods of yours from the same page as a shared one. SnowMan uses them, but asks you to compare the files.
 - Versions that the author has deleted. SnowMan then takes the newest one.
 - Mods with program code and complete game files stay off until each player turns them on.
 
-Importing makes a new profile and leaves your others as they are. Mods that were pinned in the shared
+The first import makes a new profile and leaves your others as they are. Mods that were pinned in the shared
 profile are pinned in yours too. The rest changes when you update, so pin what has to stay the same
 before you share, or share the profile again after updating.
+
+### A newer version of a shared profile
+
+When somebody has changed the profile, they share it again. SnowMan recognises it, also if the file or the
+profile was renamed, and shows what will change. You can then:
+
+- **Update** it, or **make it match the shared profile** if you have changed something yourself. You then have
+  exactly what the others have, which is best for playing together.
+- **Merge** both. This takes what is new and keeps your own changes. Where you and the other player have changed the
+  same thing, theirs counts. Your own mods load before the shared ones. The others need the same mods to play
+  with you, so share the result with them.
+- **Make a new profile** and leave the one you have alone.
+
+SnowMan warns you if the file is older than what you have. A profile that you imported before this was
+possible, or that only has the same name, can be updated too. Look at the list of changes first: SnowMan cannot tell then
+which of the differences are yours.
+
+### Earlier copies
+
+SnowMan copies a profile before it is updated from a shared one or deleted, and otherwise before a change, once
+an hour at most. **Earlier copies** on the Profiles page lists them. The newest 10 of each profile stay, and
+before that the last one of each day for 60 days.
+
+A copy holds the list of mods with their versions, order and options, not the mods themselves. Restoring it
+downloads what is missing. A mod that you imported from a file and have uninstalled since has to be imported
+again.
 
 ## Versions
 

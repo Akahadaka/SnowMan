@@ -17,7 +17,16 @@ import { describePreparation } from './files-by-hand';
 import { IconComponent } from './icon.component';
 import { ModalDialogComponent } from './modal-dialog.component';
 import { NexusLinkComponent } from './nexus-link.component';
-import { suggestCopyName } from './profile-names';
+import { suggestUnusedName } from './profile-names';
+import {
+  chooseWay,
+  describeChange,
+  describeKnown,
+  describeOwnChange,
+  explainOwnChange,
+  listWays,
+  type ImportWay,
+} from './profile-update';
 
 const STATUS_LABELS: Readonly<Record<SharedModStatus, string>> = {
   installed: 'Already installed',
@@ -27,7 +36,7 @@ const STATUS_LABELS: Readonly<Record<SharedModStatus, string>> = {
 };
 const STATUS_ORDER: SharedModStatus[] = ['download', 'installed', 'samePage', 'byHand'];
 
-/** Shows what a shared profile holds, then downloads it. `AppStateStore.openImport` opens it. */
+/** Shows what a shared profile holds, then downloads it into a new profile or the one it is of. `AppStateStore.openImport` opens it. */
 @Component({
   selector: 'app-profile-import-dialog',
   imports: [DecodeEntitiesPipe, IconComponent, ModalDialogComponent, NexusLinkComponent],
@@ -47,7 +56,23 @@ export class ProfileImportDialogComponent {
   protected readonly name = signal('');
   protected readonly preview = signal<SharedProfilePreview | null>(null);
   protected readonly problem = signal('');
-  protected readonly isImporting = computed(() => this.store.isPending('import_profile'));
+  protected readonly isImporting = computed(
+    () => this.store.isPending('import_profile') || this.store.isPending('update_profile'),
+  );
+  /** The profile here that it can update. */
+  protected readonly known = computed(() => this.preview()?.known ?? null);
+  protected readonly ways = computed(() => listWays(this.known()));
+  /** Null while the player still has to choose. */
+  protected readonly way = signal<ImportWay | null>(null);
+  protected readonly relation = computed(() => {
+    const preview = this.preview();
+    return preview?.known ? describeKnown(preview.known, preview.sharedAt) : null;
+  });
+  /** The keys of own mods that a merge takes out. */
+  protected readonly dropped = signal<ReadonlySet<string>>(new Set());
+  protected readonly describeChange = describeChange;
+  protected readonly describeOwnChange = describeOwnChange;
+  protected readonly explainOwnChange = explainOwnChange;
   protected readonly preparation = computed(() => describePreparation(this.preview()?.mods ?? []));
   protected readonly summary = computed(() => {
     const mods = this.preview()?.mods ?? [];
@@ -95,9 +120,24 @@ export class ProfileImportDialogComponent {
       return;
     }
     this.preview.set(answer);
+    this.way.set(chooseWay(answer.known));
+    this.dropped.set(new Set());
     if (!this.isNameTyped) {
-      this.name.set(this.findUnusedName(answer.name));
+      const names = this.store.state()?.profiles.map((profile) => profile.name) ?? [];
+      this.name.set(suggestUnusedName(answer.name, names));
     }
+  }
+
+  protected keep(key: string, isKept: boolean): void {
+    this.dropped.update((keys) => {
+      const next = new Set(keys);
+      if (isKept) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
   }
 
   protected async openFile(): Promise<void> {
@@ -110,20 +150,28 @@ export class ProfileImportDialogComponent {
 
   protected async submit(event: Event): Promise<void> {
     event.preventDefault();
-    const name = this.name().trim();
-    if (!name || !this.preview() || this.isImporting()) {
+    const code = this.code();
+    const start = this.prepareImport(code.trim());
+    if (!start || !this.preview() || this.isImporting()) {
       return;
     }
-    const code = this.code();
-    const isDone = await this.store.importProfile(code.trim(), name);
+    const isDone = await start();
     // Another profile can have been opened in the meantime. It has to stay on screen.
     if (isDone && !this.isDestroyed && code === this.code()) {
       this.store.closeImport();
     }
   }
 
-  private findUnusedName(name: string): string {
-    const names = this.store.state()?.profiles.map((profile) => profile.name) ?? [];
-    return names.includes(name) ? suggestCopyName(name, names) : name;
+  /** Null if something is still missing. */
+  private prepareImport(code: string): (() => Promise<boolean>) | null {
+    const way = this.way();
+    if (way === 'new') {
+      const name = this.name().trim();
+      return name ? () => this.store.importProfile(code, name) : null;
+    }
+    const known = this.known();
+    return way && known
+      ? () => this.store.updateProfile(code, known.id, way, [...this.dropped()])
+      : null;
   }
 }

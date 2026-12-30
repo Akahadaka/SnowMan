@@ -10,6 +10,11 @@ export function suggestCopyName(name: string, existingNames: readonly string[]):
   return `${stem} (${number})`;
 }
 
+/** The name itself, or that of a copy if a profile has it already. */
+export function suggestUnusedName(name: string, existingNames: readonly string[]): string {
+  return existingNames.includes(name) ? suggestCopyName(name, existingNames) : name;
+}
+
 /**
  * A file name for a shared profile, without the characters that Windows refuses. The day, in a form
  * that sorts, shows everybody which file is the latest.

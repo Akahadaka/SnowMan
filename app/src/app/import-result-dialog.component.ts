@@ -49,7 +49,7 @@ import { NexusLinkComponent } from './nexus-link.component';
         @if (isCodeNeeded()) {
           <p class="mt-2 text-sm">
             Keep the code. When you have imported the missing mods that SnowMan can recognise,
-            import it again and delete this profile.
+            import it again to update this profile.
           </p>
         }
       }
@@ -88,6 +88,17 @@ import { NexusLinkComponent } from './nexus-link.component';
           @for (name of result().leftOff; track $index) {
             <li class="flex items-start gap-2 text-sm">
               <app-icon class="mt-0.5 text-warning" name="alert" />
+              <span class="min-w-0 break-words">{{ name | decodeEntities }}</span>
+            </li>
+          }
+        </ul>
+      }
+      @if (result().removed.length) {
+        <h3 class="mt-4 font-semibold">Taken out of the profile</h3>
+        <ul class="mt-1 grid gap-1">
+          @for (name of result().removed; track $index) {
+            <li class="flex items-start gap-2 text-sm">
+              <app-icon class="mt-0.5" name="trash" />
               <span class="min-w-0 break-words">{{ name | decodeEntities }}</span>
             </li>
           }

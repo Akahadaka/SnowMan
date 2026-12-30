@@ -27,19 +27,112 @@
     }
 
     @if (preview(); as shared) {
-      <label class="form-control">
-        <span class="label label-text">Name of the new profile</span>
-        <input
-          #nameField
-          type="text"
-          class="input input-bordered w-full"
-          maxlength="60"
-          required
-          [readOnly]="isImporting()"
-          [value]="name()"
-          (input)="typeName(nameField.value)"
-        />
-      </label>
+      @if (relation(); as relation) {
+        <p class="flex items-start gap-2 text-sm" role="status">
+          <app-icon
+            class="mt-0.5"
+            [class.text-warning]="relation.isWarning"
+            [name]="relation.isWarning ? 'alert' : 'info'"
+          />
+          <span class="min-w-0 break-words" [class.font-semibold]="relation.isWarning">
+            {{ relation.text }}
+          </span>
+        </p>
+        <fieldset class="grid grid-cols-[minmax(0,1fr)] gap-2" [disabled]="isImporting()">
+          <legend class="mb-1 text-sm font-semibold">What do you want to do?</legend>
+          @for (option of ways(); track option.way) {
+            <label class="flex cursor-pointer items-start gap-3">
+              <input
+                type="radio"
+                name="import-way"
+                class="radio radio-primary radio-sm mt-0.5"
+                required
+                [value]="option.way"
+                [checked]="way() === option.way"
+                (change)="way.set(option.way)"
+              />
+              <span class="min-w-0">
+                <span class="block break-words text-sm font-medium">{{ option.label }}</span>
+                <span class="block text-xs text-base-content/80">{{ option.hint }}</span>
+              </span>
+            </label>
+          }
+        </fieldset>
+      }
+      @if (way() === 'new') {
+        <label class="form-control">
+          <span class="label label-text">Name of the new profile</span>
+          <input
+            #nameField
+            type="text"
+            class="input input-bordered w-full"
+            maxlength="60"
+            required
+            [readOnly]="isImporting()"
+            [value]="name()"
+            (input)="typeName(nameField.value)"
+          />
+        </label>
+      } @else if (known(); as known) {
+        @if (known.ownChanges.length) {
+          <section aria-labelledby="own-changes">
+            <h3 id="own-changes" class="text-sm font-semibold">
+              {{ known.hasBase ? 'What you have changed' : 'Mods that only you have' }}
+            </h3>
+            @if (!known.hasBase && way() === 'merge') {
+              <p class="text-sm">
+                You added them, or the other player took them out. Untick what should go.
+              </p>
+            }
+            <ul
+              class="mt-1 grid max-h-40 grid-cols-[minmax(0,1fr)] gap-1 overflow-y-auto rounded border border-base-300 p-2 text-sm"
+              tabindex="0"
+              aria-labelledby="own-changes"
+            >
+              @for (change of known.ownChanges; track $index) {
+                <li class="flex flex-wrap items-baseline gap-x-2">
+                  @if (!known.hasBase && way() === 'merge') {
+                    <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                      <input
+                        #keepBox
+                        type="checkbox"
+                        class="checkbox checkbox-primary checkbox-xs"
+                        [disabled]="isImporting()"
+                        [checked]="!dropped().has(change.key)"
+                        (change)="keep(change.key, keepBox.checked)"
+                      />
+                      <span class="min-w-0 break-words">{{ change.name | decodeEntities }}</span>
+                    </label>
+                  } @else {
+                    <span class="min-w-0 flex-1 break-words">{{ describeOwnChange(change) }}</span>
+                    <span class="shrink-0 text-xs">{{ explainOwnChange(change, way()) }}</span>
+                  }
+                </li>
+              }
+            </ul>
+          </section>
+        }
+        @if (known.changes.length) {
+          <section aria-labelledby="shared-changes">
+            <h3 id="shared-changes" class="text-sm font-semibold">
+              How the shared profile differs from “{{ known.name }}”
+            </h3>
+            <ul
+              class="mt-1 grid max-h-40 grid-cols-[minmax(0,1fr)] gap-1 overflow-y-auto rounded border border-base-300 p-2 text-sm"
+              tabindex="0"
+              aria-labelledby="shared-changes"
+            >
+              @for (change of known.changes; track $index) {
+                <li class="break-words">{{ describeChange(change) }}</li>
+              }
+            </ul>
+          </section>
+          <p class="text-sm">
+            SnowMan keeps a copy of “{{ known.name }}” as it is now. You can restore it with
+            “Earlier copies” on the Profiles page.
+          </p>
+        }
+      }
       @for (line of preparation(); track line) {
         <p class="text-sm">{{ line }}</p>
       }
@@ -71,9 +164,11 @@
           }
         </ul>
       </section>
-      <p class="text-sm">
-        This makes a new profile. Your other profiles keep the versions they have.
-      </p>
+      @if (!relation()) {
+        <p class="text-sm">
+          This makes a new profile. Your other profiles keep the versions they have.
+        </p>
+      }
     }
 
     @if (isImporting()) {
@@ -93,9 +188,9 @@
       type="submit"
       form="profile-import-form"
       class="btn btn-primary btn-sm"
-      [disabled]="!preview() || isImporting() || store.isLocked()"
+      [disabled]="!preview() || !way() || isImporting() || store.isLocked()"
     >
-      Import
+      {{ way() === 'match' || way() === 'merge' ? 'Update' : 'Import' }}
     </button>
   </ng-container>
 </app-modal-dialog>

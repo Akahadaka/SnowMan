@@ -19,7 +19,9 @@ import type {
   Installation,
   LibraryMod,
   ModVersion,
+  KnownProfile,
   Profile,
+  ProfileCopy,
   Session,
   SharedModStatus,
   TaskProgress,
@@ -56,6 +58,7 @@ const NOTHING_DONE: ImportResult = {
   notes: [],
   toFetch: [],
   toCompare: [],
+  removed: [],
 };
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -67,7 +70,8 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * `setup` (game not found), `empty` (nothing installed, no catalogue, no credentials),
  * `broken` (the game folder is wrong), `running` (a modded session is open), `unrestored` (the last
  * session's files could not be put back), `update` or `updating` (Steam has or installs an update of
- * the game), `shared` (started by opening a shared profile), `two` (Steam and Epic, Steam in use),
+ * the game), `shared` (started by opening a newer version of the active profile, which was changed
+ * here), `back` (the same, but the profile is the player's own, shared back), `two` (Steam and Epic, Steam in use),
  * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
  * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored),
  * `recovering` (SnowMan was interrupted while it went back to a save), `stuck` (the same, but it
@@ -102,8 +106,10 @@ class FakeBackend implements BackendBridge {
   private readonly logs: FakeLogs;
   private readonly saves: FakeSaves;
   private readonly listeners = new Map<string, Set<(payload: never) => void>>();
+  /** Newest first. */
+  private readonly copies: { copy: ProfileCopy; mods: Profile['mods'] }[] = [];
 
-  constructor(scenario: string) {
+  constructor(private readonly scenario: string) {
     this.state = createFakeState(scenario);
     this.logs = new FakeLogs(scenario);
     this.saves = new FakeSaves(
@@ -112,7 +118,7 @@ class FakeBackend implements BackendBridge {
       (status) => this.emit('saves-changed', status),
     );
     this.catalog = scenario === 'empty' ? [] : createFakeCatalog();
-    this.openedProfile = scenario === 'shared' ? SHARED_CODE : null;
+    this.openedProfile = scenario === 'shared' || scenario === 'back' ? SHARED_CODE : null;
     this.syncedAt = scenario === 'empty' ? 0 : Math.floor(Date.now() / 1000) - 7300;
   }
 
@@ -226,6 +232,7 @@ class FakeBackend implements BackendBridge {
       if (this.state.profiles.length === 1) {
         throw 'You need at least one profile.';
       }
+      this.copyProfile(this.findProfile(id), 'delete');
       const profiles = this.state.profiles.filter((profile) => profile.id !== id);
       this.patch({
         profiles,
@@ -250,6 +257,8 @@ class FakeBackend implements BackendBridge {
       const statuses: SharedModStatus[] = ['installed', 'download', 'byHand', 'samePage'];
       return {
         name: 'Alaska crew',
+        sharedAt: new Date(Date.now() - 3_600_000).toISOString(),
+        known: this.findKnown(),
         mods: this.catalog.slice(0, 9).map((mod, index) => ({
           name: mod.name,
           version: mod.version,
@@ -293,6 +302,41 @@ class FakeBackend implements BackendBridge {
             here: ['Ultrawide HUD 1.0'],
           },
         ],
+        removed: [],
+      };
+    },
+    update_profile: async ({ id, way, drop }): Promise<ImportResult> => {
+      const profile = this.findProfile(id);
+      this.copyProfile(profile, 'update');
+      await wait(900);
+      const [first, ...rest] = profile.mods;
+      const isGone = way === 'match' || drop.includes(first?.key);
+      this.patchProfile(id, { mods: isGone ? rest : profile.mods });
+      const name = this.state.library.find((mod) => mod.key === first?.key)?.name ?? '';
+      return {
+        ...NOTHING_DONE,
+        installed: this.state.library.slice(1, 3).map((mod) => mod.name),
+        removed: isGone && name ? [name] : [],
+        notes: isGone
+          ? []
+          : [
+              `Different from the shared profile, as you wanted: ${name}. Playing together needs the same mods, so share this profile with the others if you keep it like this.`,
+            ],
+      };
+    },
+    list_profile_copies: () => this.copies.map(({ copy }) => copy),
+    restore_profile: async ({ copy: id, name }): Promise<ImportResult> => {
+      const found = this.copies.find(({ copy }) => copy.id === id);
+      if (!found) {
+        throw 'This copy no longer exists.';
+      }
+      await wait(900);
+      this.addProfile(name, structuredClone(found.mods));
+      return {
+        ...NOTHING_DONE,
+        installed: this.state.library
+          .filter((mod) => found.mods.some((entry) => entry.key === mod.key))
+          .map((mod) => mod.name),
       };
     },
 
@@ -631,6 +675,51 @@ class FakeBackend implements BackendBridge {
       gameReady: !!game?.isFound,
       gameProblem: game && !game.isFound ? `initial.pak was not found in ${game.installPath}.` : '',
     });
+  }
+
+  private copyProfile({ name, mods }: Profile, reason: ProfileCopy['reason']): void {
+    if (mods.length) {
+      const madeAt = Math.floor(Date.now() / 1000);
+      const copy = { id: crypto.randomUUID(), name, madeAt, reason, modCount: mods.length };
+      this.copies.unshift({ copy, mods: structuredClone(mods) });
+    }
+  }
+
+  /** The profile that the shared one belongs to, in the scenarios about that. */
+  private findKnown(): KnownProfile | null {
+    if (this.scenario !== 'shared' && this.scenario !== 'back') {
+      return null;
+    }
+    const { id, name, mods } = this.findProfile(this.state.activeProfileId);
+    const hasBase = this.scenario === 'shared';
+    const [own, updated, off] = mods.map(
+      ({ key }) => this.state.library.find((mod) => mod.key === key)?.name ?? key,
+    );
+    return {
+      id,
+      name,
+      isCertain: true,
+      isOlder: false,
+      knownAt: new Date(Date.now() - 5 * 86_400_000).toISOString(),
+      hasBase,
+      canMerge: true,
+      changes: [
+        { name: 'Frozen Trails', kind: 'added', from: '', to: '2.1' },
+        { name: updated, kind: 'version', from: '1.0', to: '1.1' },
+        { name: off, kind: 'switchedOn', from: '', to: '' },
+        { name: own, kind: 'removed', from: '1.0', to: '' },
+        { name: '', kind: 'order', from: '', to: '' },
+      ],
+      ownChanges: [
+        { key: mods[0]?.key ?? '', name: own, kind: 'added', isKept: true },
+        ...(hasBase
+          ? ([
+              { key: '', name: off, kind: 'switchedOff', isKept: true },
+              { key: '', name: updated, kind: 'options', isKept: false },
+            ] as const)
+          : []),
+      ],
+    };
   }
 
   private findProfile(id: string): Profile {

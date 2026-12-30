@@ -8,6 +8,9 @@
     </p>
   </div>
   <div class="flex flex-wrap gap-2">
+    <button type="button" class="btn btn-ghost btn-sm" (click)="isShowingCopies.set(true)">
+      <app-icon name="history" /> Earlier copies
+    </button>
     <button
       type="button"
       class="btn btn-outline btn-sm"
@@ -98,10 +101,14 @@
   </ul>
   <p class="mt-4 text-sm text-base-content/70">
     Playing together? Pin the mods that must stay at one version, share your profile, and let the
-    others import it. Everyone then has the same mods, versions, load order and options.
+    others import it. Everyone then has the same mods, versions, load order and options. When you
+    change it, share it again: importing it updates the profile they have.
   </p>
 </div>
 
 @if (shared(); as profile) {
   <app-profile-share-dialog [profile]="profile" (closed)="shared.set(null)" />
+}
+@if (isShowingCopies()) {
+  <app-profile-copies-dialog (closed)="isShowingCopies.set(false)" />
 }
