@@ -21,6 +21,8 @@ mod option_notes;
 mod pak;
 mod pe;
 mod profile_config;
+mod profile_copies;
+mod profile_updates;
 mod proxy_loaders;
 mod reshade;
 mod save_folder;
@@ -37,8 +39,8 @@ use error::{Context, Result};
 use game::{Computer, Start};
 use model::{
     AppState, AutoStart, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportInspection,
-    ImportResult, LogFile, LogText, ModDetails, ModVersions, SaveList, SavesStatus, Settings,
-    SharedProfilePreview, StoreId,
+    ImportResult, LogFile, LogText, ModDetails, ModVersions, ProfileCopy, SaveList, SavesStatus,
+    Settings, SharedProfilePreview, StoreId, UpdateWay,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -154,6 +156,29 @@ async fn import_profile(app: Shared<'_>, code: String, name: String) -> Result<I
 #[tauri::command]
 async fn save_profile_file(app: Shared<'_>, id: String, path: String) -> Result<()> {
     background(&app, move |a| a.save_profile_file(&id, &path)).await
+}
+
+/// Updates a profile from a shared one. `drop` are the keys of own mods that a merge should not keep.
+#[tauri::command]
+async fn update_profile(
+    app: Shared<'_>,
+    code: String,
+    id: String,
+    way: UpdateWay,
+    drop: Vec<String>,
+) -> Result<ImportResult> {
+    background(&app, move |a| a.update_profile(&code, &id, way, &drop)).await
+}
+
+#[tauri::command]
+async fn list_profile_copies(app: Shared<'_>) -> Result<Vec<ProfileCopy>> {
+    background(&app, |a| Ok(a.list_profile_copies())).await
+}
+
+/// Makes a new profile from an earlier copy.
+#[tauri::command]
+async fn restore_profile(app: Shared<'_>, copy: String, name: String) -> Result<ImportResult> {
+    background(&app, move |a| a.restore_profile(&copy, &name)).await
 }
 
 /// Returns the code in a profile file.
@@ -755,6 +780,9 @@ pub fn run() {
             select_profile,
             export_profile,
             import_profile,
+            update_profile,
+            list_profile_copies,
+            restore_profile,
             save_profile_file,
             read_profile_file,
             take_opened_profile,

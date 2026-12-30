@@ -1,6 +1,7 @@
 //! Types shared with the UI. Keep in step with `src/app/backend.types.ts`.
 
 use crate::analyse::InstallPlan;
+use crate::library::SharedMod;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,8 +128,44 @@ pub struct Profile {
     pub id: String,
     pub name: String,
     pub created_at: String,
+    /// The id under which it is shared, if it came from another player. See [`Profile::share_id`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub share_id: String,
+    /// When its mods were last changed. Empty if that is not known.
+    #[serde(default)]
+    pub changed_at: String,
+    /// What it was when it came from another player. Left out of the copy sent to the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<Received>,
     /// Load order: later mods win.
     pub mods: Vec<ProfileMod>,
+}
+
+impl Profile {
+    /// The id under which it is shared. A profile that was made here is shared under its own.
+    pub fn share_id(&self) -> &str {
+        if self.share_id.is_empty() {
+            &self.id
+        } else {
+            &self.share_id
+        }
+    }
+}
+
+/// A shared profile as it was when it was imported last. It tells the player's changes from those of
+/// the other player.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Received {
+    /// When it was shared. Empty if that is not known.
+    pub at: String,
+    pub mods: Vec<ReceivedMod>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReceivedMod {
+    pub shared: SharedMod,
+    /// What the profile here got for it, which can differ. None if it could not be had.
+    pub entry: Option<ProfileMod>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -389,6 +426,8 @@ pub struct ImportResult {
     pub to_fetch: Vec<FileByHand>,
     /// Mods that are used because they come from the same page. They can be another file.
     pub to_compare: Vec<FileByHand>,
+    /// Taken out of the profile, because the shared one no longer has them.
+    pub removed: Vec<String>,
 }
 
 /// An imported mod of another player.
@@ -472,10 +511,114 @@ pub struct LogText {
     pub is_truncated: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModChangeKind {
+    Added,
+    Removed,
+    Version,
+    SwitchedOn,
+    SwitchedOff,
+    Options,
+    Pinned,
+    Unpinned,
+    /// Of the load order. It belongs to no mod in particular.
+    Order,
+}
+
+/// What becoming the shared profile would change about a mod.
+#[derive(Clone, Debug, Serialize)]
+pub struct ModChange {
+    pub name: String,
+    pub kind: ModChangeKind,
+    /// The version here. Empty if it has none, or the mod is not in the profile.
+    pub from: String,
+    /// The shared version.
+    pub to: String,
+}
+
+impl ModChange {
+    pub fn order() -> Self {
+        Self {
+            name: String::new(),
+            kind: ModChangeKind::Order,
+            from: String::new(),
+            to: String::new(),
+        }
+    }
+}
+
+/// What the player has changed, and the shared profile has not.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnChange {
+    /// Of a mod that only the player has. Empty for the others.
+    pub key: String,
+    pub name: String,
+    pub kind: ModChangeKind,
+    /// Merging keeps it. Otherwise the other player has changed the same.
+    pub is_kept: bool,
+}
+
+/// The profile here that a shared one can update.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownProfile {
+    pub id: String,
+    pub name: String,
+    /// Otherwise it only has the same name.
+    pub is_certain: bool,
+    /// The shared one is from before `known_at`.
+    pub is_older: bool,
+    /// When the one that was imported last was shared. Without one, when the profile was changed.
+    pub known_at: String,
+    /// It is known what was imported last, so also what the player has changed since.
+    pub has_base: bool,
+    pub can_merge: bool,
+    pub changes: Vec<ModChange>,
+    pub own_changes: Vec<OwnChange>,
+}
+
+/// How to update a profile from a shared one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateWay {
+    /// It becomes the shared one.
+    Match,
+    /// The player's changes stay where the other player has not changed the same.
+    Merge,
+}
+
+/// Why a profile was copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CopyReason {
+    Change,
+    Update,
+    Delete,
+}
+
+/// An earlier copy of a profile, as the UI lists it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileCopy {
+    pub id: String,
+    pub name: String,
+    /// Unix seconds.
+    pub made_at: i64,
+    pub reason: CopyReason,
+    pub mod_count: usize,
+}
+
 /// What a shared profile holds, before anything is downloaded.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SharedProfilePreview {
     pub name: String,
+    /// Empty in codes from before.
+    pub shared_at: String,
+    /// The profile here that it can update.
+    pub known: Option<KnownProfile>,
     pub mods: Vec<SharedModPreview>,
 }
 

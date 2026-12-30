@@ -3,7 +3,7 @@
 use crate::analyse::{ComponentKind, InstallPlan, Strategy};
 use crate::error::{Context, Result};
 use crate::installations::SavedInstallation;
-use crate::model::{LibraryMod, Profile, ProfileMod, Settings};
+use crate::model::{LibraryMod, Profile, ProfileMod, Received, Settings};
 use crate::nexus_page;
 use base64::Engine;
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
@@ -57,8 +57,13 @@ pub fn version_folder(key: &str, file_id: i64) -> String {
     }
 }
 
+/// All times look alike, so they can be compared as texts.
+fn format_time(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    format_time(chrono::Utc::now())
 }
 
 fn new_id() -> String {
@@ -111,6 +116,9 @@ impl Library {
                 id: new_id(),
                 name: "Default".into(),
                 created_at: now(),
+                share_id: String::new(),
+                changed_at: String::new(),
+                received: None,
                 mods: Vec::new(),
             });
         }
@@ -183,7 +191,7 @@ impl Library {
             .max_by_key(|m| m.file_id)
     }
 
-    fn entry(&self, id: &str, key: &str) -> Option<&ProfileMod> {
+    pub fn entry(&self, id: &str, key: &str) -> Option<&ProfileMod> {
         self.profile(id)?.mods.iter().find(|m| m.key == key)
     }
 
@@ -256,6 +264,9 @@ impl Library {
             id: new_id(),
             name: clean_name(name)?,
             created_at: now(),
+            share_id: String::new(),
+            changed_at: String::new(),
+            received: None,
             mods,
         };
         self.active_profile_id.clone_from(&profile.id);
@@ -293,11 +304,6 @@ impl Library {
         Ok(())
     }
 
-    /// Whether a mod is switched on when it is first added.
-    fn starts_enabled(plan: &InstallPlan) -> bool {
-        plan.strategy != Strategy::Unsupported && !plan.opt_in
-    }
-
     /// Adds a mod to a profile, at the end of the load order and in the newest version there is here.
     pub fn add_to_profile(&mut self, id: &str, key: &str) -> Result<()> {
         self.profile_mut(id)?;
@@ -323,7 +329,7 @@ impl Library {
                         key: key.into(),
                         file_id,
                         pinned: pin.unwrap_or(false),
-                        enabled: Self::starts_enabled(&plan),
+                        enabled: starts_enabled(&plan),
                         selected: None,
                     });
                 }
@@ -436,12 +442,20 @@ impl Library {
 
     /// Moves a mod from a shared profile to the end of a profile, with the other player's choices.
     /// Returns whether it was left off although it was on for the other player: a mod that can do harm
-    /// is only ever turned on by the user, and one that cannot be installed never is.
-    pub fn add_shared(&mut self, id: &str, key: &str, shared: &SharedMod) -> Result<SharedOutcome> {
+    /// is only ever turned on by the user, and one that cannot be installed never is. The user has done
+    /// so if it is on in this profile already, or if the choices are the user's own (`is_trusted`).
+    pub fn add_shared(
+        &mut self,
+        id: &str,
+        key: &str,
+        shared: &SharedMod,
+        is_trusted: bool,
+    ) -> Result<SharedOutcome> {
         let item = self.used_by(id, key).ok_or(NOT_INSTALLED)?;
         let file_id = item.file_id;
         let can_pin = item.modio_id > 0;
-        let enabled = shared.enabled && Self::starts_enabled(&item.plan);
+        let is_allowed = is_trusted || self.is_enabled(id, key) || starts_enabled(&item.plan);
+        let enabled = shared.enabled && is_allowed && item.plan.strategy != Strategy::Unsupported;
         let selected = shared
             .selected
             .as_ref()
@@ -519,7 +533,7 @@ impl Library {
         let safe: Vec<(String, i64)> = self
             .mods
             .iter()
-            .filter(|m| Self::starts_enabled(&m.plan))
+            .filter(|m| starts_enabled(&m.plan))
             .map(|m| (m.key.clone(), m.file_id))
             .collect();
         for entry in &mut self.active_mut().mods {
@@ -550,32 +564,89 @@ impl Library {
         Ok(())
     }
 
+    /// Writes down when the mods of a profile were changed, seen from how the library was `before`.
+    pub fn note_changes(&mut self, before: &Self) {
+        for profile in &mut self.profiles {
+            let old = before.profile(&profile.id);
+            if old.is_some_and(|old| old.mods != profile.mods) {
+                profile.changed_at = now();
+            }
+        }
+    }
+
+    /// Ends the import of a shared profile into one that is here: takes out what it no longer has, and
+    /// remembers what was received. Returns the names of the mods that it took out.
+    pub fn finish_import(
+        &mut self,
+        id: &str,
+        share_id: &str,
+        received: Option<Received>,
+        gone: &[String],
+    ) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        for key in gone {
+            names.extend(self.used_by(id, key).map(|m| m.name.clone()));
+            self.remove_from_profile(id, key)?;
+        }
+        let profile = self.profile_mut(id)?;
+        profile.received = received;
+        if !share_id.is_empty() {
+            profile.share_id = share_id.into();
+        }
+        Ok(names)
+    }
+
+    /// How the mods of a profile are described to other players, each with its key here.
+    pub fn describe_mods<'a>(
+        &'a self,
+        profile: &'a Profile,
+    ) -> impl Iterator<Item = (String, SharedMod)> + 'a {
+        profile.mods.iter().filter_map(|entry| {
+            let item = self.find(&entry.key, entry.file_id)?;
+            let shared = SharedMod {
+                id: item.modio_id,
+                name: item.name.clone(),
+                file: item.file_id,
+                version: item.version.clone(),
+                pinned: entry.pinned,
+                enabled: entry.enabled,
+                selected: spell_out_selection(&item.plan, entry.selected.as_deref()),
+                page: item.page.clone(),
+                sha256: item.sha256.clone(),
+            };
+            Some((entry.key.clone(), shared))
+        })
+    }
+
     pub fn export_profile(&self, id: &str) -> Result<String> {
         let profile = self.profile(id).ok_or("That profile no longer exists.")?;
         let shared = SharedProfile {
             name: profile.name.clone(),
-            mods: profile
-                .mods
-                .iter()
-                .filter_map(|entry| {
-                    let item = self.find(&entry.key, entry.file_id)?;
-                    Some(SharedMod {
-                        id: item.modio_id,
-                        name: item.name.clone(),
-                        file: item.file_id,
-                        version: item.version.clone(),
-                        pinned: entry.pinned,
-                        enabled: entry.enabled,
-                        selected: spell_out_selection(&item.plan, entry.selected.as_deref()),
-                        page: item.page.clone(),
-                        sha256: item.sha256.clone(),
-                    })
-                })
+            share_id: profile.share_id().into(),
+            shared_at: now(),
+            mods: self
+                .describe_mods(profile)
+                .map(|(_, shared)| shared)
                 .collect(),
         };
         let json = serde_json::to_vec(&shared).context(|| "Cannot export the profile")?;
         write_profile_code(&json)
     }
+}
+
+/// Whether a mod is switched on when it is first added.
+pub fn starts_enabled(plan: &InstallPlan) -> bool {
+    plan.strategy != Strategy::Unsupported && !plan.opt_in
+}
+
+/// Whether the options of a shared mod lead to other parts than those that are on `now`.
+pub fn has_other_options(
+    plan: &InstallPlan,
+    shared: Option<&[String]>,
+    now: Option<&[String]>,
+) -> bool {
+    let shared = shared.and_then(|ids| valid_selection(plan, ids));
+    spell_out_selection(plan, shared.as_deref()) != spell_out_selection(plan, now)
 }
 
 fn write_profile_code(json: &[u8]) -> Result<String> {
@@ -689,10 +760,16 @@ pub struct SharedOutcome {
 pub struct SharedProfile {
     #[serde(default)]
     pub name: String,
+    /// Stays the same however often the profile is changed and shared. Empty in codes from before, as
+    /// is the next one.
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    pub share_id: String,
+    #[serde(default, deserialize_with = "text_or_nothing")]
+    pub shared_at: String,
     pub mods: Vec<SharedMod>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SharedMod {
     /// 0 for a mod that is not from mod.io.
     pub id: i64,
@@ -730,6 +807,28 @@ fn text_or_nothing<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<St
     Ok(value.as_str().unwrap_or_default().into())
 }
 
+impl SharedProfile {
+    /// Codes come from strangers.
+    fn clean(&mut self) {
+        let is_id = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        if self.share_id.len() > 64 || !self.share_id.chars().all(is_id) {
+            self.share_id.clear();
+        }
+        // In the future, it would make every later code look old.
+        let at = chrono::DateTime::parse_from_rfc3339(&self.shared_at)
+            .map(|at| at.to_utc().min(chrono::Utc::now()));
+        self.shared_at = at.map_or_else(|_| String::new(), format_time);
+        self.mods.iter_mut().for_each(SharedMod::clean);
+        // A profile has a mod only once. The last one counts.
+        let ids: Vec<i64> = self.mods.iter().map(|m| m.id).collect();
+        let mut at = 0;
+        self.mods.retain(|m| {
+            at += 1;
+            m.id <= 0 || !ids[at..].contains(&m.id)
+        });
+    }
+}
+
 impl SharedMod {
     /// Codes come from strangers: the page becomes a button, and a pin on an imported mod could not be
     /// removed.
@@ -762,7 +861,7 @@ pub fn read_profile_code(code: &str) -> Result<SharedProfile> {
         .read_to_end(&mut json)
         .map_err(|_| bad)?;
     let mut shared: SharedProfile = serde_json::from_slice(&json).map_err(|_| bad)?;
-    shared.mods.iter_mut().for_each(SharedMod::clean);
+    shared.clean();
     Ok(shared)
 }
 
@@ -883,15 +982,15 @@ pub mod tests {
         };
         l.add_to_profile(&new, "a").unwrap();
         l.add_to_profile(&new, "b").unwrap();
-        let added = l.add_shared(&new, "a", &shared).unwrap();
+        let added = l.add_shared(&new, "a", &shared, false).unwrap();
         assert!(!added.is_left_off && !added.options_differ);
-        let added = l.add_shared(&new, "b", &shared).unwrap();
+        let added = l.add_shared(&new, "b", &shared, false).unwrap();
         assert!(added.is_left_off);
         let renamed = SharedMod {
             selected: Some(vec!["y".into(), "gone".into()]),
             ..shared.clone()
         };
-        let added = l.add_shared(&new, "a", &renamed).unwrap();
+        let added = l.add_shared(&new, "a", &renamed, false).unwrap();
         assert!(added.options_differ);
         l.move_before(&new, "a", "b").unwrap();
         assert_eq!(l.active().mods[0].selected, None, "not the active profile");
@@ -901,7 +1000,92 @@ pub mod tests {
         l.move_before(&new, "b", "a").unwrap();
         assert_eq!(l.profile(&new).unwrap().mods[0].key, "b");
         l.delete_profile(&new).unwrap();
-        assert!(l.add_shared(&new, "a", &shared).is_err());
+        assert!(l.add_shared(&new, "a", &shared, false).is_err());
+    }
+
+    #[test]
+    fn a_shared_profile_leaves_on_what_the_player_has_turned_on() {
+        let mut l = library();
+        let id = l.active_profile_id.clone();
+        l.set_enabled("b", true).unwrap();
+        let shared: Vec<_> = l.describe_mods(l.active()).collect();
+        let (_, risky) = &shared[1];
+        assert!(!l.add_shared(&id, "b", risky, false).unwrap().is_left_off);
+        assert!(l.is_enabled(&id, "b"));
+        l.set_enabled("b", false).unwrap();
+        assert!(l.add_shared(&id, "b", risky, false).unwrap().is_left_off);
+        assert!(!l.add_shared(&id, "b", risky, true).unwrap().is_left_off);
+        // Not even the player's own copy can turn on what cannot be installed.
+        let broken = SharedMod {
+            enabled: true,
+            ..shared[2].1.clone()
+        };
+        assert!(l.add_shared(&id, "c", &broken, true).unwrap().is_left_off);
+    }
+
+    #[test]
+    fn a_shared_code_says_which_profile_it_is_and_when_it_was_shared() {
+        let mut l = library();
+        let id = l.active_profile_id.clone();
+        let read =
+            |l: &Library, id: &str| read_profile_code(&l.export_profile(id).unwrap()).unwrap();
+        let shared = read(&l, &id);
+        assert_eq!(shared.share_id, id);
+        assert!(shared.shared_at.ends_with('Z') && shared.shared_at <= now());
+        // Another player shares it back, and a duplicate is a profile of its own.
+        l.finish_import(&id, "p123", None, &[]).unwrap();
+        assert_eq!(read(&l, &id).share_id, "p123");
+        l.duplicate_profile(&id, "Copy").unwrap();
+        assert_eq!(read(&l, &l.active_profile_id).share_id, l.active_profile_id);
+
+        let clean = |share_id: serde_json::Value, shared_at: &str| {
+            let json = serde_json::json!({
+                "share_id": share_id, "shared_at": shared_at, "mods": []
+            });
+            let code = write_profile_code(json.to_string().as_bytes()).unwrap();
+            let shared = read_profile_code(&code).unwrap();
+            (shared.share_id, shared.shared_at)
+        };
+        let known = |id: &str, at: &str| (id.to_string(), at.to_string());
+        assert_eq!(
+            clean("a-B1".into(), "2026-12-01T10:00:00.5+01:00"),
+            known("a-B1", "2026-12-01T09:00:00Z")
+        );
+        assert_eq!(clean("../x".into(), "yesterday"), known("", ""));
+        assert_eq!(clean("a".repeat(65).into(), ""), known("", ""));
+        assert_eq!(clean(7.into(), ""), known("", ""));
+        let (_, future) = clean("a".into(), "2999-01-01T00:00:00Z");
+        assert!(future <= now() && !future.is_empty());
+    }
+
+    #[test]
+    fn a_shared_profile_has_each_mod_once() {
+        let json = serde_json::json!({ "mods": [
+            { "id": 7, "name": "first", "enabled": true },
+            { "id": 0, "name": "own", "enabled": true },
+            { "id": 7, "name": "last", "enabled": true },
+            { "id": 0, "name": "own", "enabled": true },
+        ]});
+        let code = write_profile_code(json.to_string().as_bytes()).unwrap();
+        let mods = read_profile_code(&code).unwrap().mods;
+        let names: Vec<&str> = mods.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["own", "last", "own"]);
+    }
+
+    #[test]
+    fn a_library_from_before_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"{"profiles":[{"id":"p1","name":"Old","createdAt":"","mods":[]}]}"#;
+        fs::write(dir.path().join(FILE), old).unwrap();
+        let mut l = Library::load(dir.path()).unwrap();
+        assert_eq!(l.active().share_id(), "p1");
+        let before = l.clone();
+        l.note_changes(&before);
+        assert_eq!(l.active().changed_at, "");
+        l.put_mod(item("a", 1, Strategy::PakOverlay, &[]));
+        l.add_to_profile("p1", "a").unwrap();
+        l.note_changes(&before);
+        assert!(!l.active().changed_at.is_empty());
     }
 
     #[test]
@@ -1058,7 +1242,7 @@ pub mod tests {
             sha256: String::new(),
         };
         let id = l.active_profile_id.clone();
-        l.add_shared(&id, "c", &shared).unwrap();
+        l.add_shared(&id, "c", &shared, false).unwrap();
         assert!(!l.is_pinned(&id, "c"));
     }
 
@@ -1247,7 +1431,10 @@ pub mod tests {
         let mut l = library();
         let id = l.active_profile_id.clone();
         l.set_pinned("a", true).unwrap();
-        l.put_mod(version("b", 5));
+        l.put_mod(LibraryMod {
+            modio_id: 2,
+            ..version("b", 5)
+        });
         l.place("b", 5, Reach::Update(Some(&id))).unwrap();
         let shared = read_profile_code(&l.export_profile(&id).unwrap()).unwrap();
         let sent: Vec<_> = shared.mods.iter().map(|m| (m.file, m.pinned)).collect();
@@ -1259,7 +1446,7 @@ pub mod tests {
         let new = l.add_profile("Shared", Vec::new()).unwrap();
         for (key, shared) in ["a", "b"].into_iter().zip(&shared.mods) {
             l.add_to_profile(&new, key).unwrap();
-            l.add_shared(&new, key, shared).unwrap();
+            l.add_shared(&new, key, shared, false).unwrap();
         }
         assert!(l.is_pinned(&new, "a") && !l.is_pinned(&new, "b"));
     }

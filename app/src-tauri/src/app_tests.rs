@@ -1,7 +1,7 @@
 use super::*;
 use crate::game_starter::tests::{foreign, older};
 use crate::library::LOCAL_ID_BASE;
-use crate::model::{FileByHand, ReshadeProblemKind};
+use crate::model::{FileByHand, ProfileMod, ReshadeProblemKind, SharedModStatus, UpdateWay};
 use crate::pak::tests::write_pak;
 use crate::pak::Pak;
 use crate::pe::tests::write_library;
@@ -3614,4 +3614,235 @@ fn a_mod_takes_the_place_of_the_starter_for_a_session() {
             assert_eq!(w.starter(), (true, String::new()));
         }
     }
+}
+
+// ----- shared profiles
+
+impl World {
+    /// Mods 7 and 8 from mod.io in a new profile, in version 1.
+    fn crew(&self) -> String {
+        let id = self.add_profile("Crew");
+        self.install_version(1, Reach::Only(&id, None));
+        self.install_other(8, 1, &id);
+        id
+    }
+
+    /// Installs a mod from mod.io that adds a file of its own.
+    fn install_other(&self, id: i64, file: i64, profile: &str) {
+        let zip = self.archive("o.zip", &[("[media]/classes/trucks/b.xml", "<Truck/>")]);
+        let fill = |_: &Path, files: &Path| archive::import(Path::new(&zip), files);
+        self.app
+            .install(&origin(id, file), Reach::Only(profile, None), fill)
+            .unwrap();
+    }
+
+    fn mods_in(&self, id: &str) -> Vec<(String, i64, bool)> {
+        let library = lock(&self.app.library);
+        let mods = library.profile(id).unwrap().mods.iter();
+        mods.map(|m| (m.key.clone(), m.file_id, m.enabled))
+            .collect()
+    }
+
+    fn known(&self, code: &str) -> crate::model::KnownProfile {
+        self.app.inspect_profile(code).unwrap().known.unwrap()
+    }
+}
+
+/// A host and a friend who has imported the host's profile. Returns the ids of the two profiles.
+fn a_shared_crew() -> (World, World, String, String) {
+    let (host, friend) = (world(), world());
+    let theirs = host.crew();
+    let spare = friend.app.state().active_profile_id;
+    // Here already, so nothing has to be downloaded.
+    for file in [1, 2] {
+        friend.install_version(file, Reach::Only(&spare, Some(true)));
+        let keep = friend.add_profile("Keep");
+        friend
+            .app
+            .edit(|l| l.add_to_profile(&keep, "modio-7"))
+            .unwrap();
+        friend
+            .app
+            .edit(|l| l.place("modio-7", file, Reach::Only(&keep, Some(true))))
+            .unwrap();
+    }
+    friend.install_other(8, 1, &spare);
+    friend.install_other(9, 1, &spare);
+    let code = host.app.export_profile(&theirs).unwrap();
+    let result = friend.app.import_profile(&code, "Crew").unwrap();
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    let own = friend.app.state().active_profile_id;
+    (host, friend, theirs, own)
+}
+
+fn entries(list: &[(i64, i64, bool)]) -> Vec<(String, i64, bool)> {
+    list.iter()
+        .map(|(id, file, on)| (modio_key(*id), *file, *on))
+        .collect()
+}
+
+#[test]
+fn a_newer_code_updates_the_profile_that_is_here() {
+    let (host, friend, theirs, own) = a_shared_crew();
+    let same = host.app.export_profile(&theirs).unwrap();
+    let known = friend.known(&same);
+    assert!(known.is_certain && known.has_base && known.changes.is_empty());
+
+    host.install_version(2, Reach::Only(&theirs, None));
+    host.app.remove_mod("modio-8", false).unwrap();
+    let code = host.app.export_profile(&theirs).unwrap();
+    let known = friend.known(&code);
+    assert_eq!((known.id.as_str(), known.changes.len()), (own.as_str(), 2));
+    assert!(known.own_changes.is_empty() && !known.can_merge && !known.is_older);
+
+    let profiles = friend.app.state().profiles.len();
+    let result = friend
+        .app
+        .update_profile(&code, &own, UpdateWay::Match, &[])
+        .unwrap();
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    assert_eq!(result.installed, ["T"]);
+    assert_eq!(result.removed, ["T"]);
+    assert_eq!(friend.mods_in(&own), entries(&[(7, 2, true)]));
+    let state = friend.app.state();
+    assert_eq!(state.profiles.len(), profiles);
+    assert!(
+        state.profiles.iter().all(|p| p.received.is_none()),
+        "not for the UI"
+    );
+    assert!(friend.known(&code).changes.is_empty());
+
+    // Every update can be undone.
+    let copies = friend.app.list_profile_copies();
+    assert_eq!(copies[0].reason, crate::model::CopyReason::Update);
+    let result = friend
+        .app
+        .restore_profile(&copies[0].id, "Crew before")
+        .unwrap();
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    let restored = friend.app.state().active_profile_id;
+    assert_ne!(restored, own);
+    assert_eq!(
+        friend.mods_in(&restored),
+        entries(&[(7, 1, true), (8, 1, true)])
+    );
+    let known = friend.known(&code);
+    assert_eq!((known.id, known.has_base), (restored, true));
+}
+
+#[test]
+fn merging_keeps_what_the_player_changed() {
+    let (host, friend, theirs, own) = a_shared_crew();
+    friend.app.set_enabled("modio-8", false).unwrap();
+    friend
+        .app
+        .edit(|l| l.add_to_profile(&own, "modio-9"))
+        .unwrap();
+    host.install_version(2, Reach::Only(&theirs, None));
+    let code = host.app.export_profile(&theirs).unwrap();
+    let known = friend.known(&code);
+    assert!(known.can_merge && known.own_changes.len() == 2);
+
+    let result = friend
+        .app
+        .update_profile(&code, &own, UpdateWay::Merge, &[])
+        .unwrap();
+    // The player's own mod comes first, so that the shared ones win.
+    let merged = entries(&[(9, 1, true), (7, 2, true), (8, 1, false)]);
+    assert_eq!(friend.mods_in(&own), merged);
+    assert_eq!(result.notes.len(), 1);
+    assert!(result.removed.is_empty());
+    let known = friend.known(&code);
+    assert_eq!(known.own_changes.len(), 2, "still known as the player's");
+
+    // Shared back, it is the host's profile, which has never received anything.
+    let back = friend.app.export_profile(&own).unwrap();
+    let known = host.known(&back);
+    assert_eq!(known.id, theirs);
+    assert!(known.is_certain && !known.has_base);
+
+    friend
+        .app
+        .update_profile(&code, &own, UpdateWay::Match, &[])
+        .unwrap();
+    assert_eq!(friend.mods_in(&own), entries(&[(7, 2, true), (8, 1, true)]));
+    assert!(friend.known(&code).own_changes.is_empty());
+}
+
+#[test]
+fn an_update_is_refused_when_it_cannot_be_undone() {
+    let (host, friend, theirs, own) = a_shared_crew();
+    let code = host.app.export_profile(&theirs).unwrap();
+    let before = friend.mods_in(&own);
+    let folder = friend.app.data.join("backups/profiles");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(friend.app.data.join("backups")).unwrap();
+    fs::write(&folder, "a file in its place").unwrap();
+    let update = |id: &str| friend.app.update_profile(&code, id, UpdateWay::Match, &[]);
+    assert!(update(&own).is_err());
+    assert!(friend.app.delete_profile(&own).is_err());
+    assert_eq!(friend.mods_in(&own), before);
+    // Everything else goes on.
+    friend.app.set_enabled("modio-8", false).unwrap();
+
+    fs::remove_file(&folder).unwrap();
+    assert!(update("gone").is_err());
+    friend.app.begin_session(true).unwrap();
+    assert!(update(&own).is_err(), "not during a session");
+    friend.app.restore("").unwrap();
+}
+
+#[test]
+fn a_deleted_profile_comes_back_as_it_was() {
+    let w = world();
+    let first = w.app.state().active_profile_id;
+    let id = w.crew();
+    let code = w.archive(
+        "Code.zip",
+        &[("dinput8.dll", "code"), ("mods/Walk.dll", "code")],
+    );
+    let code = w.import_new(&code, "");
+    let other = w.import_new(&w.archive("Other.zip", &MILD_AND_WILD), "");
+    let gone = w.import_new(&w.archive("Gone.zip", &MILD_AND_WILD[..1]), "");
+    w.app.set_enabled(&code, true).unwrap();
+    w.app.set_pinned("modio-7", true).unwrap();
+    w.app.edit(|l| l.move_mod("modio-8", 0)).unwrap();
+    let before = lock(&w.app.library).profile(&id).unwrap().mods.clone();
+
+    w.app.delete_profile(&id).unwrap();
+    let copies = w.app.list_profile_copies();
+    assert_eq!(copies.len(), 1);
+    assert_eq!((copies[0].name.as_str(), copies[0].mod_count), ("Crew", 5));
+    let restore = |name: &str| {
+        let result = w.app.restore_profile(&copies[0].id, name).unwrap();
+        let id = w.app.state().active_profile_id;
+        let mods = lock(&w.app.library).profile(&id).unwrap().mods.clone();
+        (result, mods)
+    };
+    let (result, mods) = restore("Again");
+    assert!(result.failed.is_empty(), "{:?}", result.failed);
+    let plain = |mods: &[ProfileMod]| -> Vec<_> {
+        mods.iter()
+            .map(|m| (m.key.clone(), m.file_id, m.pinned, m.enabled))
+            .collect()
+    };
+    assert_eq!(plain(&mods), plain(&before));
+
+    // One was replaced since, and one removed. Code that nobody has looked at stays off.
+    let new = w.archive(
+        "Code 2.zip",
+        &[("dinput8.dll", "new"), ("mods/Walk.dll", "new")],
+    );
+    w.app.import_local(&new, Some(&code), "").unwrap();
+    w.app.remove_mod(&gone, true).unwrap();
+    let (result, mods) = restore("And again");
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(result.failed[0].name, "Gone");
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.left_off, ["Code"]);
+    assert_eq!(mods.len(), 4);
+    assert!(mods.iter().any(|m| m.key == other && m.enabled));
+
+    assert!(w.app.restore_profile("../state", "No").is_err());
+    w.select(&first);
 }
