@@ -28,6 +28,10 @@ other state here, build with `HAS_RELEASE=true`. If the address changes, `SITE_U
 gets another mod, add its author, page and size to `src/data/starter-profile-mods.json`, and `hasCode` if it has `.dll` or
 `.asi` files. The build stops if one is missing. How the profiles were made is in `research/starter-profiles` of the planning repo.
 
+Each file has a fixed `share_id`, so that SnowMan updates the profile of somebody who imports a newer version. Never change it. When
+the mods of a profile change, set `shared_at` to that time, and put the time before it in front of `history`. `VERSIONS` in
+`make-profiles.py` does both.
+
 ## Pictures
 
 `src/assets/app-*.webp` are screenshots of the app with its pretend backend (`npm start` in `app/`), wide and narrow, light and dark.

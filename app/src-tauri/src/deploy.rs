@@ -11,13 +11,15 @@ use crate::model::{DeployPreview, FileConflict, StoreId};
 use crate::pak::{normalise, patch, Content, Pak, PakEntry, PakSnapshot, Replacement};
 use crate::profile_config::{self, SavedKeys};
 use crate::proxy_loaders::{self, Loader};
+use crate::reshade;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 const JOURNAL: &str = "journal.json";
 /// Pak copies of our own, on the same drive as the game's mod folder, so that they can be linked.
@@ -103,11 +105,111 @@ fn stays_inside(path: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// Files for the game's own folder by their name there in lower case, with the mod that brings each.
+type GameFiles = BTreeMap<String, (usize, String, PathBuf)>;
+
+/// Keeps a loader apart, whose name is only settled when all mods are known.
+fn add_loader(loaders: &mut Vec<Loader>, writer: usize, name: String, source: PathBuf) {
+    // An option replaces the loader of its own mod.
+    loaders.retain(|l| l.writer != writer || !l.name.eq_ignore_ascii_case(&name));
+    loaders.push(Loader {
+        writer,
+        name,
+        source,
+    });
+}
+
+/// Gives each loader its name and adds it to the other files.
+fn settle_loaders(
+    loaders: Vec<Loader>,
+    mods: &[DeployMod],
+    bin: &Path,
+    game_files: &mut GameFiles,
+) -> proxy_loaders::Settled {
+    let libraries: Vec<PathBuf> = game_files
+        .values()
+        .map(|(_, _, source)| source.clone())
+        .filter(|source| is_library(source))
+        .collect();
+    let taken = game_files.keys().cloned().collect();
+    let mut settled = proxy_loaders::settle(loaders, mods, bin, &taken, &libraries);
+    for loader in std::mem::take(&mut settled.loaders) {
+        let place = (loader.writer, loader.name.clone(), loader.source);
+        game_files.insert(loader.name.to_lowercase(), place);
+    }
+    settled
+}
+
+type Stamp = (PathBuf, Option<(u64, SystemTime)>);
+/// All that the answer below depends on.
+type Question = (PathBuf, Vec<Stamp>, Vec<(usize, String, PathBuf)>);
+/// Settling reads whole programs, and the same is asked every few seconds.
+static LAST_ANSWER: Mutex<Option<(Question, BTreeMap<String, PathBuf>)>> = Mutex::new(None);
+
+/// The files directly beside the game's program during a session with these mods, by their names in
+/// lower case: its own, and those of the mods over them.
+pub fn files_beside_the_game(mods: &[DeployMod], bin: &Path) -> BTreeMap<String, PathBuf> {
+    let mut loaders = Vec::new();
+    let mut game_files = GameFiles::new();
+    for (at, item) in mods.iter().enumerate() {
+        for file in &item.files {
+            if let Target::Game { path } = &file.target {
+                let place = path.replace('\\', "/");
+                let source = item.root.join(&file.source);
+                if is_loader_dll(&place) {
+                    add_loader(&mut loaders, at, place, source);
+                } else {
+                    game_files.insert(place.to_lowercase(), (at, place, source));
+                }
+            }
+        }
+    }
+    let own: BTreeMap<String, PathBuf> = fs::read_dir(bin)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|f| (f.file_name().to_string_lossy().to_lowercase(), f.path()))
+        .collect();
+
+    let stamp = |path: &PathBuf| {
+        let info = fs::metadata(path).ok();
+        let stamp = info.and_then(|i| Some((i.len(), i.modified().ok()?)));
+        (path.clone(), stamp)
+    };
+    let sources = game_files.values().map(|(_, _, source)| source);
+    let libraries = own.values().chain(sources).filter(|p| is_library(p));
+    let stamps = libraries.chain(loaders.iter().map(|l| &l.source));
+    let places = loaders
+        .iter()
+        .map(|l| (l.writer, l.name.clone(), l.source.clone()))
+        .chain(game_files.values().cloned());
+    let question = (
+        bin.to_path_buf(),
+        stamps.map(stamp).collect(),
+        places.collect(),
+    );
+    let last = || LAST_ANSWER.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, answer)) = last().as_ref().filter(|(known, _)| *known == question) {
+        return answer.clone();
+    }
+
+    settle_loaders(loaders, mods, bin, &mut game_files);
+    let mut files = own;
+    files.extend(
+        game_files
+            .into_iter()
+            .map(|(name, (.., path))| (name, path)),
+    );
+    files.retain(|name, _| !name.contains('/'));
+    *last() = Some((question, files.clone()));
+    files
+}
+
 /// Reads all mods, settles conflicts and lists what has to change. Changes nothing.
 pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Result<Prepared> {
     let paks_folder = &game.paks;
     let mut edits: BTreeMap<String, BTreeMap<String, Edit>> = BTreeMap::new();
-    let mut game_files: BTreeMap<String, (usize, String, PathBuf)> = BTreeMap::new();
+    let mut game_files = GameFiles::new();
     let mut loaders: Vec<Loader> = Vec::new();
     let mut modio = Vec::new();
     let mut preview = DeployPreview::default();
@@ -183,13 +285,7 @@ pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Res
                     // Windows does not tell upper and lower case apart.
                     let place = path.replace('\\', "/");
                     if is_loader_dll(&place) {
-                        // An option replaces the loader of its own mod.
-                        loaders.retain(|l| l.writer != at || !l.name.eq_ignore_ascii_case(&place));
-                        loaders.push(Loader {
-                            writer: at,
-                            name: place,
-                            source,
-                        });
+                        add_loader(&mut loaders, at, place, source);
                         continue;
                     }
                     let old = game_files.insert(place.to_lowercase(), (at, place, source));
@@ -218,22 +314,7 @@ pub fn prepare(mods: &[DeployMod], game: &GameFolders, smart_merge: bool) -> Res
         }
     }
 
-    let libraries: Vec<PathBuf> = game_files
-        .values()
-        .map(|(_, _, source)| source.clone())
-        .filter(|source| is_library(source))
-        .collect();
-    let settled = proxy_loaders::settle(
-        loaders,
-        mods,
-        &game.bin,
-        &game_files.keys().cloned().collect(),
-        &libraries,
-    );
-    for loader in settled.loaders {
-        let place = (loader.writer, loader.name.clone(), loader.source);
-        game_files.insert(loader.name.to_lowercase(), place);
-    }
+    let settled = settle_loaders(loaders, mods, &game.bin, &mut game_files);
     for (target, writers) in settled.conflicts {
         preview.conflicts.push(FileConflict {
             target,
@@ -465,6 +546,10 @@ enum Op {
     /// A folder that did not exist before; removed when empty.
     Folder {
         path: PathBuf,
+        /// Where the files go that mods have made in it and in its subfolders. Only the outermost of the
+        /// new folders has this, and none in the journal of an older SnowMan.
+        #[serde(default)]
+        made: Option<PathBuf>,
     },
     /// A mod folder that is entirely ours; removed with its contents. All installations of the game
     /// share the folder it is in.
@@ -497,7 +582,7 @@ impl Op {
         match self {
             Self::Pak { snapshot } => &snapshot.path,
             Self::File { path, .. }
-            | Self::Folder { path }
+            | Self::Folder { path, .. }
             | Self::ModFolder { path }
             | Self::Profile { path, .. } => path,
         }
@@ -540,12 +625,121 @@ pub struct Places<'a> {
 
 const RESHADE_LOGS: &str = "reshade-logs";
 
+/// Whether the game loads a ReShade that the player has installed, so that its files are the player's.
+fn keeps_players_reshade<T>(bin: &Path, game_files: &BTreeMap<String, T>) -> bool {
+    fs::read_dir(bin).is_ok_and(|files| {
+        files.flatten().any(|file| {
+            let name = file.file_name().to_string_lossy().to_lowercase();
+            is_loader_dll(&name)
+                && !game_files.contains_key(&name)
+                && reshade::build_of(&file.path()).is_some()
+        })
+    })
+}
+
 /// ReShade's log of the last session of an installation, which does not stay in its folder `bin`.
 pub fn kept_reshade_log(data: &Path, bin: &Path) -> PathBuf {
-    let place = game::resolve(bin).to_string_lossy().to_lowercase();
     data.join(RESHADE_LOGS)
-        .join(format!("{:08x}", crc32fast::hash(place.as_bytes())))
+        .join(name_of_place(bin))
         .join("ReShade.log")
+}
+
+/// The names ReShade uses for one of its files. When a second program loads it, such as Epic's overlay, or
+/// a second window opens, the first name is taken and it adds a number: `ReShade.log1`, `ReShade2.ini`.
+fn names_reshade_takes(name: &str) -> Vec<String> {
+    let mut names = vec![name.to_string()];
+    match name {
+        "ReShade.log" => names.extend((1..=10).map(|n| format!("ReShade.log{n}"))),
+        "ReShade.ini" => names.extend((2..=9).map(|n| format!("ReShade{n}.ini"))),
+        _ => {}
+    }
+    names
+}
+
+/// A name for an installation's folder `bin` that can be used in SnowMan's data.
+fn name_of_place(bin: &Path) -> String {
+    let place = game::resolve(bin).to_string_lossy().to_lowercase();
+    format!("{:08x}", crc32fast::hash(place.as_bytes()))
+}
+
+/// Holds what mods have made in their folders below `bin`, such as settings, logs and compiled shaders,
+/// from the end of a session to the start of the next one.
+pub fn made_by_mods(data: &Path, bin: &Path) -> PathBuf {
+    data.join("made-by-mods").join(name_of_place(bin))
+}
+
+/// All files below a folder, relative to it. Links are left out, as what they lead to is somewhere else.
+fn files_below(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut rest = vec![PathBuf::new()];
+    while let Some(below) = rest.pop() {
+        let entries = match fs::read_dir(folder.join(&below)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = below.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                rest.push(path);
+            } else if kind.is_file() {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Removes a folder and its subfolders as far as they are empty.
+fn remove_empty(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_empty(&entry.path());
+        }
+    }
+    // Fails when something is left in it, which must stay.
+    let _ = fs::remove_dir(folder);
+}
+
+/// Ends the name of a file that is not completely copied yet.
+const TEMPORARY: &str = ".snowman-tmp";
+
+/// Takes what mods have made out of a folder that SnowMan has added to the game.
+fn take_out_made(folder: &Path, made: &Path, is_complete: bool) -> Result<()> {
+    let files = files_below(folder).context(|| format!("Cannot read {}", folder.display()))?;
+    // Mods do not make libraries. An update or the player put it there, perhaps with some of the others,
+    // so the folder is no longer SnowMan's.
+    if files.iter().any(|file| is_library(file)) {
+        return Ok(());
+    }
+    for file in files {
+        let (from, to) = (folder.join(&file), made.join(&file));
+        if is_complete {
+            move_safely(&from, &to).context(|| format!("Cannot move {}", from.display()))?;
+        } else if to.is_file() {
+            // The game has not run, so this is a copy, perhaps only half of it.
+            missing_is_fine(fs::remove_file(&from))
+                .context(|| format!("Cannot remove {}", from.display()))?;
+        }
+    }
+    remove_empty(folder);
+    Ok(())
+}
+
+/// Moves a file, also to another drive, and replaces the one that is there.
+fn move_safely(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // A file with that mark cannot be replaced.
+    clear_read_only(to);
+    fs::rename(from, to).or_else(|_| {
+        replace_safely(from, to)?;
+        // The new name must be on disk before the original goes: the drives are written separately.
+        sync_file(to)?;
+        fs::remove_file(from)
+    })
 }
 
 pub fn has_journal(data: &Path) -> bool {
@@ -610,7 +804,7 @@ fn copy_safely(source: &Path, dest: &Path) -> std::io::Result<()> {
 /// Puts a copy in the place of a file in one step, so that no half-written file can be left there.
 fn replace_safely(source: &Path, dest: &Path) -> std::io::Result<()> {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
-    name.push(".snowman-tmp");
+    name.push(TEMPORARY);
     let temp = dest.with_file_name(name);
     let result = copy_safely(source, &temp).and_then(|()| fs::rename(&temp, dest));
     if result.is_err() {
@@ -658,11 +852,12 @@ pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
         });
     }
 
+    let made_here = made_by_mods(places.data, &places.game.bin);
     let backups = places.data.join("backups").join("session");
     let mut writes: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (relative, source) in prepared.game_files.values() {
         let path = places.game.bin.join(relative);
-        list_new_folders(&path, &places.game.bin, &mut ops);
+        list_new_folders(&path, &places.game.bin, &made_here, &mut ops);
         let backup = if path.exists() {
             check_writable(&path)?;
             fs::create_dir_all(&backups).context(|| "Cannot create the backup folder")?;
@@ -680,26 +875,32 @@ pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
         writes.push((source.clone(), path));
     }
     // ReShade makes these itself. The settings are kept for the next session, the log for the reader.
-    if prepared.game_files.keys().any(|p| p.ends_with(".dll")) {
+    if prepared.game_files.keys().any(|p| p.ends_with(".dll"))
+        && !keeps_players_reshade(&places.game.bin, &prepared.game_files)
+    {
         for name in ["ReShade.log", "ReShade.ini", "ReShadePreset.ini"] {
-            let path = places.game.bin.join(name);
-            if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {
-                continue;
-            }
-            let kept = if name.ends_with(".log") {
-                kept_reshade_log(places.data, &places.game.bin)
-            } else {
-                let kept = places.data.join("reshade").join(name);
-                if kept.is_file() {
-                    writes.push((kept.clone(), path.clone()));
+            for name in names_reshade_takes(name) {
+                let path = places.game.bin.join(&name);
+                if path.exists() || prepared.game_files.contains_key(&name.to_lowercase()) {
+                    continue;
                 }
-                kept
-            };
-            ops.push(Op::File {
-                path,
-                backup: None,
-                source: Some(kept),
-            });
+                let kept = if name == "ReShade.log" {
+                    Some(kept_reshade_log(places.data, &places.game.bin))
+                } else if name.ends_with(".ini") {
+                    let kept = places.data.join("reshade").join(&name);
+                    if kept.is_file() {
+                        writes.push((kept.clone(), path.clone()));
+                    }
+                    Some(kept)
+                } else {
+                    None
+                };
+                ops.push(Op::File {
+                    path,
+                    backup: None,
+                    source: kept,
+                });
+            }
         }
     }
 
@@ -760,6 +961,23 @@ pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
         return Ok(false);
     }
 
+    let mut comes_back = Vec::new();
+    for op in &ops {
+        let Op::Folder {
+            path,
+            made: Some(made),
+        } = op
+        else {
+            continue;
+        };
+        // Not worth more than playing: what cannot be read stays where it is.
+        for file in files_below(made).unwrap_or_default() {
+            if !file.to_string_lossy().ends_with(TEMPORARY) {
+                comes_back.push((made.join(&file), path.join(&file)));
+            }
+        }
+    }
+
     // Nothing has been changed up to here, and nothing may be before the journal is on disk.
     let mut journal = Journal {
         ops,
@@ -784,6 +1002,18 @@ pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
             sync_file(dest).context(|| format!("Cannot write {}", dest.display()))?;
         }
     }
+    comes_back.retain(|(source, dest)| {
+        // A file of a mod, which is there by now, goes first. The other stays for the mod that made it.
+        if dest.exists() {
+            return false;
+        }
+        let is_copied = create_parent(dest).is_ok() && copy_safely(source, dest).is_ok();
+        if !is_copied {
+            // Half a file would later replace the complete one.
+            let _ = fs::remove_file(dest);
+        }
+        is_copied
+    });
     let mut is_profile_changed = false;
     if let Some((path, bytes)) = new_profile {
         is_profile_changed = fs::read(&path).is_ok_and(|before| before != bytes);
@@ -791,6 +1021,12 @@ pub fn apply(prepared: Prepared, places: &Places) -> Result<bool> {
     }
     journal.is_complete = true;
     write_journal(places.data, &journal)?;
+    // Only now, as the copies in the game are what counts from here on. What the mod deletes is not to
+    // come back.
+    for (source, _) in &comes_back {
+        let _ = fs::remove_file(source);
+    }
+    remove_empty(&made_here);
     Ok(is_profile_changed)
 }
 
@@ -866,7 +1102,10 @@ pub fn restore(data: &Path, in_use: &InUse) -> Result<Restored> {
     let mut failures = Vec::new();
     let mut remaining = Vec::new();
     while let Some(op) = journal.ops.pop() {
-        if is_kept(&op) {
+        // What is left of a mod would be taken for something that it made.
+        let is_early = matches!(&op, Op::Folder { path, .. }
+            if remaining.iter().any(|left: &Op| left.path().ancestors().any(|p| is_same_name(p, path))));
+        if is_kept(&op) || is_early {
             remaining.push(op);
             continue;
         }
@@ -997,8 +1236,13 @@ fn undo(op: &Op, is_complete: bool, notes: &mut Vec<String>) -> Result<()> {
                     .context(|| format!("Cannot remove {}", path.display()))?;
             }
         }
-        // Fails when something else has been put there, which must stay.
-        Op::Folder { path } => drop(fs::remove_dir(path)),
+        Op::Folder { path, made } => {
+            if let Some(made) = made {
+                take_out_made(path, made, is_complete)?;
+            }
+            // Fails when something else has been put there, which must stay.
+            let _ = fs::remove_dir(path);
+        }
         Op::ModFolder { path } => missing_is_fine(fs::remove_dir_all(path))
             .context(|| format!("Cannot remove {}", path.display()))?,
         Op::Profile { path, saved } => {
@@ -1033,8 +1277,14 @@ fn create_parent(path: &Path) -> Result<()> {
     })
 }
 
-/// Records the folders that have to be created for `path`, outermost first.
-fn list_new_folders(path: &Path, stop: &Path, ops: &mut Vec<Op>) {
+/// Windows does not tell upper and lower case apart.
+fn is_same_name(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// Records the folders that have to be created for `path`, outermost first. `made_here` is where the
+/// files go that mods make in them.
+fn list_new_folders(path: &Path, stop: &Path, made_here: &Path, ops: &mut Vec<Op>) {
     let mut new: Vec<PathBuf> = path
         .ancestors()
         .skip(1)
@@ -1042,12 +1292,15 @@ fn list_new_folders(path: &Path, stop: &Path, ops: &mut Vec<Op>) {
         .map(Path::to_path_buf)
         .collect();
     new.reverse();
-    for folder in new {
+    for (depth, folder) in new.into_iter().enumerate() {
+        // Mods can spell it differently. A second step for it would come before those of the files in it.
         let known = ops
             .iter()
-            .any(|op| matches!(op, Op::Folder { path } if *path == folder));
+            .any(|op| matches!(op, Op::Folder { path, .. } if is_same_name(path, &folder)));
         if !known {
-            ops.push(Op::Folder { path: folder });
+            let place = folder.strip_prefix(stop).ok().filter(|_| depth == 0);
+            let made = place.map(|place| made_here.join(place));
+            ops.push(Op::Folder { path: folder, made });
         }
     }
 }

@@ -100,6 +100,27 @@ describe('the development fake', () => {
     await expect(move(found.id)).rejects.toContain('by itself');
   });
 
+  it('imports a file as a new mod or in the place of another one', async () => {
+    const backend = start('');
+    const path = 'C:\\Downloads\\Hud 2.zip';
+    const page = 'https://nexusmods.com/snowrunner/mods/81?tab=files';
+    const before = await backend.invokeCommand('get_state');
+    const old = before.library.find((mod) => mod.modioId === 0);
+    const look = await backend.invokeCommand('inspect_import', { path, page });
+    expect(look).toEqual({ name: 'Hud 2', pageError: '', sameName: [], samePage: [old?.key] });
+
+    const params = { path, replaces: old?.key ?? '', page: '' };
+    const replaced = await backend.invokeCommand('import_local', params);
+    expect(replaced.library).toHaveLength(before.library.length);
+    expect(replaced.library.at(-1)).toMatchObject({ name: 'Hud 2', page: old?.page });
+
+    const added = await backend.invokeCommand('import_local', { path, replaces: null, page });
+    expect(added.library.at(-1)?.name).toBe('Hud 2 (2)');
+    await expect(
+      backend.invokeCommand('set_mod_page', { key: old?.key ?? '', page: 'nexus' }),
+    ).rejects.toContain('Nexus');
+  });
+
   it('finds the game after a start without it', async () => {
     const backend = start('setup');
     expect((await backend.invokeCommand('get_state')).installations).toEqual([]);

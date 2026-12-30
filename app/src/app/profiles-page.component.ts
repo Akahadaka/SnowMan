@@ -5,13 +5,14 @@ import { pluralise } from './display-format';
 import { decodeHtmlEntities } from './html-entities';
 import { IconComponent } from './icon.component';
 import { listVersionsLostWith } from './installed-mods';
+import { ProfileCopiesDialogComponent } from './profile-copies-dialog.component';
 import { suggestCopyName } from './profile-names';
 import { ProfileShareDialogComponent } from './profile-share-dialog.component';
 import { PromptDialogService } from './prompt-dialog.service';
 
 @Component({
   selector: 'app-profiles-page',
-  imports: [IconComponent, ProfileShareDialogComponent],
+  imports: [IconComponent, ProfileCopiesDialogComponent, ProfileShareDialogComponent],
   templateUrl: './profiles-page.component.html',
   host: { class: 'flex h-full flex-col' },
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -24,6 +25,7 @@ export class ProfilesPageComponent {
   protected readonly activeProfileId = computed(() => this.store.state()?.activeProfileId);
   /** The profile whose share dialog is open. */
   protected readonly shared = signal<Profile | null>(null);
+  protected readonly isShowingCopies = signal(false);
 
   protected describe(profile: Profile): string {
     const enabled = profile.mods.filter((mod) => mod.enabled).length;
@@ -65,7 +67,11 @@ export class ProfilesPageComponent {
       : '';
     const isConfirmed = await this.prompts.confirm({
       title: `Delete “${profile.name}”?`,
-      message: `Its mod list, versions, load order and options are lost. To keep a copy, share it first and save the file.${warning}`,
+      message: `${
+        profile.mods.length
+          ? 'SnowMan keeps a copy of its mod list, versions, load order and options. You can restore it with “Earlier copies”.'
+          : 'It has no mods.'
+      }${warning}`,
       confirmLabel: 'Delete',
       isDangerous: true,
     });
