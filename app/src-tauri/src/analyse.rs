@@ -229,6 +229,11 @@ fn is_program_code(ext: &str) -> bool {
     )
 }
 
+/// Program code that ReShade loads from the folder of the game, a 64-bit program.
+pub fn is_add_on(path: &str) -> bool {
+    matches!(extension(path).as_str(), "addon" | "addon64")
+}
+
 fn is_editor_source(ext: &str) -> bool {
     matches!(
         ext,
@@ -338,6 +343,38 @@ struct Resolved {
 }
 
 pub fn analyse(archive: &Archive, index: &GameIndex) -> InstallPlan {
+    let mut plan = choose_plan(archive, index);
+    if plan.strategy == Strategy::Unsupported {
+        return plan;
+    }
+    // Mod paks and changes to the game's paks are looked for first, without regard to add-ons.
+    let left_out: Vec<String> = archive
+        .files
+        .iter()
+        .filter(|f| {
+            let mut installed = plan.components.iter().flat_map(|c| &c.files);
+            is_add_on(&f.path) && !installed.any(|i| i.source == f.path)
+        })
+        .map(|f| tidy_path(&f.path))
+        .filter(|path| !JUNK.is_match(path) && !plan.warnings.iter().any(|w| w.contains(path)))
+        .collect();
+    if !left_out.is_empty() {
+        plan.warnings.push(format!(
+            "The download also holds an add-on for ReShade, which was left out: {}",
+            listed(&left_out)
+        ));
+    }
+    plan
+}
+
+/// The first few names, as the end of a sentence.
+fn listed(names: &[impl AsRef<str>]) -> String {
+    let first: Vec<&str> = names.iter().take(3).map(AsRef::as_ref).collect();
+    let end = if names.len() > 3 { " and more." } else { "." };
+    first.join(", ") + end
+}
+
+fn choose_plan(archive: &Archive, index: &GameIndex) -> InstallPlan {
     let payload: Vec<Payload> = archive
         .files
         .iter()
@@ -770,6 +807,18 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
     let shaders = files
         .iter()
         .any(|f| matches!(extension(&f.path).as_str(), "fx" | "fxh"));
+    // The folders that ReShade would find add-ons in, without those inside another one.
+    let mut add_ons: Vec<String> = Vec::new();
+    for folder in files
+        .iter()
+        .filter(|f| is_add_on(&f.path))
+        .map(|f| folder_of(&f.path))
+        .collect::<BTreeSet<&str>>()
+    {
+        if !add_ons.iter().any(|a| path_below(folder, a).is_some()) {
+            add_ons.push(folder.to_string());
+        }
+    }
     let presets: Vec<&&Payload> = files
         .iter()
         .filter(|f| {
@@ -783,13 +832,26 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
         || files
             .iter()
             .any(|f| f.path.to_lowercase().contains("reshade"));
-    if loaders.is_empty() && !(mentions_reshade && (shaders || !presets.is_empty())) {
-        return None;
+    if loaders.is_empty() && add_ons.is_empty() {
+        if !shaders && files.iter().any(|f| extension(&f.path) == "addon32") {
+            return Some(unsupported(
+                "This ReShade add-on is made for 32-bit games. SnowRunner is a 64-bit game and cannot load it.",
+                archive,
+                0.9,
+            ));
+        }
+        if !(mentions_reshade && (shaders || !presets.is_empty())) {
+            return None;
+        }
     }
 
     let wanted = |f: &Payload| {
         let ext = extension(&f.path);
-        !is_program(&ext) && !matches!(ext.as_str(), "txt" | "md" | "url" | "pdf" | "log" | "html")
+        !is_program(&ext)
+            && !matches!(
+                ext.as_str(),
+                "txt" | "md" | "url" | "pdf" | "log" | "html" | "addon32"
+            )
     };
     let make = |root: &str| -> Vec<PlanFile> {
         files
@@ -807,11 +869,15 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
     };
 
     let has_loader = !loaders.is_empty();
+    let has_add_on = !add_ons.is_empty();
+    let is_placed_by_add_on = has_add_on && !has_loader && !shaders;
     let components = if let Some(found) = find_separate_loader(files) {
         with_loader_options(&found, make)
     } else if has_loader {
         let roots: Vec<String> = loaders.into_iter().collect();
         variants_or_base(&roots, Strategy::GameDir, make)
+    } else if is_placed_by_add_on {
+        variants_or_base(&add_ons, Strategy::GameDir, make)
     } else {
         if presets.len() > 1 && !shaders {
             let names: Vec<String> = presets.iter().map(|p| p.path.clone()).collect();
@@ -871,17 +937,45 @@ fn plan_game_folder(archive: &Archive, files: &[&Payload]) -> Option<InstallPlan
         .collect();
     let left_out: Vec<&str> = files
         .iter()
-        .filter(|f| is_program_code(&extension(&f.path)) && !installed.contains(f.source))
+        .filter(|f| {
+            let ext = extension(&f.path);
+            wanted(f)
+                && !installed.contains(f.source)
+                && (is_program_code(&ext) || (is_placed_by_add_on && !is_document(&ext)))
+        })
         .map(|f| f.path.as_str())
         .collect();
     if !left_out.is_empty() {
         warnings.push(format!(
-            "SnowMan could not tell where some files with program code belong, so they were left out: {}{}",
-            left_out[..left_out.len().min(3)].join(", "),
-            if left_out.len() > 3 { " and more." } else { "." }
+            "SnowMan could not tell where some files {}, so they were left out: {}",
+            if is_placed_by_add_on {
+                "belong"
+            } else {
+                "with program code belong"
+            },
+            listed(&left_out)
         ));
     }
-    if !has_loader {
+    let misplaced: BTreeSet<&str> = components
+        .iter()
+        .flat_map(|c| &c.files)
+        .filter_map(|f| match &f.target {
+            Target::Game { path } if is_add_on(path) && path.contains('/') => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !misplaced.is_empty() {
+        warnings.push(format!(
+            "ReShade will not find add-ons that are not directly beside the game's program: {}",
+            listed(&misplaced.into_iter().collect::<Vec<_>>())
+        ));
+    }
+    if has_add_on && !has_loader {
+        warnings.push(
+            "This is an add-on for ReShade. It needs the ReShade version with full add-on support in the game folder."
+                .to_string(),
+        );
+    } else if !has_loader {
         warnings.push(
             "This is a preset for ReShade. It only has an effect if ReShade is installed in the game folder."
                 .to_string(),

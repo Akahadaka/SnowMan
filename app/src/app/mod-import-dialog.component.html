@@ -1,0 +1,65 @@
+<app-modal-dialog title="Import a mod" (closed)="closed.emit()">
+  @if (form(); as form) {
+    <form
+      id="mod-import-form"
+      class="grid grid-cols-[minmax(0,1fr)] gap-3"
+      (submit)="submit($event)"
+    >
+      <p class="break-words font-semibold">{{ form.inspection()?.name }}</p>
+      <app-nexus-page-field
+        [page]="form.page()"
+        [error]="form.pageError()"
+        [isReadOnly]="isImporting()"
+        [isLaterPossible]="true"
+        (pageChange)="form.setPage($event)"
+        (checked)="form.checkPage()"
+      />
+      @if (form.options().length) {
+        <label class="form-control">
+          <span class="label label-text">This is</span>
+          <select
+            #choiceField
+            class="select select-bordered w-full"
+            aria-describedby="import-reason"
+            required
+            [disabled]="isImporting()"
+            (change)="form.choose(choiceField.value)"
+          >
+            <option value="" disabled [selected]="form.choice() === null">Choose…</option>
+            <option [value]="newMod" [selected]="form.choice() === newMod">A new mod</option>
+            @for (option of form.options(); track option.key) {
+              <option [value]="option.key" [selected]="form.choice() === option.key">
+                A new version of {{ option.name
+                }}{{ option.isInProfile ? '' : ' (not in this profile)' }}
+              </option>
+            }
+          </select>
+        </label>
+        <p id="import-reason" class="text-sm" aria-live="polite">
+          {{ form.reason() }}
+        </p>
+      }
+      @if (isImporting()) {
+        <p class="flex items-center gap-2 text-sm" role="status">
+          <span class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
+          Importing the mod…
+        </p>
+      } @else if (store.isLocked()) {
+        <p class="text-sm" role="status">You can import it when the game session has ended.</p>
+      }
+    </form>
+  }
+  <ng-container dialogActions>
+    <button type="button" class="btn btn-ghost btn-sm" (click)="closed.emit()">
+      {{ isImporting() ? 'Continue in the background' : 'Cancel' }}
+    </button>
+    <button
+      type="submit"
+      form="mod-import-form"
+      class="btn btn-primary btn-sm"
+      [disabled]="isImporting() || store.isLocked()"
+    >
+      Import
+    </button>
+  </ng-container>
+</app-modal-dialog>

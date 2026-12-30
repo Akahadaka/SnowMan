@@ -7,12 +7,12 @@ Most mods are on as soon as you install them. These two kinds wait until you swi
 
 ## Mods with program code
 
-These mods contain `.dll` or `.asi` files. They run as part of the game with full access to your PC, and antivirus software
+These mods contain `.dll`, `.asi` or `.addon` files. They run as part of the game with full access to your PC, and antivirus software
 may block them. Only switch one on if you trust its author.
 
 ### Loaders
 
-Such a mod needs a loader, a DLL that starts it together with the game. If the download has one, SnowMan installs it too,
+Files that end in `.addon` or `.addon64` need [ReShade](/docs/reshade-add-ons/). Any other such mod needs a loader, a DLL that starts it together with the game. If the download has one, SnowMan installs it too,
 also if it is in a folder of its own.
 
 - If the loader is listed as an option, leave it on, unless another loader already does its work.

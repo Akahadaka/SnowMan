@@ -1,6 +1,7 @@
-import type { AppState, SessionPhase } from './backend.types';
+import type { AppState, ReshadeProblem, SessionPhase } from './backend.types';
 import { hasNothingSelected } from './component-selection';
 import { capitalise, pluralise } from './display-format';
+import { decodeHtmlEntities } from './html-entities';
 import { listInstalledMods, type InstalledMod } from './installed-mods';
 import {
   findActiveInstallation,
@@ -9,6 +10,9 @@ import {
   nameSessionGame,
 } from './installations';
 
+/** Where both versions of ReShade are. */
+export const RESHADE_PAGE = 'https://reshade.me';
+
 export interface LaunchReadiness {
   canStartModded: boolean;
   canStartVanilla: boolean;
@@ -16,6 +20,8 @@ export interface LaunchReadiness {
   message: string;
   /** The fix is on the Settings page. */
   needsSettings: boolean;
+  /** The player has to install ReShade, or its other version. */
+  needsReshade: boolean;
 }
 
 export function describePhase(state: AppState): string {
@@ -38,6 +44,21 @@ export function isDeployable(item: InstalledMod): boolean {
     item.mod.plan.strategy !== 'unsupported' &&
     !hasNothingSelected(item.mod.plan, item.selected)
   );
+}
+
+export function describeReshadeProblem({ kind, mods }: ReshadeProblem): string {
+  const [first, second] = mods.map((name) => `“${decodeHtmlEntities(name)}”`);
+  const names =
+    mods.length > 2
+      ? `${first} and ${mods.length - 1} other mods`
+      : second
+        ? `${first} and ${second}`
+        : first;
+  const reason =
+    kind === 'missing'
+      ? 'there is no ReShade in the game folder'
+      : 'the ReShade in the game folder is the normal version, which loads no add-ons';
+  return `${names} will do nothing: ${reason}. Install the version with full add-on support.`;
 }
 
 export function describeLaunchReadiness(state: AppState): LaunchReadiness {
@@ -84,18 +105,34 @@ export function describeLaunchReadiness(state: AppState): LaunchReadiness {
   if (needsModsPath) {
     messages.push('Some will not load, because the game does not use the chosen mods folder.');
   }
+  if (state.reshadeProblem) {
+    messages.push(describeReshadeProblem(state.reshadeProblem));
+  }
   return {
     canStartModded: true,
     canStartVanilla: true,
     message: messages.join(' '),
     needsSettings: needsModsPath,
+    needsReshade: !!state.reshadeProblem,
   };
 }
 
 function onlyVanilla(message: string): LaunchReadiness {
-  return { canStartModded: false, canStartVanilla: true, message, needsSettings: false };
+  return {
+    canStartModded: false,
+    canStartVanilla: true,
+    message,
+    needsSettings: false,
+    needsReshade: false,
+  };
 }
 
 function blocked(message: string, needsSettings: boolean): LaunchReadiness {
-  return { canStartModded: false, canStartVanilla: false, message, needsSettings };
+  return {
+    canStartModded: false,
+    canStartVanilla: false,
+    message,
+    needsSettings,
+    needsReshade: false,
+  };
 }

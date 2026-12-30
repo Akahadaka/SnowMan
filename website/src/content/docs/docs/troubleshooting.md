@@ -6,6 +6,7 @@ description: What to do when a mod, the game or a restore does not work.
 | Problem | What to do |
 |---|---|
 | A mod does nothing | Check it is switched on and not overruled by a later mod. It may also be made for an older game version: mods with program code say so in their log, see [Logs](/docs/logs/) |
+| A ReShade add-on does nothing | Install the ReShade version **with full add-on support** from <https://reshade.me>, see [ReShade and its add-ons](/docs/reshade-add-ons/) |
 | Truck or map mods (.pak) do not show up | See whether **Settings** says that the game does not use the chosen mods folder |
 | **Waiting for the other game** | Close the other SnowRunner. SnowMan then tidies the Mods folder by itself |
 | The game does not start | Start vanilla. If that works, switch off half of the mods at a time to find the cause |

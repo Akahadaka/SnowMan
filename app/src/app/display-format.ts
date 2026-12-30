@@ -14,6 +14,12 @@ export const STRATEGY_LABELS: Readonly<Record<Strategy, string>> = {
   unsupported: 'Not installable',
 };
 
+/** “A”, “B” and “C”. */
+export function listNames(names: readonly string[]): string {
+  const quoted = names.map((name) => `“${decodeHtmlEntities(name)}”`);
+  return [quoted.slice(0, -1).join(', '), ...quoted.slice(-1)].filter(Boolean).join(' and ');
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return '0 B';

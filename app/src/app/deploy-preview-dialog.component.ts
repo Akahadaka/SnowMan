@@ -13,6 +13,7 @@ import type { DeployPreview } from './backend.types';
 import { DecodeEntitiesPipe } from './decode-entities.pipe';
 import { pluralise } from './display-format';
 import { IconComponent } from './icon.component';
+import { RESHADE_PAGE, describeReshadeProblem } from './launch-readiness';
 import { ModalDialogComponent } from './modal-dialog.component';
 
 /** Works out what the next modded launch would change, without changing it. */
@@ -26,9 +27,20 @@ import { ModalDialogComponent } from './modal-dialog.component';
           {{ summary() }}
         </p>
 
-        @if (result.warnings.length) {
+        @if (result.warnings.length || reshadeProblem()) {
           <h3 class="mt-4 font-semibold">Warnings</h3>
           <ul class="mt-1 grid gap-1">
+            @if (reshadeProblem(); as problem) {
+              <li class="flex items-start gap-2 text-sm">
+                <app-icon class="mt-0.5 text-warning" name="alert" />
+                <span class="min-w-0 break-words">
+                  {{ problem }}
+                  <button type="button" class="link" (click)="store.openUrl(reshadePage)">
+                    Open reshade.me
+                  </button>
+                </span>
+              </li>
+            }
             @for (warning of result.warnings; track $index) {
               <li class="flex items-start gap-2 text-sm">
                 <app-icon class="mt-0.5 text-warning" name="alert" />
@@ -110,6 +122,11 @@ export class DeployPreviewDialogComponent implements OnInit {
     const files = pluralise(preview?.files ?? 0, 'file');
     const paks = preview?.paks.length ? ` in ${preview.paks.join(', ')}` : '';
     return `Start modded would change ${files} of ${this.store.activeGame()}${paks}.`;
+  });
+  protected readonly reshadePage = RESHADE_PAGE;
+  protected readonly reshadeProblem = computed(() => {
+    const problem = this.store.state()?.reshadeProblem;
+    return problem ? describeReshadeProblem(problem) : '';
   });
   private isOpen = true;
 

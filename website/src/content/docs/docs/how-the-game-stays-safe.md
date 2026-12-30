@@ -8,8 +8,8 @@ Steam or Epic installed, so starting the game without SnowMan gives you the game
 Mods that you switched on in the game itself stay on.
 
 SnowMan itself leaves something in the game's folder only if you choose it: with **Start with the game from Epic** it keeps
-[two small files](/docs/going-back-to-a-save/#copy-saves-whenever-you-play) there. Files that a mod with program code writes
-itself, such as its log, stay too.
+[two small files](/docs/going-back-to-a-save/#copy-saves-whenever-you-play) there. Some
+[files that mods make](#files-that-mods-make) stay too.
 
 ## What happens in a modded session
 
@@ -23,6 +23,12 @@ itself, such as its log, stay too.
 4. **It undoes it all when you quit.** SnowMan checks that each package is still the one it changed, and cuts it back
    to its old length. Files that it added are removed, and files that it replaced are put back. So are the Mods folder and
    the profile file.
+
+## Files that mods make
+
+Some mods write settings, logs or compiled shaders into a folder of their own beside the game. SnowMan takes that folder
+out with the mod, keeps these files in its data folder under `made-by-mods`, and puts them back when you next play with
+the mod. Files that a mod writes directly beside `SnowRunner.exe` stay there, except those of ReShade.
 
 ## If something interrupts it
 
