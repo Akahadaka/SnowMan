@@ -43,6 +43,28 @@ Nothing open. (Steam library folders are scanned since iteration 13.)
   remove mods that the account is not subscribed to, subscribe through the API (needs sign-in).
   _Raised during Iteration 13._
 
+## Sharing Profiles
+
+- **Update a profile from a newer shared file**
+  Importing always makes a new profile, so every update of a friend's profile leaves another copy. Give
+  a shared profile an identity and the moment it was shared, both inside the code. If the player already
+  has it, offer "Update" first and "Make a new profile" second, show what changes, and warn if the file is
+  older than what they have. Codes from before have no identity: offer the profile of the same name.
+  If the player changed the profile since, list those changes and offer both "Match the shared profile" and
+  "Merge". Merging compares three lists: the one last received (so keep it with the profile), the player's
+  and the new one. What only one side changed is taken over, what the sharer removed goes, and the
+  sharer wins where both changed the same mod. The player's own mods go before the shared ones, so that the
+  shared ones win file conflicts. Say after a merge that co-op needs equal mods, and name the extra ones.
+  Build on spec 19, which changes the same dialog and import.
+  _Raised after Iteration 23._
+
+- **Backups of the player's profiles, and going back to one**
+  Copy the profiles before anything replaces or deletes one, and once a day if they changed. Going back
+  to one makes a new profile, so it can do no harm itself. Backups are only lists: mods from mod.io are
+  downloaded again, but the files of mods imported by hand must be kept or named as missing.
+  Build this before or together with updating, which is the first thing that overwrites a profile.
+  _Raised after Iteration 23._
+
 ## Logs
 
 - **Tell the player when a mod's log reports a problem**
