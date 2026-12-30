@@ -6,6 +6,7 @@ import {
   describeKnown,
   describeOwnChange,
   explainOwnChange,
+  keepsWay,
   listWays,
 } from './profile-update';
 
@@ -68,6 +69,15 @@ describe('the ways to import a shared profile', () => {
     const hint = (hasBase: boolean) => listWays(known({ canMerge: true, hasBase }))[1].hint;
     expect(hint(true)).toContain('keeps your own changes');
     expect(hint(false)).toContain('Keeps the mods that only you have.');
+  });
+
+  it('keeps what the player chose as long as it is still offered', () => {
+    const merge = known({ canMerge: true });
+    expect(keepsWay('merge', merge, merge)).toBe(true);
+    expect(keepsWay('merge', merge, known({ canMerge: false }))).toBe(false);
+    expect(keepsWay('match', merge, known({ id: 'other' }))).toBe(false);
+    expect(keepsWay('new', null, null)).toBe(true);
+    expect(keepsWay(null, merge, merge)).toBe(false);
   });
 
   it('chooses nothing that could be a mistake', () => {

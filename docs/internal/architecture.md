@@ -254,11 +254,12 @@ The rules and their reasons are in [spec 27](../../plan/spec-27-update-shared-pr
   it again.
 - `App::edit` notes when a profile's mods were changed, and copies the profile before if it is time. Every change of the
   library goes through it, so there is no other place to think of.
-- `Profile::sent` holds the times of sharing it from here, which is how one's own file is recognised.
+- `Profile::sent` holds what was shared from here, which is how one's own file is recognised. `find_base` picks what a
+  code is compared with, from `sent` and `received`, by the code's `history`.
 - `App::begin_filling` marks a profile while its mods are fetched. `App::edit` then refuses changes to it from other
   threads.
 - `inspect_profile` changes the library in one case: a newer code without news becomes the received list.
-- Code that changes a profile's mods without the player asking has to change `received` as well. See `follow` in
+- Code that changes a profile's mods without the player asking has to change `received` and `sent` as well. See `follow` in
   `library.rs` and `follow_restored` in `profile_sharing.rs`.
 - `state()` leaves `received` and `sent` out: the UI gets the outcome of the comparison from `inspect_profile`.
 

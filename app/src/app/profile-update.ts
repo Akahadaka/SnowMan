@@ -81,6 +81,15 @@ export function chooseWay(known: KnownProfile | null): ImportWay | null {
   return known.hasBase ? 'match' : null;
 }
 
+/** Whether what the player chose still means the same after the shared profile was compared again. */
+export function keepsWay(
+  way: ImportWay | null,
+  old: KnownProfile | null,
+  now: KnownProfile | null,
+): boolean {
+  return !!way && old?.id === now?.id && listWays(now).some((option) => option.way === way);
+}
+
 /** How the shared profile and the one that is here belong together. `sharedAt` can be empty. */
 export function describeKnown(
   known: KnownProfile,

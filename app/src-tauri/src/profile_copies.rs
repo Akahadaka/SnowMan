@@ -33,6 +33,8 @@ pub struct StoredProfile {
     pub reason: CopyReason,
     pub share_id: String,
     pub received: Option<Received>,
+    #[serde(default)]
+    pub sent: Vec<Received>,
     pub mods: Vec<CopiedMod>,
 }
 
@@ -123,6 +125,21 @@ impl ProfileCopies {
         self.load(&name).ok_or_else(|| GONE.into())
     }
 
+    /// Everything that was ever shared of the profile that a copy is of, also after that copy was made.
+    pub fn sent(&self, id: &str, library: &Library) -> Vec<Received> {
+        let Some(name) = Name::read(id) else {
+            return Vec::new();
+        };
+        let is_it = |p: &&Profile| Name::new(0, &p.id).profile == name.profile;
+        if let Some(profile) = library.profiles.iter().find(is_it) {
+            return profile.sent.clone();
+        }
+        let newest = self.names().into_iter().find(|n| n.profile == name.profile);
+        newest
+            .and_then(|n| self.load(&n))
+            .map_or(Vec::new(), |c| c.sent)
+    }
+
     /// Copies a profile, unless it is empty.
     pub fn add(&self, library: &Library, id: &str, reason: CopyReason) -> Result<()> {
         match library.profile(id) {
@@ -179,6 +196,7 @@ impl ProfileCopies {
             reason,
             share_id: profile.share_id().into(),
             received: profile.received.clone(),
+            sent: profile.sent.clone(),
             mods: library
                 .describe_mods(profile)
                 .map(|(key, shared)| CopiedMod { key, shared })

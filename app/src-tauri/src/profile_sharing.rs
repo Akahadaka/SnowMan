@@ -4,16 +4,18 @@
 use super::{lock, modio_key, name_version, App, Event};
 use crate::deploy;
 use crate::error::{Context, Result};
-use crate::library::{read_profile_code, Library, Reach, SharedMod, SharedOutcome};
+use crate::library::{
+    has_other_options, read_profile_code, Library, Reach, SharedMod, SharedOutcome,
+};
 use crate::model::{
-    AppState, CopyReason, FileByHand, ImportFailure, ImportResult, LibraryMod, Profile,
-    ProfileCopy, ProfileMod, Received, ReceivedMod, SharedModPreview, SharedModStatus,
-    SharedProfilePreview, UpdateWay,
+    AppState, CopyReason, FileByHand, ImportFailure, ImportResult, LibraryMod, ProfileCopy,
+    ProfileMod, Received, ReceivedMod, SharedModPreview, SharedModStatus, SharedProfilePreview,
+    UpdateWay,
 };
 use crate::modio;
 use crate::profile_copies::CopiedMod;
 use crate::profile_updates::{
-    describe_known, find_known, find_matches_in, receive_same, Comparison,
+    describe_known, find_base, find_known, find_matches_in, receive_same, Comparison,
 };
 use crate::shared_imports::{describe_file, find_matches, Match};
 use std::collections::HashSet;
@@ -47,15 +49,30 @@ impl Drop for FillingGuard<'_> {
 const BEING_FILLED: &str =
     "SnowMan is still getting the mods of this profile. Wait until that is done.";
 
-/// Whether a profile was changed by more than the update of a mod that it shares with others.
-fn is_disturbed(old: &Profile, new: &Profile) -> bool {
+/// Whether a profile was changed by more than SnowMan does by itself: the update of a mod that it shares
+/// with others, and what that needs.
+fn is_disturbed(old: &Library, new: &Library, id: &str) -> bool {
+    let (Some(before), Some(after)) = (old.profile(id), new.profile(id)) else {
+        return true;
+    };
+    let is_updated = |m: &ProfileMod| {
+        let find = |library: &Library| {
+            let item = library.find(&m.key, m.file_id)?;
+            let plan = serde_json::to_string(&item.plan).ok()?;
+            Some((item.folder.clone(), item.sha256.clone(), plan))
+        };
+        find(old) != find(new)
+    };
     let is_same = |(a, b): (&ProfileMod, &ProfileMod)| {
-        let is_updated = a.file_id != b.file_id;
         a.key == b.key
             && a.pinned == b.pinned
-            && (is_updated || a.enabled == b.enabled && a.selected == b.selected)
+            && ((a.enabled == b.enabled && a.selected == b.selected)
+                || a.file_id != b.file_id
+                || is_updated(a))
     };
-    old.mods.len() != new.mods.len() || !old.mods.iter().zip(&new.mods).all(is_same)
+    let had = |m: &&ProfileMod| before.mods.iter().any(|old| old.key == m.key);
+    let kept: Vec<&ProfileMod> = after.mods.iter().filter(had).collect();
+    kept.len() != before.mods.len() || !before.mods.iter().zip(kept).all(is_same)
 }
 
 impl App {
@@ -72,10 +89,8 @@ impl App {
     pub(super) fn require_undisturbed(&self, old: &Library, new: &Library) -> Result<()> {
         let filling = lock(&self.filling);
         for (id, by) in filling.iter() {
-            let Some(old) = old.profile(id).filter(|_| *by != thread::current().id()) else {
-                continue;
-            };
-            if new.profile(id).is_none_or(|new| is_disturbed(old, new)) {
+            let is_other = *by != thread::current().id() && old.profile(id).is_some();
+            if is_other && is_disturbed(old, new, id) {
                 return Err(BEING_FILLED.into());
             }
         }
@@ -83,13 +98,20 @@ impl App {
     }
 
     pub fn export_profile(&self, id: &str) -> Result<String> {
-        let code = lock(&self.library).export_profile(id)?;
-        // Only for recognising one's own file later, so it must not get in the way.
-        let at = read_profile_code(&code)?.shared_at;
-        if let Err(error) = self.edit(|l| l.note_sent(id, &at)) {
-            self.log(&error);
+        let mut code = String::new();
+        let saved = self.edit(|l| {
+            code = l.export_profile(id)?;
+            Ok(())
+        });
+        // What is remembered of it only helps later, so it must not get in the way.
+        match saved {
+            Err(error) if code.is_empty() => Err(error),
+            Err(error) => {
+                self.log(&error);
+                Ok(code)
+            }
+            Ok(_) => Ok(code),
         }
-        Ok(code)
     }
 
     pub fn save_profile_file(&self, id: &str, path: &str) -> Result<()> {
@@ -131,7 +153,10 @@ impl App {
         let known = find_known(&library, &shared);
         let matches = known.map_or_else(
             || find_matches(&shared.mods, &library.mods),
-            |(profile, _)| find_matches_in(&library, profile, &shared.mods),
+            |(profile, _)| {
+                let base = find_base(profile, &shared).list;
+                find_matches_in(&library, profile, base, &shared.mods)
+            },
         );
         if let Some((id, received)) = receive_same(&library, &shared) {
             let is_free = !lock(&self.filling).contains_key(&id);
@@ -194,6 +219,7 @@ impl App {
         })?;
         let received = Received {
             at: shared.shared_at,
+            history: shared.history,
             mods: shared
                 .mods
                 .into_iter()
@@ -234,8 +260,9 @@ impl App {
         self.copy_profile(id, CopyReason::Update)?;
         let before = lock(&self.library).clone();
         let profile = before.profile(id).ok_or("That profile no longer exists.")?;
-        let matches = find_matches_in(&before, profile, &shared.mods);
-        let comparison = Comparison::new(&before, profile, &shared.mods, &matches);
+        let base = find_base(profile, &shared).list;
+        let matches = find_matches_in(&before, profile, base, &shared.mods);
+        let comparison = Comparison::new(&before, profile, base, &shared.mods, &matches);
         let plan = comparison.plan(way, drop);
         let (mut result, got) = self.fill_profile(&Filling {
             profile: id,
@@ -243,7 +270,7 @@ impl App {
             matches: &matches,
             is_own: false,
         })?;
-        let received = comparison.received(&shared.shared_at, &plan, way, got);
+        let received = comparison.received(&shared, &plan, way, got);
         self.edit(|l| {
             result.removed = l.finish_import(id, &shared.share_id, Some(received), &plan.gone)?;
             Ok(())
@@ -353,6 +380,14 @@ impl App {
             }
             got.push(entry());
         }
+        // Meanwhile, SnowMan can have moved some to another version for another profile.
+        let library = lock(&self.library);
+        for got in got.iter_mut().flatten() {
+            if let Some(now) = library.entry(profile, &got.key) {
+                got.clone_from(now);
+            }
+        }
+        drop(library);
         Ok((result, got))
     }
 
@@ -414,6 +449,7 @@ impl App {
     }
 
     pub fn delete_profile(&self, id: &str) -> Result<AppState> {
+        let _filling = self.begin_filling(id)?;
         self.copy_profile(id, CopyReason::Delete)?;
         self.edit(|l| l.delete_profile(id))?;
         // Versions that only this profile used have gone with it.
@@ -436,6 +472,7 @@ impl App {
     pub fn restore_profile(&self, copy: &str, name: &str) -> Result<ImportResult> {
         self.game()?;
         self.require_idle()?;
+        let mut sent = self.copies.sent(copy, &lock(&self.library));
         let copy = self.copies.read(copy)?;
         let matches = find_copied(&copy.mods, &lock(&self.library));
         let wanted: Vec<Option<SharedMod>> =
@@ -449,23 +486,33 @@ impl App {
             is_own: true,
         })?;
         let mut received = copy.received;
-        for (copied, got) in copy.mods.iter().zip(&got) {
-            follow_restored(&mut received, copied, got.as_ref());
-        }
-        self.edit(|l| l.finish_import(&profile, "", received, &[]).map(|_| ()))?;
+        self.edit(|l| {
+            for (copied, got) in copy.mods.iter().zip(&got) {
+                let item = got.as_ref().and_then(|m| l.find(&m.key, m.file_id));
+                let got = got.as_ref().zip(item);
+                for list in received.iter_mut().chain(&mut sent) {
+                    follow_restored(list, copied, got);
+                }
+            }
+            l.finish_import(&profile, "", received.take(), &[])?;
+            l.set_sent(&profile, std::mem::take(&mut sent))
+        })?;
         Ok(result)
     }
 }
 
 /// What could not be restored as it was is not the player's doing, so it is not to look like it when the
 /// next shared profile comes.
-fn follow_restored(received: &mut Option<Received>, copied: &CopiedMod, got: Option<&ProfileMod>) {
-    let mods = received.iter_mut().flat_map(|r| &mut r.mods);
+fn follow_restored(
+    list: &mut Received,
+    copied: &CopiedMod,
+    got: Option<(&ProfileMod, &LibraryMod)>,
+) {
     let is_it = |m: &&mut ReceivedMod| m.entry.as_ref().is_some_and(|e| e.key == copied.key);
-    let Some(received) = mods.into_iter().find(is_it) else {
+    let Some(received) = list.mods.iter_mut().find(is_it) else {
         return;
     };
-    let (Some(entry), Some(got)) = (&mut received.entry, got) else {
+    let (Some(entry), Some((got, item))) = (&mut received.entry, got) else {
         received.entry = None;
         return;
     };
@@ -476,7 +523,9 @@ fn follow_restored(received: &mut Option<Received>, copied: &CopiedMod, got: Opt
     if entry.enabled == old.enabled {
         entry.enabled = got.enabled;
     }
-    if entry.selected == old.selected {
+    // A copy lists the options that are on, also if they are as they start.
+    let (received, copied) = (entry.selected.as_deref(), old.selected.as_deref());
+    if received == copied || !has_other_options(&item.plan, received, copied) {
         entry.selected.clone_from(&got.selected);
     }
 }

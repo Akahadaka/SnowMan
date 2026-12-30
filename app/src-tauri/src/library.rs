@@ -3,7 +3,9 @@
 use crate::analyse::{ComponentKind, InstallPlan, Strategy};
 use crate::error::{Context, Result};
 use crate::installations::SavedInstallation;
-use crate::model::{LibraryMod, Profile, ProfileMod, Received, Settings};
+use crate::model::{
+    tidy_history, LibraryMod, Profile, ProfileMod, Received, ReceivedMod, Settings,
+};
 use crate::nexus_page;
 use base64::Engine;
 use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
@@ -23,6 +25,8 @@ const LOCAL_IDS: i64 = 99_999_999;
 const MAX_SHARED_MODS: usize = 2000;
 /// How many times of sharing a profile are remembered.
 const MAX_SENT: usize = 100;
+/// How many of these with their mods.
+const MAX_SENT_LISTS: usize = 10;
 const NOT_INSTALLED: &str = "That mod is no longer installed.";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -352,7 +356,7 @@ impl Library {
                     .find(|m| m.key == key && m.file_id == entry.file_id);
                 let before = entry.clone();
                 carry_over(entry, old.map(|m| &m.plan), &plan);
-                follow(&mut profile.received, &before, entry);
+                follow(&mut profile.received, &mut profile.sent, &before, entry);
                 entry.file_id = file_id;
             }
             if let Some(pin) = pin.filter(|_| is_target) {
@@ -509,7 +513,7 @@ impl Library {
                 if same(&entry.key, entry.file_id) {
                     let before = entry.clone();
                     carry_over(entry, Some(&self.mods[at].plan), &item.plan);
-                    follow(&mut profile.received, &before, entry);
+                    follow(&mut profile.received, &mut profile.sent, &before, entry);
                 }
             }
         }
@@ -584,13 +588,20 @@ impl Library {
         }
     }
 
-    /// Remembers when a profile was shared from here.
-    pub fn note_sent(&mut self, id: &str, at: &str) -> Result<()> {
-        let sent = &mut self.profile_mut(id)?.sent;
-        if sent.last().is_none_or(|last| last != at) {
-            sent.push(at.into());
-        }
-        sent.drain(..sent.len().saturating_sub(MAX_SENT));
+    /// Remembers what was shared from here.
+    fn note_sent(&mut self, id: &str, sent: Received) -> Result<()> {
+        let list = &mut self.profile_mut(id)?.sent;
+        list.retain(|s| s.at != sent.at);
+        list.push(sent);
+        list.drain(..list.len().saturating_sub(MAX_SENT));
+        let old = list.len().saturating_sub(MAX_SENT_LISTS);
+        list[..old].iter_mut().for_each(|s| s.mods.clear());
+        Ok(())
+    }
+
+    /// For a profile that was brought back: what had been shared from it.
+    pub fn set_sent(&mut self, id: &str, sent: Vec<Received>) -> Result<()> {
+        self.profile_mut(id)?.sent = sent;
         Ok(())
     }
 
@@ -609,6 +620,13 @@ impl Library {
             self.remove_from_profile(id, key)?;
         }
         let profile = self.profile_mut(id)?;
+        let mut received = received;
+        if let (Some(old), Some(new)) = (profile.received.take(), &mut received) {
+            // Whoever gets this profile next can still have what went into it before.
+            new.history.extend(old.history);
+            new.history.push(old.at);
+            new.history = tidy_history(std::mem::take(&mut new.history));
+        }
         profile.received = received;
         if !share_id.is_empty() {
             profile.share_id = share_id.into();
@@ -638,19 +656,41 @@ impl Library {
         })
     }
 
-    pub fn export_profile(&self, id: &str) -> Result<String> {
+    pub fn export_profile(&mut self, id: &str) -> Result<String> {
         let profile = self.profile(id).ok_or("That profile no longer exists.")?;
+        let list = self
+            .describe_mods(profile)
+            .map(|(key, shared)| ReceivedMod {
+                shared,
+                entry: profile.mods.iter().find(|m| m.key == key).cloned(),
+            });
+        let list: Vec<ReceivedMod> = list.collect();
+        // Sharing the same again does not make it newer.
+        let is_same = |sent: &&Received| {
+            let (old, new) = (sent.mods.iter(), list.iter());
+            old.map(|m| &m.shared).eq(new.map(|m| &m.shared))
+                && profile.received.as_ref().is_none_or(|r| r.at <= sent.at)
+        };
+        let at = profile.sent.last().filter(is_same);
+        let at = at.map_or_else(now, |sent| sent.at.clone());
+        let mut history = profile.history();
+        history.retain(|old| *old != at);
         let shared = SharedProfile {
             name: profile.name.clone(),
             share_id: profile.share_id().into(),
-            shared_at: now(),
-            mods: self
-                .describe_mods(profile)
-                .map(|(_, shared)| shared)
-                .collect(),
+            shared_at: at.clone(),
+            history,
+            mods: list.iter().map(|m| m.shared.clone()).collect(),
         };
         let json = serde_json::to_vec(&shared).context(|| "Cannot export the profile")?;
-        write_profile_code(&json)
+        let code = write_profile_code(&json)?;
+        let sent = Received {
+            at,
+            history: Vec::new(),
+            mods: list,
+        };
+        self.note_sent(id, sent)?;
+        Ok(code)
     }
 }
 
@@ -726,9 +766,15 @@ fn carry_over(entry: &mut ProfileMod, old: Option<&InstallPlan>, new: &InstallPl
     }
 }
 
-/// Fitting a mod to another version is not the player's doing, so what was received changes with it.
-fn follow(received: &mut Option<Received>, before: &ProfileMod, after: &ProfileMod) {
-    let entries = received.iter_mut().flat_map(|r| &mut r.mods);
+/// Fitting a mod to another version is not the player's doing, so what it is compared with later
+/// changes too.
+fn follow(
+    received: &mut Option<Received>,
+    sent: &mut [Received],
+    before: &ProfileMod,
+    after: &ProfileMod,
+) {
+    let entries = received.iter_mut().chain(sent).flat_map(|r| &mut r.mods);
     for entry in entries.filter_map(|m| m.entry.as_mut()) {
         if entry.key != before.key {
             continue;
@@ -802,6 +848,14 @@ pub struct SharedProfile {
     pub share_id: String,
     #[serde(default, deserialize_with = "text_or_nothing")]
     pub shared_at: String,
+    /// When the versions were shared that it was made from, so that everybody can find the last one that
+    /// both players had. The newest first.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "texts_or_nothing"
+    )]
+    pub history: Vec<String>,
     pub mods: Vec<SharedMod>,
 }
 
@@ -843,6 +897,22 @@ fn text_or_nothing<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<St
     Ok(value.as_str().unwrap_or_default().into())
 }
 
+fn texts_or_nothing<'de, D: Deserializer<'de>>(
+    from: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    let texts = value.as_array().into_iter().flatten();
+    Ok(texts.filter_map(|t| t.as_str().map(String::from)).collect())
+}
+
+/// Always in the same form, so that times can be compared as text. Empty if it is none.
+fn clean_time(at: &str) -> String {
+    // In the future, it would make every later code look old.
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|at| at.to_utc().min(chrono::Utc::now()))
+        .map_or_else(|_| String::new(), format_time)
+}
+
 impl SharedProfile {
     /// Codes come from strangers.
     fn clean(&mut self) {
@@ -850,10 +920,8 @@ impl SharedProfile {
         if self.share_id.len() > 64 || !self.share_id.chars().all(is_id) {
             self.share_id.clear();
         }
-        // In the future, it would make every later code look old.
-        let at = chrono::DateTime::parse_from_rfc3339(&self.shared_at)
-            .map(|at| at.to_utc().min(chrono::Utc::now()));
-        self.shared_at = at.map_or_else(|_| String::new(), format_time);
+        self.shared_at = clean_time(&self.shared_at);
+        self.history = tidy_history(self.history.iter().map(|at| clean_time(at)).collect());
         self.mods.iter_mut().for_each(SharedMod::clean);
         // A profile has a mod only once. The last one counts.
         let ids: Vec<i64> = self.mods.iter().map(|m| m.id).collect();
@@ -1067,15 +1135,18 @@ pub mod tests {
         let mut l = library();
         let id = l.active_profile_id.clone();
         let read =
-            |l: &Library, id: &str| read_profile_code(&l.export_profile(id).unwrap()).unwrap();
-        let shared = read(&l, &id);
+            |l: &mut Library, id: &str| read_profile_code(&l.export_profile(id).unwrap()).unwrap();
+        let shared = read(&mut l, &id);
         assert_eq!(shared.share_id, id);
         assert!(shared.shared_at.ends_with('Z') && shared.shared_at <= now());
         // Another player shares it back, and a duplicate is a profile of its own.
         l.finish_import(&id, "p123", None, &[]).unwrap();
-        assert_eq!(read(&l, &id).share_id, "p123");
+        assert_eq!(read(&mut l, &id).share_id, "p123");
         l.duplicate_profile(&id, "Copy").unwrap();
-        assert_eq!(read(&l, &l.active_profile_id).share_id, l.active_profile_id);
+        let copy = l.active_profile_id.clone();
+        let shared = read(&mut l, &copy);
+        assert_eq!(shared.share_id, copy);
+        assert!(shared.history.is_empty());
 
         let clean = |share_id: serde_json::Value, shared_at: &str| {
             let json = serde_json::json!({
@@ -1112,6 +1183,58 @@ pub mod tests {
     }
 
     #[test]
+    fn a_shared_code_says_what_it_was_made_from() {
+        let mut l = library();
+        let id = l.active_profile_id.clone();
+        let at = |day: usize| format!("2026-01-{day:02}T00:00:00Z");
+        let receive = |l: &mut Library, day: usize, history: Vec<String>| {
+            let received = Received {
+                at: at(day),
+                history,
+                ..Received::default()
+            };
+            l.finish_import(&id, "", Some(received), &[]).unwrap();
+        };
+        let export = |l: &mut Library| read_profile_code(&l.export_profile(&id).unwrap()).unwrap();
+        receive(&mut l, 2, vec![at(1)]);
+        receive(&mut l, 4, vec![at(3), at(1)]);
+        let first = export(&mut l);
+        assert_eq!(first.history, [at(4), at(3), at(2), at(1)]);
+        // Sharing the same again does not make it newer.
+        l.profile_mut(&id).unwrap().sent[0].at = at(5);
+        let again = export(&mut l);
+        assert_eq!((again.shared_at, again.history), (at(5), first.history));
+        l.set_enabled("a", false).unwrap();
+        let next = export(&mut l);
+        assert!(next.shared_at > at(5));
+        assert_eq!(next.history[0], at(5));
+        assert_eq!(l.active().sent.len(), 2);
+
+        for n in 0..30 {
+            l.active_mut().sent.last_mut().unwrap().at = format!("2026-02-{:02}T00:00:00Z", n + 1);
+            l.set_enabled("a", n % 2 == 0).unwrap();
+            assert!(export(&mut l).history.len() <= 20);
+        }
+        let with_mods = l.active().sent.iter().filter(|s| !s.mods.is_empty());
+        assert_eq!(
+            (with_mods.count(), l.active().sent.len()),
+            (MAX_SENT_LISTS, 32)
+        );
+
+        // Codes come from strangers.
+        let json = serde_json::json!({ "mods": [], "history": [
+            "2026-01-01T01:00:00+01:00", 5, "x", "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z"
+        ]});
+        let read = |json: serde_json::Value| {
+            read_profile_code(&write_profile_code(json.to_string().as_bytes()).unwrap()).unwrap()
+        };
+        assert_eq!(read(json).history, [at(2), at(1)]);
+        assert!(read(serde_json::json!({ "mods": [], "history": 5 }))
+            .history
+            .is_empty());
+    }
+
+    #[test]
     fn a_shared_profile_has_a_limit() {
         let one = serde_json::json!({ "id": 0, "name": "x", "enabled": true });
         let read = |count: usize| {
@@ -1133,8 +1256,8 @@ pub mod tests {
         let shared = l.describe_mods(l.active()).next().unwrap().1;
         let entry = l.entry(id, "a").cloned();
         let base = Received {
-            at: String::new(),
-            mods: vec![crate::model::ReceivedMod { shared, entry }],
+            mods: vec![ReceivedMod { shared, entry }],
+            ..Received::default()
         };
         l.finish_import(id, "", Some(base), &[]).unwrap();
         // The next version has a new part, which is on.
@@ -1256,8 +1379,8 @@ pub mod tests {
 
     #[test]
     fn a_shared_code_survives_a_round_trip() {
-        let l = library();
-        let code = l.export_profile(&l.active_profile_id).unwrap();
+        let mut l = library();
+        let code = l.export_profile(&l.active_profile_id.clone()).unwrap();
         let shared = read_profile_code(&format!(" {code}\r\n")).unwrap();
         assert_eq!(shared.mods.len(), 3);
         assert_eq!((shared.mods[0].id, shared.mods[0].enabled), (1, true));
@@ -1287,7 +1410,7 @@ pub mod tests {
         };
         let known = (page.to_string(), sha256.clone());
         let none = (String::new(), String::new());
-        let code = l.export_profile(&l.active_profile_id).unwrap();
+        let code = l.export_profile(&l.active_profile_id.clone()).unwrap();
         // "c" is the one that was imported.
         assert_eq!(read(&code), [none.clone(), none.clone(), known.clone()]);
 

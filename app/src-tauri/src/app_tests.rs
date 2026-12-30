@@ -3648,6 +3648,11 @@ impl World {
     }
 }
 
+/// Times of sharing are only that exact.
+fn wait_a_second() {
+    std::thread::sleep(Duration::from_millis(1100));
+}
+
 /// A host and a friend who has imported the host's profile. Returns the ids of the two profiles.
 fn a_shared_crew() -> (World, World, String, String) {
     let (host, friend) = (world(), world());
@@ -3755,11 +3760,37 @@ fn merging_keeps_what_the_player_changed() {
     let known = friend.known(&code);
     assert_eq!(known.own_changes.len(), 2, "still known as the player's");
 
-    // Shared back, it is the host's profile, which has never received anything.
+    // Shared back, it is the host's profile, and is compared with what the host had shared.
+    host.app.set_enabled("modio-7", false).unwrap();
+    wait_a_second();
     let back = friend.app.export_profile(&own).unwrap();
+    assert_eq!(
+        friend.app.export_profile(&own).unwrap(),
+        back,
+        "nothing new"
+    );
     let known = host.known(&back);
     assert_eq!(known.id, theirs);
-    assert!(known.is_certain && !known.has_base);
+    assert!(known.is_certain && known.has_base && !known.is_older);
+    assert_eq!((known.changes.len(), known.own_changes.len()), (3, 1));
+    host.install_other(9, 1, &host.app.state().active_profile_id);
+    host.app
+        .edit(|l| l.remove_from_profile(&theirs, "modio-9"))
+        .unwrap();
+    host.app
+        .update_profile(&back, &theirs, UpdateWay::Merge, &[])
+        .unwrap();
+    let mut both = merged.clone();
+    both[1].2 = false;
+    assert_eq!(host.mods_in(&theirs), both);
+
+    // And there again, it is compared with what came from here.
+    friend.app.set_enabled("modio-8", true).unwrap();
+    wait_a_second();
+    let again = host.app.export_profile(&theirs).unwrap();
+    let known = friend.known(&again);
+    assert_eq!(known.own_changes.len(), 1, "{:?}", known.own_changes);
+    assert!(known.own_changes[0].is_kept);
 
     friend
         .app
@@ -3850,6 +3881,8 @@ fn a_deleted_profile_comes_back_as_it_was() {
 #[test]
 fn a_profile_that_is_being_filled_is_left_alone() {
     let (host, friend, theirs, own) = a_shared_crew();
+    let hud = friend.import_new(&friend.archive("Hud.zip", &MILD_AND_WILD), "");
+    let copies = friend.app.list_profile_copies().len();
     let _filling = friend.app.begin_filling(&own).unwrap();
     // From another thread, as every command runs in one of its own.
     std::thread::scope(|scope| {
@@ -3862,14 +3895,25 @@ fn a_profile_that_is_being_filled_is_left_alone() {
             let code = host.app.export_profile(&theirs).unwrap();
             let update = app.update_profile(&code, &own, UpdateWay::Match, &[]);
             assert!(update.is_err());
+            assert_eq!(
+                app.list_profile_copies().len(),
+                copies,
+                "nothing was deleted"
+            );
             // The rest goes on, also an update that reaches this profile.
             let other = friend.add_profile("Other");
             friend.install_version(2, Reach::Update(Some(&other)));
             app.edit(|l| l.rename_profile(&own, "Renamed")).unwrap();
+            // Code is turned off, and what an update needs is added.
+            let code = [("dinput8.dll", "code"), ("mods/Walk.dll", "code")];
+            app.import_local(&friend.archive("Hud 2.zip", &code), Some(&hud), "")
+                .unwrap();
+            app.edit(|l| l.add_to_profile(&own, "modio-9")).unwrap();
         });
         others.join().unwrap();
     });
     assert_eq!(friend.version_in(&own), (2, false));
+    assert!(friend.mods_in(&own).contains(&(hud, 0, false)));
     friend
         .app
         .edit(|l| l.remove_from_profile(&own, "modio-8"))
@@ -3881,7 +3925,7 @@ fn an_old_file_of_ones_own_is_recognised_after_an_import_too() {
     let (host, _friend, theirs, _own) = a_shared_crew();
     let received = crate::model::Received {
         at: "2026-01-01T00:00:00Z".into(),
-        mods: Vec::new(),
+        ..crate::model::Received::default()
     };
     host.app
         .edit(|l| {
@@ -3967,4 +4011,23 @@ fn what_could_not_be_restored_was_not_taken_out_by_the_player() {
     assert!(known.is_certain && known.has_base);
     assert_eq!(known.changes.len(), 1);
     assert!(known.own_changes.is_empty());
+}
+
+#[test]
+fn a_restored_profile_still_knows_what_was_shared_from_it() {
+    let (host, friend, _theirs, own) = a_shared_crew();
+    wait_a_second();
+    friend.app.set_enabled("modio-8", false).unwrap();
+    let mine = friend.app.export_profile(&own).unwrap();
+    friend.app.delete_profile(&own).unwrap();
+    let copy = friend.app.list_profile_copies().remove(0);
+    friend.app.restore_profile(&copy.id, "Crew").unwrap();
+    let known = friend.known(&mine);
+    assert!(known.changes.is_empty() && known.has_base);
+    wait_a_second();
+    friend.app.set_enabled("modio-7", false).unwrap();
+    let known = friend.known(&mine);
+    assert!(known.is_older && known.is_changed_since);
+    assert_eq!(known.own_changes.len(), 1);
+    drop(host);
 }

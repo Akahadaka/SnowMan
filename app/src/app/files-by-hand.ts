@@ -80,9 +80,12 @@ export function describePreparation(
 }
 
 export function summariseImport(result: ImportResult): string {
-  const { installed, leftOff, failed, toFetch, removed } = result;
+  const { installed, leftOff, failed, toFetch, toCompare, removed } = result;
   const succeeded = installed.length + leftOff.length;
   if (!succeeded && !failed.length && !toFetch.length && !removed.length) {
+    if (toCompare.length) {
+      return `No mods had to be changed, but ${toCompare.length} may be another file than the shared one.`;
+    }
     return result.notes.length ? 'No mods had to be changed.' : 'There was nothing to do.';
   }
   const parts = [`${pluralise(succeeded, 'mod')} succeeded`];

@@ -67,6 +67,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 27: an unpinned version is never the player's own change. Reason: it moves whenever another profile is updated, so every import would ask about something that nobody decided.
 - Iteration 27: a profile of the same name is offered but not chosen. Reason: everybody's first profile is called "Default".
 - Iteration 27: restoring a copy always makes a new profile. Reason: going back can then never destroy anything itself.
+- Iteration 27: codes carry the times of the versions they were made from (`history`). Reason: without a common version, a profile that goes back and forth between friends loses changes, and nobody is told.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.

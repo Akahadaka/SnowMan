@@ -176,6 +176,10 @@
         <span class="loading loading-spinner loading-sm text-primary" aria-hidden="true"></span>
         Downloading the profile’s mods. This can take a while.
       </p>
+    } @else if (isHeldUp()) {
+      <p class="text-sm" role="status">
+        An earlier copy of a profile is being restored. You can update when that is done.
+      </p>
     } @else if (store.isLocked()) {
       <p class="text-sm" role="status">You can import it when the game session has ended.</p>
     }
@@ -188,7 +192,7 @@
       type="submit"
       form="profile-import-form"
       class="btn btn-primary btn-sm"
-      [disabled]="!preview() || !way() || isImporting() || store.isLocked()"
+      [disabled]="!preview() || !way() || isImporting() || isHeldUp() || store.isLocked()"
     >
       {{ way() === 'match' || way() === 'merge' ? 'Update' : 'Import' }}
     </button>

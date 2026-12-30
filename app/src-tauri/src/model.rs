@@ -137,14 +137,25 @@ pub struct Profile {
     /// What it was when it came from another player. Left out of the copy sent to the UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received: Option<Received>,
-    /// When it was shared from here, so that one's own file is recognised. Also left out for the UI.
+    /// What was shared from here, the newest last. A profile that comes back is compared with it, and
+    /// one's own file is recognised. Only the newest have their mods. Also left out for the UI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sent: Vec<String>,
+    pub sent: Vec<Received>,
     /// Load order: later mods win.
     pub mods: Vec<ProfileMod>,
 }
 
 impl Profile {
+    /// When everything was shared that went into this profile, or came out of it. The newest first.
+    pub fn history(&self) -> Vec<String> {
+        let received = self
+            .received
+            .iter()
+            .flat_map(|r| r.history.iter().chain([&r.at]));
+        let all = received.chain(self.sent.iter().map(|s| &s.at));
+        tidy_history(all.cloned().collect())
+    }
+
     /// The id under which it is shared. A profile that was made here is shared under its own.
     pub fn share_id(&self) -> &str {
         if self.share_id.is_empty() {
@@ -155,12 +166,26 @@ impl Profile {
     }
 }
 
-/// A shared profile as it was when it was imported last. It tells the player's changes from those of
-/// the other player.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// The newest first, each once, and not without end.
+pub fn tidy_history(mut history: Vec<String>) -> Vec<String> {
+    history.retain(|at| !at.is_empty());
+    history.sort_unstable_by(|a, b| b.cmp(a));
+    history.dedup();
+    history.truncate(MAX_HISTORY);
+    history
+}
+
+const MAX_HISTORY: usize = 20;
+
+/// A shared profile as it was when it was imported last, or shared from here. It tells the player's
+/// changes from those of the other player.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Received {
     /// When it was shared. Empty if that is not known.
     pub at: String,
+    /// See [`Profile::history`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<String>,
     pub mods: Vec<ReceivedMod>,
 }
 
