@@ -10,12 +10,18 @@ export function suggestCopyName(name: string, existingNames: readonly string[]):
   return `${stem} (${number})`;
 }
 
-/** A file name for a shared profile, without the characters that Windows refuses. */
-export function profileFileName(name: string): string {
+/**
+ * A file name for a shared profile, without the characters that Windows refuses. The day, in a form
+ * that sorts, shows everybody which file is the latest.
+ */
+export function profileFileName(name: string, sharedOn = new Date()): string {
   const stem = name
     .replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ')
     .replace(/\s+/g, ' ')
     .replace(/[. ]+$/, '')
     .trim();
-  return `${stem || 'profile'}.snowman`;
+  const year = String(sharedOn.getFullYear());
+  const month = String(sharedOn.getMonth() + 1).padStart(2, '0');
+  const day = String(sharedOn.getDate()).padStart(2, '0');
+  return `${stem || 'profile'} ${year}-${month}-${day}.snowman`;
 }
