@@ -47,6 +47,21 @@ describe('the page with ready-made profiles', () => {
     }
   });
 
+  it('can be updated by a newer version of the same file', () => {
+    for (const file of files) {
+      const profile = readProfile(file);
+      // Whoever has imported one keeps its id, so it must never change.
+      assert.equal(profile.share_id, `snowman-${file.replace('.snowman', '')}`);
+      const times = [profile.shared_at, ...(profile.history ?? [])];
+      for (const time of times) {
+        assert.match(time, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, file);
+        // SnowMan takes a time in the future for now, and then the next version would look old.
+        assert.ok(Date.parse(time) <= Date.now(), file);
+      }
+      assert.deepEqual(times, [...new Set(times)].sort().reverse(), `${file}: the newest first`);
+    }
+  });
+
   it('marks the mods with program code', () => {
     const count = (file) => main.querySelectorAll(`[data-profile="${file}"] li .code`).length;
     assert.equal(count('next-gen-driver.snowman'), 5);
