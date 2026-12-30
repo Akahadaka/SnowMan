@@ -16,6 +16,9 @@ change both together.
 | `proxy_loaders.rs`, `pe.rs` | Gives loaders of the same name different ones, from what the DLLs offer and the game needs |
 | `reshade.rs` | Tells the ReShade that loads add-ons from the one that does not |
 | `nexus_page.rs` | Checks the addresses of pages on Nexus Mods |
+| `profile_sharing.rs` | The part of `App` that shares, imports, updates and restores profiles |
+| `profile_updates.rs` | What a shared profile changes here, what the player changed, and merging the two |
+| `profile_copies.rs` | Earlier copies of profiles; decides which stay |
 | `shared_imports.rs` | Which imported mod here is the one of a shared profile |
 | `option_notes.rs` | Gives each option the readme of its own folder |
 | `merge.rs` | Three-way merge against the game's own file |
@@ -237,6 +240,30 @@ Imported mods have the `id` 0 in a code, with `page` and `sha256`. `shared_impor
 at once: first by checksum, then by page if that leaves no doubt. Codes come from strangers, so `SharedMod::clean`
 drops every page and checksum that is not valid. The page becomes a button.
 
+### Updating one
+
+The rules and their reasons are in [spec 27](../../plan/spec-27-update-shared-profiles.md). In short:
+
+- `share_id` in a code is the id of the profile that was shared first, and stays the same when others share it on. Use
+  `Profile::share_id()`, because the field is empty for a profile that was made here.
+- `Profile::received` is the list as it was imported last, with what this profile got for each mod. The difference between
+  the two is not the player's doing. `profile_updates.rs` compares by field, and has no side effects.
+- `App::fill_profile` does the work for a new profile, an update and a restored copy. It puts each mod at the end, so the
+  player's own come first after a merge. Mods to take out go last, in `Library::finish_import`.
+- Never ask `install_one_modio` for the version that the profile uses: that is how a repair is requested, and downloads
+  it again.
+- `App::edit` notes when a profile's mods were changed, and copies the profile before if it is time. Every change of the
+  library goes through it, so there is no other place to think of.
+- `Profile::sent` holds what was shared from here, which is how one's own file is recognised. `find_base` picks what a
+  code is compared with, from `sent` and `received`, by the code's `history`.
+- `App::begin_filling` marks a profile while its mods are fetched. `App::edit` then refuses changes to it from other
+  threads.
+- `inspect_profile` changes the library in one case: a newer code without news becomes the received list.
+- Code that changes a profile's mods without the player asking has to change `received`, `received_before` and
+  `sent` as well. See `follow` in
+  `library.rs` and `follow_restored` in `profile_sharing.rs`.
+- `state()` leaves `received` and `sent` out: the UI gets the outcome of the comparison from `inspect_profile`.
+
 ## Start
 
 `create_main_window` in `lib.rs` creates the window with the background of the Windows theme, so it is
@@ -252,7 +279,7 @@ never white while WebView2 loads. Its colours must equal `base-100` in `tailwind
 
 ```sh
 cd app
-npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering|stuck|foreign|reshade
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|back|two|choose|waiting|copies|untidy|recovering|stuck|foreign|reshade
 npx tauri dev              # the real app
 npm test && npm run lint && npm run format:check
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings

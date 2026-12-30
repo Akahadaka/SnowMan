@@ -124,6 +124,7 @@ export interface ProfileMod {
   selected: string[] | null;
 }
 
+/** Rust also keeps in it where it was shared and when it was changed, which the UI has no use for. */
 export interface Profile {
   id: string;
   name: string;
@@ -305,6 +306,8 @@ export interface ImportResult {
   toFetch: FileByHand[];
   /** Mods that are used because they come from the same page. They can be another file. */
   toCompare: FileByHand[];
+  /** Taken out of the profile, because the shared one no longer has them. */
+  removed: string[];
 }
 
 /**
@@ -329,7 +332,80 @@ export interface SharedModPreview {
 export interface SharedProfilePreview {
   /** Empty in codes from older versions of SnowMan. */
   name: string;
+  /** Also empty in codes from older versions. */
+  sharedAt: string;
+  /** The profile here that it can update. */
+  known: KnownProfile | null;
   mods: SharedModPreview[];
+}
+
+/**
+ * `order` is the load order, which belongs to no mod in particular. `file`: another file of a mod that
+ * was imported by hand, which only the player can get.
+ */
+export type ModChangeKind =
+  | 'added'
+  | 'removed'
+  | 'version'
+  | 'switchedOn'
+  | 'switchedOff'
+  | 'options'
+  | 'pinned'
+  | 'unpinned'
+  | 'file'
+  | 'order';
+
+/** What becoming the shared profile would change about a mod. */
+export interface ModChange {
+  name: string;
+  kind: ModChangeKind;
+  /** The version here. Empty if it has none, or the mod is not in the profile. */
+  from: string;
+  /** The shared version. */
+  to: string;
+}
+
+/** What the player has changed, and the shared profile has not. */
+export interface OwnChange {
+  /** Of a mod that only the player has. Empty for the others. */
+  key: string;
+  name: string;
+  kind: ModChangeKind;
+  /** Merging keeps it. Otherwise the other player has changed the same. */
+  isKept: boolean;
+}
+
+export interface KnownProfile {
+  id: string;
+  name: string;
+  /** Otherwise it only has the same name. */
+  isCertain: boolean;
+  /** The shared one is from before `knownAt`. */
+  isOlder: boolean;
+  /** When the one that was imported last was shared, or when the profile was changed. */
+  knownAt: string;
+  /** `knownAt` is when the profile was changed. */
+  isChangedSince: boolean;
+  /** It is known what was imported last, so also what the player has changed since. */
+  hasBase: boolean;
+  canMerge: boolean;
+  changes: ModChange[];
+  ownChanges: OwnChange[];
+}
+
+/** `match`: it becomes the shared one. `merge`: the player's own changes stay where possible. */
+export type UpdateWay = 'match' | 'merge';
+
+export type CopyReason = 'change' | 'update' | 'delete';
+
+/** An earlier copy of a profile. */
+export interface ProfileCopy {
+  id: string;
+  name: string;
+  /** Unix seconds. */
+  madeAt: number;
+  reason: CopyReason;
+  modCount: number;
 }
 
 export type LogSource = 'snowman' | 'mod' | 'game';
@@ -517,6 +593,12 @@ export interface Commands {
   select_profile: [{ id: string }, AppState];
   export_profile: [{ id: string }, string];
   import_profile: [{ code: string; name: string }, ImportResult];
+  /** `drop`: the keys of own mods that a merge should not keep. */
+  update_profile: [{ code: string; id: string; way: UpdateWay; drop: string[] }, ImportResult];
+  /** Newest first. */
+  list_profile_copies: [void, ProfileCopy[]];
+  /** Makes a new profile from an earlier copy. */
+  restore_profile: [{ copy: string; name: string }, ImportResult];
   inspect_profile: [{ code: string }, SharedProfilePreview];
   save_profile_file: [{ id: string; path: string }, null];
   /** The code inside a profile file. */

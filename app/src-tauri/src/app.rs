@@ -14,38 +14,39 @@ use crate::installations::{
     find_profile_file, is_inside, is_store_shared, name_of, phrase_of, store_name,
     SavedInstallation,
 };
-use crate::library::{read_profile_code, version_folder, Library, Reach, SharedMod, SharedOutcome};
+use crate::library::{version_folder, Library, Reach, SharedMod};
 use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
-    AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, EpicStarter, FileByHand,
-    GameUpdate, ImportFailure, ImportInspection, ImportResult, Installation, LaunchMode,
-    LibraryMod, LogFile, LogText, ModDetails, ModVersion, ModVersions, Profile, ReshadeProblem,
-    ReshadeProblemKind, SavesStatus, Session, SessionPhase, Settings, SharedModPreview,
-    SharedModStatus, SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
+    AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, EpicStarter, GameUpdate,
+    ImportFailure, ImportInspection, ImportResult, Installation, LaunchMode, LibraryMod, LogFile,
+    LogText, ModDetails, ModVersion, ModVersions, Profile, ReshadeProblem, ReshadeProblemKind,
+    SavesStatus, Session, SessionPhase, Settings, StoreId, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
 use crate::nexus_page;
+use crate::profile_copies::ProfileCopies;
 use crate::reshade::{self, Build};
 use crate::secrets::{self, Secret};
-use crate::shared_imports::{describe_file, find_matches, Match};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+#[path = "profile_sharing.rs"]
+mod profile_sharing;
 #[path = "save_watch.rs"]
 mod save_watch;
 use save_watch::Saves;
 
 const SAVE_BACKUPS_KEPT: usize = 10;
 const MAX_LOG: u64 = 1 << 20;
-const MAX_PROFILE_FILE: u64 = 1 << 20;
 /// How often to look whether the game or an update of it runs.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 2000 });
 /// Pause between attempts to restore files that something still holds.
@@ -171,6 +172,9 @@ pub struct App {
     /// A profile file that the UI has not asked for yet.
     opened_profile: Mutex<Option<PathBuf>>,
     saves: Saves,
+    copies: ProfileCopies,
+    /// The profiles that are being filled with shared mods, and by which thread.
+    filling: Mutex<HashMap<String, ThreadId>>,
     emit: Emit,
 }
 
@@ -284,7 +288,7 @@ impl From<CatalogMod> for Origin {
     }
 }
 
-fn modio_key(id: i64) -> String {
+pub fn modio_key(id: i64) -> String {
     format!("modio-{id}")
 }
 
@@ -327,6 +331,8 @@ impl App {
             revision: Mutex::default(),
             opened_profile: Mutex::default(),
             saves: Saves::open(&data),
+            copies: ProfileCopies::open(&data),
+            filling: Mutex::default(),
             data,
             documents,
             secret_service,
@@ -481,6 +487,12 @@ impl App {
         let credentials = lock(&self.credentials).clone();
         let problem = game::folders(&library.settings.install_path).err();
         let reshade_problem = self.reshade_problem(&library);
+        let mut profiles = library.profiles.clone();
+        for profile in &mut profiles {
+            profile.received = None;
+            profile.sent.clear();
+            profile.received_before.clear();
+        }
         let mut mods = library.mods.clone();
         for item in &mut mods {
             item.update_available = item.modio_id > 0
@@ -501,7 +513,7 @@ impl App {
             needs_restore,
             only_mods_folder_left: deploy::is_only_mods_folder_left(&self.data),
             settings: library.settings,
-            profiles: library.profiles,
+            profiles,
             active_profile_id: library.active_profile_id,
             library: mods,
             session,
@@ -594,7 +606,12 @@ impl App {
             let mut library = lock(&self.library);
             let mut next = library.clone();
             change(&mut next)?;
+            self.require_undisturbed(&library, &next)?;
             next.refresh_settings();
+            next.note_changes(&library);
+            if let Err(error) = self.copies.add_before(&library, &next) {
+                self.log(&error);
+            }
             next.save(&self.data)?;
             *library = next;
         }
@@ -1964,213 +1981,6 @@ impl App {
         Ok(result)
     }
 
-    pub fn export_profile(&self, id: &str) -> Result<String> {
-        lock(&self.library).export_profile(id)
-    }
-
-    pub fn save_profile_file(&self, id: &str, path: &str) -> Result<()> {
-        let code = self.export_profile(id)?;
-        deploy::write_atomic(Path::new(path), code.as_bytes())
-    }
-
-    /// Returns the code in a profile file.
-    pub fn read_profile_file(path: &Path) -> Result<String> {
-        let mut code = String::new();
-        fs::File::open(path)
-            .and_then(|f| f.take(MAX_PROFILE_FILE).read_to_string(&mut code))
-            .context(|| format!("Cannot read {}", path.display()))?;
-        read_profile_code(&code)?;
-        Ok(code.trim().into())
-    }
-
-    /// Remembers a profile file that the program was started with, and tells the UI.
-    pub fn open_profile_file(&self, arguments: impl Iterator<Item = PathBuf>) {
-        let is_profile = |p: &PathBuf| {
-            p.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("snowman"))
-        };
-        if let Some(path) = arguments.into_iter().find(is_profile) {
-            *lock(&self.opened_profile) = Some(path);
-            (self.emit)(Event::ProfileOpened);
-        }
-    }
-
-    pub fn take_opened_profile(&self) -> Result<Option<String>> {
-        let path = lock(&self.opened_profile).take();
-        path.map(|p| Self::read_profile_file(&p)).transpose()
-    }
-
-    /// Lists what a shared profile holds. Downloads nothing.
-    pub fn inspect_profile(&self, code: &str) -> Result<SharedProfilePreview> {
-        let shared = read_profile_code(code)?;
-        let library = lock(&self.library);
-        let matches = find_matches(&shared.mods, &library.mods);
-        let status = |wanted: &SharedMod, found: &Option<Match>| {
-            if wanted.id <= 0 {
-                return match found {
-                    Some(found) if found.is_same_file => SharedModStatus::Installed,
-                    Some(_) => SharedModStatus::SamePage,
-                    None => SharedModStatus::ByHand,
-                };
-            }
-            let key = modio_key(wanted.id);
-            // A code from an older SnowMan does not say which version, so any will do.
-            let own = if wanted.file == 0 {
-                library.newest(&key)
-            } else {
-                library.find(&key, wanted.file)
-            };
-            own.map_or(SharedModStatus::Download, |_| SharedModStatus::Installed)
-        };
-        Ok(SharedProfilePreview {
-            mods: shared
-                .mods
-                .iter()
-                .zip(&matches)
-                .map(|(wanted, found)| SharedModPreview {
-                    status: status(wanted, found),
-                    name: wanted.name.clone(),
-                    version: wanted.version.clone(),
-                    pinned: wanted.pinned,
-                    enabled: wanted.enabled,
-                    page: wanted.page.clone(),
-                    has_checksum: !wanted.sha256.is_empty(),
-                })
-                .collect(),
-            name: shared.name,
-        })
-    }
-
-    pub fn import_profile(&self, code: &str, name: &str) -> Result<ImportResult> {
-        self.game()?;
-        self.require_idle()?;
-        let shared = read_profile_code(code)?;
-        // The user can switch to another profile while this goes on.
-        let mut profile = String::new();
-        self.edit(|l| {
-            profile = l.add_profile(name, Vec::new())?;
-            Ok(())
-        })?;
-        let mut result = ImportResult::default();
-        let matches = find_matches(&shared.mods, &lock(&self.library).mods);
-        for (wanted, found) in shared.mods.iter().zip(&matches) {
-            let is_from_modio = wanted.id > 0;
-            let fetched = match found {
-                _ if is_from_modio => self.fetch_shared(wanted, &profile),
-                Some(found) => self
-                    .edit(|l| l.add_to_profile(&profile, &found.key))
-                    .map(|_| None),
-                None => {
-                    let library = lock(&self.library);
-                    let file = describe_file(wanted, &matches, &library.mods);
-                    result.to_fetch.push(file);
-                    continue;
-                }
-            };
-            let error = match fetched {
-                Ok(note) => {
-                    result.notes.extend(note);
-                    None
-                }
-                Err(error) => Some(error),
-            };
-            if let Some(found) = found
-                .as_ref()
-                .filter(|m| !m.is_same_file && error.is_none())
-            {
-                let library = lock(&self.library);
-                result.to_compare.push(FileByHand {
-                    here: library
-                        .newest(&found.key)
-                        .map(|m| m.name.clone())
-                        .into_iter()
-                        .collect(),
-                    ..describe_file(wanted, &matches, &library.mods)
-                });
-            }
-            let key = found
-                .as_ref()
-                .map_or_else(|| modio_key(wanted.id), |m| m.key.clone());
-            if lock(&self.library).is_in_profile(&profile, &key) {
-                let mut added = SharedOutcome::default();
-                self.edit(|l| {
-                    added = l.add_shared(&profile, &key, wanted)?;
-                    Ok(())
-                })?;
-                if added.options_differ {
-                    result.notes.push(format!(
-                        "{}: some of the shared options do not exist here. Check its options.",
-                        wanted.name
-                    ));
-                }
-                if added.is_left_off {
-                    result.left_off.push(wanted.name.clone());
-                } else if error.is_none() {
-                    result.installed.push(wanted.name.clone());
-                }
-            }
-            if let Some(error) = error {
-                result.failed.push(ImportFailure {
-                    name: wanted.name.clone(),
-                    error,
-                });
-            }
-        }
-        Ok(result)
-    }
-
-    /// Adds a shared mod from mod.io to a profile, in the same version if possible. Other profiles
-    /// keep theirs. Returns what is different, if anything.
-    fn fetch_shared(&self, wanted: &SharedMod, profile: &str) -> Result<Option<String>> {
-        if wanted.file == 0 {
-            // A code from an older SnowMan, which does not say more.
-            if !self.reuse(wanted.id, profile)?
-                && self.install_one_modio(wanted.id, Reach::Only(profile, None), None)?
-            {
-                self.add_dependencies(wanted.id, profile, &mut HashSet::from([wanted.id]))?;
-            }
-            return Ok(None);
-        }
-        let key = modio_key(wanted.id);
-        self.wait_until_free(&key);
-        // The list is complete as it is: what a mod needs is in it, unless the player removed it.
-        let exactly = Reach::Only(profile, Some(wanted.pinned));
-        let Err(error) = self.install_one_modio(wanted.id, exactly, Some(wanted)) else {
-            return Ok(None);
-        };
-        // Any other version is better than nothing. Authors delete old files, and then the newest one
-        // is what the others will move to.
-        let is_gone = modio::is_gone(&error);
-        let newest = if is_gone {
-            self.install_one_modio(wanted.id, Reach::Only(profile, None), None)
-                .map(|_| ())
-                .map_err(|e| format!("The shared version is no longer on mod.io. The newest: {e}"))
-        } else {
-            // Trying again can still give the right version.
-            Err(error)
-        };
-        if let Err(error) = newest {
-            if !self.reuse(wanted.id, profile)? {
-                return Err(error);
-            }
-        }
-        let version = lock(&self.library)
-            .used_by(profile, &key)
-            .map_or(String::new(), |m| m.version.clone());
-        Ok(Some(format!(
-            "{}: the shared version {} {}. You have {}{}, so playing together may not work.",
-            wanted.name,
-            name_version(&wanted.version),
-            if is_gone {
-                "is no longer on mod.io"
-            } else {
-                "could not be downloaded"
-            },
-            name_version(&version),
-            if wanted.pinned { ", not pinned" } else { "" }
-        )))
-    }
-
     /// Uninstalls a mod in every version, or only takes it out of the active profile. If no other
     /// profile has it, that is the same.
     pub fn remove_mod(&self, key: &str, everywhere: bool) -> Result<AppState> {
@@ -2188,13 +1998,6 @@ impl App {
             l.remove_mod(key);
             Ok(())
         })?;
-        self.clean_up();
-        Ok(self.state())
-    }
-
-    pub fn delete_profile(&self, id: &str) -> Result<AppState> {
-        self.edit(|l| l.delete_profile(id))?;
-        // Versions that only this profile used have gone with it.
         self.clean_up();
         Ok(self.state())
     }

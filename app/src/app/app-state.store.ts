@@ -9,10 +9,12 @@ import type {
   LibraryMod,
   ModVersion,
   ModVersions,
+  ProfileCopy,
   Settings,
   SharedProfilePreview,
   StoreId,
   TaskProgress,
+  UpdateWay,
 } from './backend.types';
 import { hasOptions } from './component-selection';
 import { decodeHtmlEntities } from './html-entities';
@@ -31,6 +33,11 @@ import { NotificationStore } from './notification.store';
 /** Commands whose result is the whole new state. */
 type StateCommand = {
   [N in keyof Commands]: Commands[N][1] extends AppState ? N : never;
+}[keyof Commands];
+
+/** Commands that change the state, but return a report about it instead. */
+type ReportCommand = {
+  [N in keyof Commands]: Commands[N][1] extends ImportResult ? N : never;
 }[keyof Commands];
 
 export type OpenFolderTarget = Commands['open_folder'][0]['which'];
@@ -235,6 +242,26 @@ export class AppStateStore {
 
   importProfile(code: string, name: string): Promise<boolean> {
     return this.reportOn('Import profile', 'import_profile', { code, name });
+  }
+
+  /** `drop` are the keys of own mods that a merge should not keep. */
+  updateProfile(
+    code: string,
+    id: string,
+    way: UpdateWay,
+    drop: readonly string[],
+  ): Promise<boolean> {
+    const params = { code, id, way, drop: [...drop] };
+    return this.reportOn('Update profile', 'update_profile', params);
+  }
+
+  listProfileCopies(): Promise<ProfileCopy[] | null> {
+    return this.ask('list_profile_copies', 'list_profile_copies');
+  }
+
+  /** Makes a new profile from an earlier copy. */
+  restoreProfile(copy: string, name: string): Promise<boolean> {
+    return this.reportOn('Restore profile', 'restore_profile', { copy, name });
   }
 
   // Mods
@@ -474,8 +501,7 @@ export class AppStateStore {
     return (await this.run(name, pendingKey, ...params)) ?? null;
   }
 
-  /** For commands that change the state but return a report about it instead. */
-  private async reportOn<N extends 'import_profile' | 'update_all' | 'import_game_mods'>(
+  private async reportOn<N extends ReportCommand>(
     title: string,
     name: N,
     ...params: CommandParams<N>
@@ -488,7 +514,7 @@ export class AppStateStore {
     if (!result) {
       return false;
     }
-    this.openReports.update((reports) => [...reports, { title, result }]);
+    this.openReports.update((reports) => [...reports, { title, result: result as ImportResult }]);
     return true;
   }
 
