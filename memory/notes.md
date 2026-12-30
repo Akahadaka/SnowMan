@@ -24,6 +24,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 16 branch: feature/16-two-installations (built; AC-14 with the real games is open)
 - Iteration 18 branch: feature/18-log-reader
 - Iteration 23 branch: feature/23-epic-starter (on top of 14; AC-08 and AC-09, by hand and with the real game, are open)
+- Iteration 24 branch: feature/24-website
 - Iteration 27 branch: feature/27-update-shared-profiles (holds feat/date-in-shared-file-name)
 
 ## Decision Log
@@ -63,6 +64,12 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 23: a `version.dll` in the game's folder starts SnowMan with the game from Epic. Reason: Epic has no launch options that can start another program, and a program that always runs is not wanted.
 - Iteration 23: SnowMan's starter leaves a folder that is no longer listed as a game from Epic (removed, other store, other folder), and the change is refused if the starter cannot go. Reason: otherwise it would stay for good, with no switch to turn it off.
 - Iteration 23: the starter holds no lock while it loads Windows' `version.dll`. Reason: a test showed that the game hangs if another library asks for a version while Windows loads it.
+- Iteration 24: the user guide lives in `website/src/content/docs/docs/`, not in `docs/`. Reason: Starlight expects its pages there, and a second copy would drift.
+- Iteration 24: deploying is a job of its own that runs no npm code of the website. Reason: building runs hundreds of packages, and none of them should have the right to deploy.
+- Iteration 24: the live site and the releases follow `main`. Reason: the owner's decision, so that the documentation matches the released version.
+- Iteration 24: the licence is GPL-3.0 (the owner's decision), with an extra permission for UnRAR in the README. Reason: UnRAR may not be used to make a RAR archiver, a restriction that the GPL does not allow. Without the permission nobody else could pass SnowMan on.
+- Iteration 24: releases have no `.msi`. Reason: its uninstaller does not run `installer-hooks.nsh`, which takes the Epic starter out of the game's folder.
+- Iteration 24: the release workflow does not open the pull request to `main` itself. Reason: GitHub runs no checks for a pull request that a workflow opened, and this repository does not allow it.
 - Iteration 27: importing a newer code updates the profile, and the player chooses between matching and merging. Matching is the default. Reason: co-op needs equal mods, and a merge is only equal once the others have it too.
 - Iteration 27: an unpinned version is never the player's own change. Reason: it moves whenever another profile is updated, so every import would ask about something that nobody decided.
 - Iteration 27: a profile of the same name is offered but not chosen. Reason: everybody's first profile is called "Default".

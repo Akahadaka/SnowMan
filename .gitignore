@@ -1,0 +1,6 @@
+# Written by the Firebase CLI
+/.firebase/
+firebase-debug*.log
+
+# Written by the sign-in step of the deploy workflow
+gha-creds-*.json

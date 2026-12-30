@@ -22,8 +22,14 @@ Do not duplicate full project knowledge here.
 - docs/README.md
   - Use for: documentation structure and update obligations each iteration
 
+- website/src/content/docs/docs/
+  - Use for: the user guide, one page per subject. Edit it here: the website is built from it
+
 - docs/internal/architecture.md
   - Use for: which Rust module does what, how sessions stay reversible, how to test safely
+
+- docs/internal/releasing.md
+  - Use for: how a merge to main becomes a release and the live website
 
 ## Routing Rules
 - If asked What should we build next:

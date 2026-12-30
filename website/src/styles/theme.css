@@ -1,0 +1,34 @@
+/*
+ * The colours of the app (app/tailwind.config.js and DaisyUI's light and dark themes), under Starlight's names.
+ * The landing page uses them too. The app's blue #4a90b8 is too light for text on white, so the light theme
+ * uses the darker blue of the logo.
+ */
+:root {
+  --sl-color-accent-low: #173a4d;
+  --sl-color-accent: #4a90b8;
+  --sl-color-accent-high: #a5d3ec;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e8edf1;
+  --sl-color-gray-2: #bcc6cf;
+  --sl-color-gray-3: #929faa;
+  --sl-color-gray-4: #4d5a66;
+  --sl-color-gray-5: #2f3842;
+  --sl-color-gray-6: #191e24;
+  --sl-color-black: #1d232a;
+  --sl-color-hairline-light: var(--sl-color-gray-5);
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #d5e8f3;
+  --sl-color-accent: #1f6f9f;
+  --sl-color-accent-high: #134a6b;
+  --sl-color-white: #14181d;
+  --sl-color-gray-1: #232a32;
+  --sl-color-gray-2: #37414b;
+  --sl-color-gray-3: #56636f;
+  --sl-color-gray-4: #84919c;
+  --sl-color-gray-5: #c5cdd4;
+  --sl-color-gray-6: #eaeef1;
+  --sl-color-gray-7: #f4f6f8;
+  --sl-color-black: #ffffff;
+}
