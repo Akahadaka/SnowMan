@@ -491,6 +491,7 @@ impl App {
         for profile in &mut profiles {
             profile.received = None;
             profile.sent.clear();
+            profile.received_before.clear();
         }
         let mut mods = library.mods.clone();
         for item in &mut mods {

@@ -135,6 +135,9 @@ SnowMan warns you if the file is older than what you have. A profile that you im
 possible, or that only has the same name, can be updated too. Look at the list of changes first: SnowMan cannot tell then
 which of the differences are yours.
 
+When you share a profile that you have imported, it still lists the mods that you could not get, and code that SnowMan
+left off counts as on. Your friends do not lose them that way.
+
 ### Earlier copies
 
 SnowMan copies a profile before it is updated from a shared one or deleted, and otherwise before a change, once

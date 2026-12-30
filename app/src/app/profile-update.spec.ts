@@ -112,6 +112,10 @@ describe('describeKnown', () => {
   });
 
   it('warns about an old file', () => {
+    expect(describeKnown(known({ isOlder: true }), '2026-12-28T12:00:00Z')).toEqual({
+      text: '“Crew” already has what was new in this version, which was shared on 28 December 2026. It has changed since.',
+      isWarning: true,
+    });
     expect(describeKnown(known({ isOlder: true }), '2026-12-10T12:00:00Z')).toEqual({
       text: 'This is an old version of “Crew”. It was shared on 10 December 2026, and yours was shared on 20 December 2026.',
       isWarning: true,

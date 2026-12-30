@@ -107,7 +107,12 @@ export function describeKnown(
     const which = known.isCertain
       ? `This is an old version of ${name}.`
       : `You have a profile with the same name, ${name}, and this one is older.`;
-    return { text: `${which} It was shared on ${shared}, and ${since}.`, isWarning: true };
+    // One from another friend can be newer than the last one, and still have gone into this profile.
+    const isIncluded = !known.isChangedSince && sharedAt > known.knownAt;
+    const text = isIncluded
+      ? `${name} already has what was new in this version, which was shared on ${shared}. It has changed since.`
+      : `${which} It was shared on ${shared}, and ${since}.`;
+    return { text, isWarning: true };
   }
   if (!known.isCertain) {
     return {

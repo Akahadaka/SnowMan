@@ -486,16 +486,21 @@ impl App {
             is_own: true,
         })?;
         let mut received = copy.received;
+        let mut before = copy.received_before;
         self.edit(|l| {
             for (copied, got) in copy.mods.iter().zip(&got) {
                 let item = got.as_ref().and_then(|m| l.find(&m.key, m.file_id));
                 let got = got.as_ref().zip(item);
-                for list in received.iter_mut().chain(&mut sent) {
+                for list in received.iter_mut().chain(&mut before).chain(&mut sent) {
                     follow_restored(list, copied, got);
                 }
             }
             l.finish_import(&profile, "", received.take(), &[])?;
-            l.set_sent(&profile, std::mem::take(&mut sent))
+            l.set_past(
+                &profile,
+                std::mem::take(&mut sent),
+                std::mem::take(&mut before),
+            )
         })?;
         Ok(result)
     }

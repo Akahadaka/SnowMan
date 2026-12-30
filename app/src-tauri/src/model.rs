@@ -137,6 +137,9 @@ pub struct Profile {
     /// What it was when it came from another player. Left out of the copy sent to the UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received: Option<Received>,
+    /// The ones before that, the newest last. Friends can still have them. Also left out for the UI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub received_before: Vec<Received>,
     /// What was shared from here, the newest last. A profile that comes back is compared with it, and
     /// one's own file is recognised. Only the newest have their mods. Also left out for the UI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

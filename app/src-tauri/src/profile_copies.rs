@@ -34,6 +34,8 @@ pub struct StoredProfile {
     pub share_id: String,
     pub received: Option<Received>,
     #[serde(default)]
+    pub received_before: Vec<Received>,
+    #[serde(default)]
     pub sent: Vec<Received>,
     pub mods: Vec<CopiedMod>,
 }
@@ -196,6 +198,7 @@ impl ProfileCopies {
             reason,
             share_id: profile.share_id().into(),
             received: profile.received.clone(),
+            received_before: profile.received_before.clone(),
             sent: profile.sent.clone(),
             mods: library
                 .describe_mods(profile)

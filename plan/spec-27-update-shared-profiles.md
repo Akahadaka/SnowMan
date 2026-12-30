@@ -42,7 +42,13 @@ and what it was then (the last 10 times). A code with one of those times is the 
 **A shared profile is compared with the last version that both had:** the newest one in the code's `history` that was
 received or shared from here. When a friend shares a profile back, that is the one the player had sent, not the one that
 the player had once received. Comparing with that one would take back what the player has changed since, and call it news.
-Without such a version, the one that was received last counts.
+The last 10 received ones are kept for that, so friends can change the same version at the same time.
+If a code has a `history`, but none of it is known here, there is nothing to compare with, and nothing is chosen at first.
+A code without one is compared with what was received last.
+
+**What a player could not have is passed on as it was received:** a mod that still has to be fetched stays in the
+code, and program code that was left off counts as on. Otherwise a friend who shares a profile back would take these mods
+from everybody else.
 
 - **A newer code without news is remembered as soon as it is looked at.** Otherwise the next one would be compared with
   a list that is out of date, and the sharer's changes would look like the player's.

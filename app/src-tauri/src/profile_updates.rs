@@ -109,8 +109,12 @@ enum BaseKind {
     Own,
     /// The last one that both players had, and the shared one is new.
     Common,
-    /// The last one that was received. The shared one can be older, or not say what it was made from.
+    /// The last one that was received. The shared one does not say what it was made from.
     Last,
+    /// The same, and the shared one went into this profile long ago.
+    Past,
+    /// They have gone different ways, and nobody knows since when.
+    Lost,
 }
 
 pub fn find_base<'a>(profile: &'a Profile, shared: &SharedProfile) -> Base<'a> {
@@ -129,18 +133,55 @@ pub fn find_base<'a>(profile: &'a Profile, shared: &SharedProfile) -> Base<'a> {
             return base(Some(sent), BaseKind::Own);
         }
     }
-    if profile.history().contains(&shared.shared_at) {
+    if received.is_some_and(|r| r.at == shared.shared_at) {
         return base(received, BaseKind::Last);
+    }
+    if profile.history().contains(&shared.shared_at) {
+        return base(received, BaseKind::Past);
     }
     let sent = profile.sent.iter().filter(|s| !s.mods.is_empty());
     let common = sent
+        .chain(&profile.received_before)
         .chain(received)
         .filter(|list| shared.history.contains(&list.at))
         .max_by(|a, b| a.at.cmp(&b.at));
     match common {
         Some(list) => base(Some(list), BaseKind::Common),
-        None => base(received, BaseKind::Last),
+        None if shared.history.is_empty() => base(received, BaseKind::Last),
+        None => base(None, BaseKind::Lost),
     }
+}
+
+/// The mods of a profile for a code. What the player could not have is no decision, so it is passed on
+/// as it was received: a mod that is still missing, and code that was left off.
+pub fn describe_shared(library: &Library, profile: &Profile) -> Vec<ReceivedMod> {
+    let mut list: Vec<ReceivedMod> = library
+        .describe_mods(profile)
+        .map(|(key, shared)| ReceivedMod {
+            shared,
+            entry: profile.mods.iter().find(|m| m.key == key).cloned(),
+        })
+        .collect();
+    let received = profile.received.as_ref().map_or(&[][..], |r| &r.mods);
+    let keys = find_keys(received, library, profile);
+    let mut next = 0;
+    for (old, key) in received.iter().zip(keys) {
+        let is_it = |m: &ReceivedMod| m.entry.as_ref().map(|e| &e.key) == key.as_ref();
+        let found = list.iter().position(|m| m.entry.is_some() && is_it(m));
+        match (found, &old.entry) {
+            (Some(at), entry) => {
+                let is_left_off = entry.as_ref().is_some_and(|e| !e.enabled);
+                list[at].shared.enabled |= is_left_off && old.shared.enabled;
+                next = at + 1;
+            }
+            (None, None) => {
+                list.insert(next, old.clone());
+                next += 1;
+            }
+            (None, Some(_)) => {}
+        }
+    }
+    list
 }
 
 /// As [`find_matches`], for a profile that is here. What was received for a mod stays the one that is
@@ -235,10 +276,13 @@ pub fn describe_known(
     // A file of the player's own is old as soon as the profile was changed after it.
     let list = base.list.filter(|_| base.kind != BaseKind::Own);
     let known_at = list.map_or(&profile.changed_at, |r| &r.at);
-    let is_older = base.kind != BaseKind::Common
-        && !shared.shared_at.is_empty()
-        && !known_at.is_empty()
-        && shared.shared_at < *known_at;
+    let is_before =
+        !shared.shared_at.is_empty() && !known_at.is_empty() && shared.shared_at < *known_at;
+    let is_older = match base.kind {
+        BaseKind::Common | BaseKind::Lost => false,
+        BaseKind::Past => true,
+        BaseKind::Own | BaseKind::Last => is_before,
+    };
     let own_changes = comparison.own_changes();
     Some(KnownProfile {
         id: profile.id.clone(),
@@ -524,6 +568,8 @@ impl<'a> Pair<'a> {
             ),
         });
         let received = base.and_then(|b| b.entry.as_ref());
+        // Another mod can have taken its place, which starts as any other.
+        let received = received.filter(|r| now.is_some_and(|(entry, _)| r.key == entry.key));
         let own = match (now, received) {
             (Some((entry, item)), Some(received)) => Fields {
                 // An unpinned mod moves with the updates of other profiles, which decides nothing.
@@ -747,6 +793,7 @@ mod tests {
                 share_id: String::new(),
                 changed_at: String::new(),
                 sent: Vec::new(),
+                received_before: Vec::new(),
                 received: received.map(|mods| Received {
                     at: "2026-12-01T00:00:00Z".into(),
                     mods,
@@ -1364,5 +1411,98 @@ mod tests {
         library.profiles[0].received.as_mut().unwrap().history = vec![t3.clone(), t2];
         let known = describe(&library, &new);
         assert!(known.is_older && !known.can_merge);
+    }
+
+    fn look(library: &Library, code: &SharedProfile) -> KnownProfile {
+        let profile = &library.profiles[0];
+        let base = find_base(profile, code).list;
+        let matches = find_matches_in(library, profile, base, &code.mods);
+        describe_known(library, code, &matches).unwrap()
+    }
+
+    #[test]
+    fn friends_can_change_the_same_version_at_the_same_time() {
+        let [t1, t2, t3] = ["01", "02", "03"].map(|day| format!("2026-12-{day}T00:00:00Z"));
+        // The first friend had added 2, and that was taken over.
+        let mut library = library(vec![entry(1), entry(2)], Some(received(&[1])));
+        let id = "own".to_string();
+        let second = Received {
+            at: t2.clone(),
+            history: vec![t1.clone()],
+            mods: received(&[1, 2]),
+        };
+        library.finish_import(&id, "", Some(second), &[]).unwrap();
+        // The second one had added 3 to the version before.
+        let other = code(&t3, &[&t1], vec![shared(1), shared(3)]);
+        let known = look(&library, &other);
+        assert!(known.can_merge && !known.is_older);
+        assert_eq!(known.own_changes[0].kind, ModChangeKind::Added);
+        assert_eq!(known.own_changes[0].name, "M2");
+
+        // With that version forgotten, nobody can tell, and nothing is called old or an update.
+        library.profiles[0].received_before.clear();
+        let known = look(&library, &other);
+        assert!(!known.has_base && !known.is_older && known.can_merge);
+
+        // What went into the profile is old, also if an earlier one went in after it.
+        library.profiles[0].received.as_mut().unwrap().history = vec![t3, t1];
+        let known = look(&library, &other);
+        assert!(known.is_older && !known.can_merge);
+    }
+
+    #[test]
+    fn what_a_friend_could_not_have_is_passed_on() {
+        let by_hand = SharedMod {
+            sha256: "a".repeat(64),
+            ..with_file(0, 0)
+        };
+        let mut base = received(&[1, 6, 3]);
+        base[1].entry.as_mut().unwrap().enabled = false;
+        base.insert(
+            1,
+            ReceivedMod {
+                shared: by_hand.clone(),
+                entry: None,
+            },
+        );
+        let mut left_off = entry(6);
+        left_off.enabled = false;
+        // The friend took out 3 and added 4.
+        let library = library(vec![entry(1), left_off, entry(4)], Some(base));
+        let list = describe_shared(&library, &library.profiles[0]);
+        let mods: Vec<_> = list
+            .iter()
+            .map(|m| (m.shared.id, m.shared.enabled, m.entry.is_some()))
+            .collect();
+        let expected = [
+            (1, true, true),
+            (0, true, false),
+            (6, true, true),
+            (4, true, true),
+        ];
+        assert_eq!(mods, expected);
+        assert_eq!(list[1].shared, by_hand);
+        assert!(!list[2].entry.as_ref().unwrap().enabled, "still off here");
+    }
+
+    #[test]
+    fn a_mod_that_took_the_place_of_another_starts_without_choices() {
+        let (old, _) = by_hand("old", "1", "P");
+        let (new, wanted) = by_hand("new", "2", "P");
+        let wanted = SharedMod {
+            enabled: false,
+            ..wanted
+        };
+        let mut had = hand_entry("old");
+        had.enabled = false;
+        let base = ReceivedMod {
+            shared: wanted.clone(),
+            entry: Some(had.clone()),
+        };
+        let mut library = library(vec![had, hand_entry("new")], Some(vec![base]));
+        library.mods.extend([old, new]);
+        let outcome = compare(&library, &[wanted]);
+        assert_eq!(outcome.changes, ["new SwitchedOff", "old Removed"]);
+        assert!(outcome.own.is_empty(), "{:?}", outcome.own);
     }
 }

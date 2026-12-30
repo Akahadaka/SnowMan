@@ -259,7 +259,8 @@ The rules and their reasons are in [spec 27](../../plan/spec-27-update-shared-pr
 - `App::begin_filling` marks a profile while its mods are fetched. `App::edit` then refuses changes to it from other
   threads.
 - `inspect_profile` changes the library in one case: a newer code without news becomes the received list.
-- Code that changes a profile's mods without the player asking has to change `received` and `sent` as well. See `follow` in
+- Code that changes a profile's mods without the player asking has to change `received`, `received_before` and
+  `sent` as well. See `follow` in
   `library.rs` and `follow_restored` in `profile_sharing.rs`.
 - `state()` leaves `received` and `sent` out: the UI gets the outcome of the comparison from `inspect_profile`.
 

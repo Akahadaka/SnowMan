@@ -4031,3 +4031,29 @@ fn a_restored_profile_still_knows_what_was_shared_from_it() {
     assert_eq!(known.own_changes.len(), 1);
     drop(host);
 }
+
+#[test]
+fn a_friend_who_lacks_mods_does_not_take_them_from_the_host() {
+    let (host, friend) = (world(), world());
+    let code = [("dinput8.dll", "code"), ("mods/Walk.dll", "code")];
+    let hud = host.import_new(&host.archive("Hud.zip", &MILD_AND_WILD), "");
+    let walk = host.import_new(&host.archive("Walk.zip", &code), "");
+    friend.import_new(&friend.archive("Walk.zip", &code), "");
+    host.app.set_enabled(&walk, true).unwrap();
+    let theirs = host.app.state().active_profile_id;
+    let shared = host.app.export_profile(&theirs).unwrap();
+    let result = friend.app.import_profile(&shared, "Crew").unwrap();
+    assert_eq!((result.to_fetch.len(), result.left_off.len()), (1, 1));
+    let own = friend.app.state().active_profile_id;
+    friend.install_other(9, 1, &own);
+    host.install_other(9, 1, &host.add_profile("Other"));
+    wait_a_second();
+    let back = friend.app.export_profile(&own).unwrap();
+    let known = host.known(&back);
+    assert_eq!(known.changes.len(), 1, "{:?}", known.changes);
+    host.app
+        .update_profile(&back, &theirs, UpdateWay::Match, &[])
+        .unwrap();
+    let expected = [(hud, 0, true), (walk, 0, true), (modio_key(9), 1, true)];
+    assert_eq!(host.mods_in(&theirs), expected);
+}
