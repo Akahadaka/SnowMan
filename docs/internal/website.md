@@ -32,6 +32,11 @@ Each file has a fixed `share_id`, so that SnowMan updates the profile of somebod
 the mods of a profile change, set `shared_at` to that time, and put the time before it in front of `history`. `VERSIONS` in
 `make-profiles.py` does both.
 
+## Google Analytics
+
+Off while `GOOGLE_TAG_ID` in `site-details.mjs` is empty. With it, every site asks for cookies, but only the one at `SITE_URL` loads
+Google's tag. So previews and your own PC never count as visits.
+
 ## Pictures
 
 `src/assets/app-*.webp` are screenshots of the app with its pretend backend (`npm start` in `app/`), wide and narrow, light and dark.

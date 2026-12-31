@@ -200,6 +200,18 @@
         </details>
       </section>
 
+      @if (store.state()?.usage) {
+        <section
+          id="usage-data"
+          tabindex="-1"
+          class="grid scroll-mt-4 grid-cols-[minmax(0,1fr)] gap-3"
+          aria-labelledby="settings-usage"
+        >
+          <h2 id="settings-usage" class="text-lg font-bold">Usage data</h2>
+          <app-usage-data-panel />
+        </section>
+      }
+
       <section class="grid gap-3" aria-labelledby="settings-data">
         <div>
           <h2 id="settings-data" class="text-lg font-bold">Files</h2>

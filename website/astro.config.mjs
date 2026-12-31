@@ -43,6 +43,7 @@ export default defineConfig({
         },
         { label: 'Saves', items: ['docs/going-back-to-a-save'] },
         { label: 'The game', items: ['docs/steam-and-epic', 'docs/game-updates'] },
+        { label: 'Privacy', items: ['docs/usage-data', 'privacy'] },
         { label: 'When something is wrong', items: ['docs/troubleshooting', 'docs/logs'] },
       ],
     }),

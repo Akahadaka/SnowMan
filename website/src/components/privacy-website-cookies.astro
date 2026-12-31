@@ -1,0 +1,38 @@
+---
+// What the privacy page says about cookies. It depends on whether the site is built with Google Analytics.
+import { GOOGLE_TAG_ID } from '../site-details.mjs';
+---
+
+{GOOGLE_TAG_ID ? (
+  <>
+    <p>
+      The website asks whether it may use Google Analytics, to see which pages are read. Nothing of
+      it is loaded unless you accept. If you do:
+    </p>
+    <ul>
+      <li>
+        Google Analytics receives the pages you visit and how you use them, the page you came from,
+        your rough location, and details of your browser and device. As with any request, Google
+        also receives your IP address.
+      </li>
+      <li>
+        It sets the cookies <code>_ga</code> and <code>_ga_…</code>, which hold random numbers that
+        recognise your browser. They last for up to 2 years.
+      </li>
+      <li>Data that belongs to such a number is kept for 2 months, as for the app.</li>
+      <li>Advertising and Google signals are switched off.</li>
+    </ul>
+    <p>
+      <strong>Cookie settings</strong> at the bottom of each page shows the question again. If you
+      then reject, the website deletes these cookies and loads again without Google Analytics, also
+      in your other open tabs.
+    </p>
+    <p>
+      Your answer is kept in the cookie <code>cc_cookie</code> for about 6 months, so that you are
+      not asked on every page. The cookie also holds the time of your answer, and a random number
+      that the website does not use. The program that asks the question adds it.
+    </p>
+  </>
+) : (
+  <p>The website uses no analytics cookies, and does not use Google Analytics.</p>
+)}

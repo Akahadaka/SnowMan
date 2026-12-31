@@ -1,0 +1,125 @@
+---
+// Asks whether Google Analytics may be used, and loads Google's tag only after a yes. Without a GOOGLE_TAG_ID this is
+// not part of any page. The "Cookie settings" in the footer show the question again.
+import { GOOGLE_TAG_ID, SITE_URL } from '../site-details.mjs';
+// Only their addresses: Astro would put an ordinary import into every page, also without a GOOGLE_TAG_ID.
+import libraryStyles from 'vanilla-cookieconsent/dist/cookieconsent.css?url';
+import ownStyles from '../styles/cookie-choice.css?url';
+---
+
+<link rel="stylesheet" href={libraryStyles} />
+<link rel="stylesheet" href={ownStyles} />
+<meta name="google-tag-id" content={GOOGLE_TAG_ID} data-site={SITE_URL} />
+
+<script>
+  import { acceptedCategory, eraseCookies, getCookie, run } from 'vanilla-cookieconsent';
+
+  const tag = document.querySelector<HTMLMetaElement>('meta[name="google-tag-id"]')!;
+  const tagId = tag.content;
+  // Raise this when the website's part of the privacy page changes, so that everybody is asked again.
+  const REVISION = 1;
+  const page = window as unknown as Record<string, unknown> & { dataLayer?: IArguments[] };
+
+  // Google's tag wants the `arguments` object itself. It ignores a plain array.
+  function gtag(..._: unknown[]) {
+    (page.dataLayer ??= []).push(arguments);
+  }
+
+  function loadTag() {
+    // The previews of pull requests ask too, but their visitors do not count.
+    if (location.origin !== tag.dataset.site) return;
+    gtag('consent', 'default', {
+      ad_storage: 'denied',
+      ad_user_data: 'denied',
+      ad_personalization: 'denied',
+      analytics_storage: 'granted',
+    });
+    gtag('js', new Date());
+    gtag('config', tagId, {
+      allow_google_signals: false,
+      allow_ad_personalization_signals: false,
+      // Otherwise the tag may choose a wider domain, and Reject would not find its cookies.
+      cookie_domain: location.hostname,
+    });
+    const script = document.createElement('script');
+    script.async = true;
+    script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(tagId)}`;
+    document.head.append(script);
+  }
+
+  /** The tag would send once more, and set its cookies again, while the page goes away. */
+  function stopTag() {
+    page[`ga-disable-${tagId}`] = true;
+  }
+
+  // Tells the other open tabs that there is an answer. They read it from the cookie.
+  const otherTabs = new BroadcastChannel('cookie-choice');
+
+  /** The answer may have changed in another tab, or on a later page before the Back button brought this one back. */
+  function followAnswer(event?: Event) {
+    // An answer to an older question does not count, as for the library.
+    const isCurrent = getCookie('revision') === REVISION;
+    const isAccepted = isCurrent && Boolean(getCookie('categories')?.includes('analytics'));
+    if (isAccepted === acceptedCategory('analytics')) return;
+    if (!isAccepted) stopTag();
+    // A page that is being left is hidden too, and loading it again would undo that. It looks again when it is shown.
+    if (event?.type !== 'visibilitychange' || !document.hidden) location.reload();
+  }
+
+  // The library keeps the Tab key inside the question, although the page can be used. It listens further in than this.
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key === 'Tab') event.stopPropagation();
+    },
+    true,
+  );
+
+  await run({
+    revision: REVISION,
+    categories: {
+      analytics: {
+        // A tag that has loaded cannot be unloaded, so the page has to load again without it.
+        autoClear: { cookies: [{ name: /^_ga(_|$)/ }], reloadPage: true },
+      },
+    },
+    onConsent: () => {
+      if (acceptedCategory('analytics')) loadTag();
+    },
+    onFirstConsent: () => otherTabs.postMessage(null),
+    onChange: () => {
+      if (acceptedCategory('analytics')) loadTag();
+      else stopTag();
+      otherTabs.postMessage(null);
+    },
+    guiOptions: { consentModal: { layout: 'box', position: 'bottom right' } },
+    language: {
+      default: 'en',
+      translations: {
+        en: {
+          consentModal: {
+            title: 'Cookies',
+            description:
+              'May this website use Google Analytics, so that we can see which pages are read? It sets cookies. ' +
+              'Nothing of it is loaded unless you accept. You can change your answer under “Cookie settings” at the ' +
+              'bottom of each page. <a class="cc__link" href="/privacy/#the-website">Read more</a>',
+            acceptAllBtn: 'Accept',
+            acceptNecessaryBtn: 'Reject',
+          },
+          // Required by the library. There is only one thing to choose, so this second window is never shown.
+          preferencesModal: { sections: [] },
+        },
+      },
+    },
+  });
+
+  // A tag in another tab may have set them again after a Reject.
+  if (!acceptedCategory('analytics')) eraseCookies(/^_ga(_|$)/);
+
+  otherTabs.onmessage = followAnswer;
+  // Captured, to be earlier than Google's tag.
+  window.addEventListener('visibilitychange', followAnswer, true);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) followAnswer();
+  });
+</script>

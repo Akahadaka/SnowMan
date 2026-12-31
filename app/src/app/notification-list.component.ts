@@ -24,6 +24,7 @@ const ICONS: Record<NotificationKind, IconName> = {
       #list
       popover="manual"
       class="pointer-events-none inset-auto bottom-4 right-4 w-96 max-w-[calc(100vw-2rem)] space-y-2 overflow-visible bg-transparent text-base-content"
+      [style.bottom]="aboveUsageNotice"
       aria-live="polite"
     >
       @for (entry of store.notifications(); track entry.id) {
@@ -61,6 +62,8 @@ const ICONS: Record<NotificationKind, IconName> = {
 export class NotificationListComponent {
   protected readonly store = inject(NotificationStore);
   protected readonly icons = ICONS;
+  /** The buttons of the notice stay free. Without it, this is the same as `bottom-4`. */
+  protected readonly aboveUsageNotice = 'calc(anchor(--usage-notice top, 0px) + 1rem)';
   private readonly list = viewChild.required<ElementRef<HTMLElement>>('list');
 
   constructor() {

@@ -2,3 +2,5 @@ lib/
 node_modules/
 .env.local
 .secret.local
+# Holds the measurement id. With it, false data could be sent to Google without the relay.
+.env.snowrunner-mod-manager

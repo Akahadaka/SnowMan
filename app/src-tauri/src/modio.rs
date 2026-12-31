@@ -20,6 +20,11 @@ const FILE_NOT_FOUND: &str =
     "This file has been replaced on mod.io. Refresh the catalogue and try again.";
 const VERSION_NOT_FOUND: &str = "This version is no longer on mod.io. Choose another one.";
 
+/// What the player can do something about, unlike other errors of a sign-in.
+pub const WRONG_CODE: &str = "That code is not right or has expired. Request a new one.";
+
+pub const NO_KEY: &str = "Signing in by email needs a mod.io API key first. Add one in Settings.";
+
 /// Whether an error means that trying again will not help.
 pub fn is_gone(error: &str) -> bool {
     [NOT_FOUND, FILE_NOT_FOUND, VERSION_NOT_FOUND].contains(&error)
@@ -64,7 +69,8 @@ impl Credentials {
 static CLIENT: LazyLock<Client> = LazyLock::new(|| {
     Client::builder()
         .user_agent(concat!("SnowMan/", env!("CARGO_PKG_VERSION")))
-        .https_only(true)
+        // A test has its server on this computer, see `tests::only_local`.
+        .https_only(!cfg!(test))
         .connect_timeout(Duration::from_secs(15))
         // In the blocking client this limits each read, not the length of a download.
         .timeout(Duration::from_secs(60))
@@ -78,6 +84,8 @@ fn send(request: RequestBuilder) -> Result<Response> {
 
 /// The address is left out of errors, because it can contain the API key.
 fn reach(request: RequestBuilder) -> Result<Response> {
+    #[cfg(test)]
+    let request = tests::only_local(request);
     request.send().map_err(|e| {
         if e.is_timeout() {
             "mod.io took too long to answer.".to_string()
@@ -332,7 +340,7 @@ pub fn exchange_email_code(code: &str, credentials: &Credentials) -> Result<Stri
     let form = [("security_code", code)];
     let answer = email_auth("emailexchange", &form, credentials).map_err(|e| {
         if e.contains("sign-in or API key") {
-            "That code is not right or has expired. Request a new one.".into()
+            WRONG_CODE.into()
         } else {
             e
         }
@@ -345,10 +353,7 @@ pub fn exchange_email_code(code: &str, credentials: &Credentials) -> Result<Stri
 }
 
 fn email_auth(endpoint: &str, form: &[(&str, &str)], credentials: &Credentials) -> Result<Value> {
-    let key = credentials
-        .api_key
-        .as_deref()
-        .ok_or("Signing in by email needs a mod.io API key first. Add one in Settings.")?;
+    let key = credentials.api_key.as_deref().ok_or(NO_KEY)?;
     let request = CLIENT
         .post(format!("{API}/oauth/{endpoint}"))
         .timeout(Duration::from_secs(60))
@@ -372,7 +377,8 @@ fn is_modio_address(url: &str) -> bool {
 
 /// Downloads a file, reporting (received, total) as it goes. The total is 0 when unknown.
 pub fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, u64)) -> Result<()> {
-    if !is_modio_address(url) {
+    let is_allowed = is_modio_address(url) || (cfg!(test) && url.starts_with("http://127.0.0.1:"));
+    if !is_allowed {
         return Err("This mod has no download on mod.io.".into());
     }
     let mut response =
@@ -410,6 +416,24 @@ pub fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, u64)) -> R
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Everything in this file is sent through here, so that no test can reach mod.io.
+    pub fn only_local(request: RequestBuilder) -> RequestBuilder {
+        let copy = request.try_clone().unwrap().build().unwrap();
+        assert_eq!(
+            copy.url().host_str(),
+            Some("127.0.0.1"),
+            "tests ask only this computer"
+        );
+        request
+    }
+
+    #[test]
+    #[should_panic(expected = "only this computer")]
+    fn no_test_can_ask_modio() {
+        // Nobody answers there, should this ever fail.
+        let _ = reach(CLIENT.get("http://127.0.0.2:9/"));
+    }
 
     #[test]
     fn a_missing_version_is_not_a_missing_mod() {

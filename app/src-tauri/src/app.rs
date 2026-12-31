@@ -25,8 +25,12 @@ use crate::model::{
 use crate::modio::{self, Credentials};
 use crate::nexus_page;
 use crate::profile_copies::ProfileCopies;
+use crate::published_catalog;
 use crate::reshade::{self, Build};
 use crate::secrets::{self, Secret};
+use crate::telemetry::{
+    Area, Event as Usage, ModCount, ModSource, Mods, Outcome, StartMode, Stores, Telemetry,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -102,6 +106,8 @@ struct Current {
     game: Option<SessionGame>,
     /// A failed start left it to be followed, which nobody does yet.
     is_unfollowed: bool,
+    /// Number of the last session whose start was noted for the usage data.
+    noted_start: u64,
 }
 
 /// The SnowRunners that run, seen from a session.
@@ -131,6 +137,19 @@ enum Undone {
     ButShared,
     /// Not at all, because the session's own game runs.
     Nothing,
+}
+
+/// Why no mods were put in place.
+enum NotDeployed {
+    /// The player has to decide something first.
+    Refused(String),
+    Failed(String),
+}
+
+impl From<String> for NotDeployed {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
 }
 
 pub enum Event {
@@ -172,6 +191,7 @@ pub struct App {
     /// A profile file that the UI has not asked for yet.
     opened_profile: Mutex<Option<PathBuf>>,
     saves: Saves,
+    pub telemetry: Telemetry,
     copies: ProfileCopies,
     /// The profiles that are being filled with shared mods, and by which thread.
     filling: Mutex<HashMap<String, ThreadId>>,
@@ -209,6 +229,20 @@ impl SavedPlan {
 
 /// Why a mod is not replaced on the strength of an incomplete look at the game.
 const CANNOT_TELL: &str = "Some files of the game cannot be opened at the moment, so SnowMan cannot tell whether this version fits the game. The mod stays as it is. Try again later.";
+
+const NO_PC_FILE: &str = "The author has not published a PC file for this mod.";
+const OTHER_GAME_RUNS: &str =
+    "Close the other game first. SnowMan still has to put back what both games share.";
+const SESSION_IS_OPEN: &str = "Wait until the game has closed and its files are restored.";
+
+/// Errors that mean SnowMan has refused to install a mod, not that installing it went wrong.
+const REFUSALS: [&str; 5] = [
+    CANNOT_TELL,
+    NO_PC_FILE,
+    OTHER_GAME_RUNS,
+    SESSION_IS_OPEN,
+    published_catalog::NOT_LISTED,
+];
 
 /// What the player has decided about a mod in one profile.
 struct Choice {
@@ -312,6 +346,7 @@ impl App {
         documents: PathBuf,
         secret_service: String,
         computer: Computer,
+        telemetry: Telemetry,
         emit: Emit,
     ) -> Result<Self> {
         fs::create_dir_all(data.join("mods")).context(|| "Cannot create SnowMan's data folder")?;
@@ -337,6 +372,7 @@ impl App {
             documents,
             secret_service,
             catalog,
+            telemetry,
             emit,
         };
         app.log("SnowMan started");
@@ -526,6 +562,7 @@ impl App {
             game_problem: problem.unwrap_or_default(),
             data_path: self.data.to_string_lossy().into_owned(),
             app_version: env!("CARGO_PKG_VERSION").into(),
+            usage: self.telemetry.state(),
         }
     }
 
@@ -724,6 +761,77 @@ impl App {
             Ok(())
         })
         .map(|_| ())
+    }
+
+    // ----- usage data
+
+    /// The player's choice. It has nothing to do with the settings, so it also works during a session.
+    pub fn set_usage_data(&self, is_on: bool) -> Result<AppState> {
+        let result = self.telemetry.set_on(is_on);
+        // Also after an error: switching off works even if it cannot be saved.
+        let state = self.changed();
+        result.map(|()| state)
+    }
+
+    /// SnowMan was started without a window, or has a new one.
+    pub fn note_opening(&self, start_mode: StartMode) {
+        let event = {
+            let library = lock(&self.library);
+            let stores: Vec<StoreId> = library.installations.iter().map(|i| i.store).collect();
+            Usage::AppOpened {
+                start_mode,
+                stores: Stores::of(&stores),
+                mod_count: ModCount::of(library.active().mods.len()),
+            }
+        };
+        self.telemetry.note(event);
+    }
+
+    /// Only the first outcome of a session counts.
+    pub fn note_start(&self, game: &SessionGame, modded: bool, outcome: Outcome) {
+        let before = std::mem::replace(&mut lock(&self.current).noted_start, game.number);
+        if before != game.number {
+            self.telemetry.note(Usage::GameStarted {
+                store: game.settings.store,
+                mods: if modded { Mods::With } else { Mods::Without },
+                outcome,
+            });
+        }
+    }
+
+    fn note_install(&self, mod_source: ModSource, outcome: Outcome) {
+        self.telemetry.note(Usage::ModInstalled {
+            mod_source,
+            outcome,
+        });
+    }
+
+    /// Leaves out refusals and mods that are not there. Only the error tells: a session can have begun
+    /// during a download that fails for another reason.
+    fn note_failed_install(&self, source: ModSource, error: &str) {
+        let has_no_game = || self.game().is_err_and(|e| e == error);
+        if !REFUSALS.contains(&error) && !modio::is_gone(error) && !has_no_game() {
+            self.note_install(source, Outcome::Failed);
+        }
+    }
+
+    fn note_import(&self, source: ModSource, result: &Result<()>) {
+        match result {
+            Ok(()) => self.note_install(source, Outcome::Ok),
+            Err(error) => self.note_failed_install(source, error),
+        }
+    }
+
+    fn note_problem(&self, area: Area) {
+        self.telemetry.note(Usage::ProblemMet { area });
+    }
+
+    /// Passes on the result of a step of signing in.
+    fn note_sign_in<T>(&self, result: Result<T>) -> Result<T> {
+        if matches!(&result, Err(e) if ![modio::WRONG_CODE, modio::NO_KEY].contains(&&**e)) {
+            self.note_problem(Area::SignIn);
+        }
+        result
     }
 
     // ----- starting with the game from Epic
@@ -975,15 +1083,12 @@ impl App {
     fn require_idle(&self) -> Result<()> {
         let phase = self.session().phase;
         if phase == SessionPhase::Waiting {
-            return Err(
-                "Close the other game first. SnowMan still has to put back what both games share."
-                    .into(),
-            );
+            return Err(OTHER_GAME_RUNS.into());
         }
         if phase == SessionPhase::Idle && !deploy::has_journal(&self.data) {
             return Ok(());
         }
-        Err("Wait until the game has closed and its files are restored.".into())
+        Err(SESSION_IS_OPEN.into())
     }
 
     /// Steam's plans for the game of the session, or else for the active one.
@@ -1080,13 +1185,14 @@ impl App {
             return Err("Enter a valid email address.".into());
         }
         let credentials = lock(&self.credentials).clone();
-        modio::request_email_code(email.trim(), &credentials)
+        self.note_sign_in(modio::request_email_code(email.trim(), &credentials))
     }
 
     pub fn exchange_email_code(&self, email: &str, code: &str) -> Result<AppState> {
         let credentials = lock(&self.credentials).clone();
-        let token = modio::exchange_email_code(code.trim(), &credentials)?;
-        self.set_secret(Secret::Token, Some(&token))?;
+        let token = modio::exchange_email_code(code.trim(), &credentials);
+        let token = self.note_sign_in(token)?;
+        self.note_sign_in(self.set_secret(Secret::Token, Some(&token)))?;
         self.edit(|l| {
             l.email = email.trim().into();
             Ok(())
@@ -1144,6 +1250,9 @@ impl App {
             );
         });
         self.finish("catalog", "Catalogue", &result);
+        if result.is_err() {
+            self.note_problem(Area::Catalogue);
+        }
         result?;
         // Updates may have become available.
         self.changed();
@@ -1615,6 +1724,9 @@ impl App {
         self.progress(&key, &label, TaskPhase::Downloading, 0, 0);
         let result = self.download_and_install(id, reach, wanted, &mut label);
         self.finish(&key, &label, &result);
+        if let Err(error) = &result {
+            self.note_failed_install(ModSource::Modio, error);
+        }
         result
     }
 
@@ -1696,7 +1808,7 @@ impl App {
             if found.0.installable {
                 Ok(found)
             } else {
-                Err("The author has not published a PC file for this mod.".to_string())
+                Err(NO_PC_FILE.to_string())
             }
         };
         let key = modio_key(id);
@@ -1746,6 +1858,7 @@ impl App {
             archive::unpack(&download, files)?;
             fs::remove_file(&download).context(|| "Cannot remove the download")
         })?;
+        self.note_install(ModSource::Modio, Outcome::Ok);
         Ok(has_dependencies)
     }
 
@@ -1896,6 +2009,9 @@ impl App {
     pub fn import_local(&self, path: &str, replaces: Option<&str>, page: &str) -> Result<AppState> {
         self.game()?;
         let source = Path::new(path);
+        if !source.exists() {
+            return Err("This file or folder is no longer there.".into());
+        }
         let page = read_page(page)?;
         let old = replaces
             .map(|key| {
@@ -1938,6 +2054,7 @@ impl App {
             })
         });
         self.finish(&origin.key, &origin.name, &result);
+        self.note_import(ModSource::File, &result);
         result?;
         Ok(self.state())
     }
@@ -1974,6 +2091,7 @@ impl App {
                         link_folder(&source, files)
                     });
                     self.finish(&origin.key, &name, &outcome);
+                    self.note_import(ModSource::Game, &outcome);
                     outcome
                 });
             match outcome {
@@ -2293,7 +2411,11 @@ impl App {
                 self.set_session(SessionPhase::Starting, true, message.trim());
                 Ok(game)
             }
-            Err(error) => Err(self.undo_failed_start(error)),
+            Err(NotDeployed::Refused(error)) => Err(self.undo_failed_start(error)),
+            Err(NotDeployed::Failed(error)) => {
+                self.note_start(&game, true, Outcome::Failed);
+                Err(self.undo_failed_start(error))
+            }
         }
     }
 
@@ -2303,16 +2425,16 @@ impl App {
         settings: &Settings,
         folders: &GameFolders,
         places: &Places,
-    ) -> Result<(Vec<String>, String)> {
+    ) -> std::result::Result<(Vec<String>, String), NotDeployed> {
         if settings.backup_saves {
             self.back_up_saves(settings)?;
         }
         let switched_off = self.renew_plans(folders)?;
         if !switched_off.is_empty() {
-            return Err(format!(
+            return Err(NotDeployed::Refused(format!(
                 "{} Start again to play without.",
                 describe_switched_off(&switched_off)
-            ));
+            )));
         }
         let mods = self.deploy_mods()?;
         let prepared = deploy::prepare(&mods, folders, settings.smart_merge)?;
@@ -2327,7 +2449,7 @@ impl App {
         // The game would play its own version, which it keeps up to date.
         let pinned = deploy::describe_game_copies(&prepared, &settings.mods_path, true);
         if !pinned.is_empty() {
-            return Err(pinned.join(" "));
+            return Err(NotDeployed::Refused(pinned.join(" ")));
         }
         let mut notes = deploy::describe_game_copies(&prepared, &settings.mods_path, false);
         notes.extend(prepared.preview.warnings.iter().cloned());
@@ -2352,7 +2474,10 @@ impl App {
                     lock(&self.current).is_unfollowed = true;
                     return format!("{error} {problem}");
                 }
-                Err(problem) => format!("Restoring also failed: {problem}"),
+                Err(problem) => {
+                    self.note_problem(Area::RestoreGame);
+                    format!("Restoring also failed: {problem}")
+                }
             }
         } else {
             String::new()
@@ -2366,7 +2491,12 @@ impl App {
     pub fn follow_game(&self, game: &SessionGame, modded: bool, already_running: bool) {
         // Read now: “Restore now” removes the journal.
         let must_restore = modded || deploy::has_journal(&self.data);
-        if already_running || self.wait_for_start(game, modded, must_restore) {
+        // One that ran already belongs to a session that is recovered, or whose start has failed.
+        let has_started = !already_running && self.wait_for_start(game, modded, must_restore);
+        if has_started {
+            self.note_start(game, modded, Outcome::Ok);
+        }
+        if already_running || has_started {
             self.follow_running_game(game, modded, must_restore);
         }
         self.finish_waiting();
@@ -2576,6 +2706,7 @@ impl App {
             }
         }
         self.restore_if_current(game, done).unwrap_or_else(|error| {
+            self.note_problem(Area::RestoreGame);
             let message = if deploy::is_only_mods_folder_left(&self.data) {
                 format!(
                     "The Mods folder could not be restored: {error} Use Restore to try again. {} is back to normal.",
@@ -2624,6 +2755,7 @@ impl App {
             )),
             Ok(_) => Ok(self.state()),
             Err(error) => {
+                self.note_problem(Area::RestoreGame);
                 // The error itself goes to whoever asked.
                 self.set_session(SessionPhase::Idle, false, "");
                 Err(error)

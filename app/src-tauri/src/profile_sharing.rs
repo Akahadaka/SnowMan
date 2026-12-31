@@ -393,7 +393,7 @@ impl App {
 
     /// Adds a shared mod from mod.io to a profile, in the same version if possible. Other profiles
     /// keep theirs. Returns what is different, if anything.
-    fn fetch_shared(&self, wanted: &SharedMod, profile: &str) -> Result<Option<String>> {
+    pub(super) fn fetch_shared(&self, wanted: &SharedMod, profile: &str) -> Result<Option<String>> {
         if wanted.file == 0 {
             // A code from an older SnowMan, which does not say more.
             if !self.reuse(wanted.id, profile)?

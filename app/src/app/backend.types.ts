@@ -158,6 +158,19 @@ export interface AccountState {
 /** Whether Steam has an update of the game waiting, or is installing one. */
 export type GameUpdate = 'none' | 'waiting' | 'running';
 
+/** The player's choice about usage data. Texts are empty if there is no such id. */
+export interface UsageData {
+  isOn: boolean;
+  /** It is on, and the notice was on screen in an earlier run, so this run may send. */
+  isSending: boolean;
+  /** The current notice waits for an answer. */
+  isNoticeDue: boolean;
+  /** Made right before the first request, so it exists only if something may have been sent. */
+  id: string;
+  /** The id that switching off has deleted. Kept until SnowMan is closed or it is switched on. */
+  formerId: string;
+}
+
 /** Why the ReShade add-ons that are switched on will do nothing. */
 export interface ReshadeProblem {
   /** `normalBuild`: it is there, but the build of it that loads no add-ons. */
@@ -191,6 +204,8 @@ export interface AppState {
   onlyModsFolderLeft: boolean;
   dataPath: string;
   appVersion: string;
+  /** `null` if this build has nowhere to send usage data to. */
+  usage: UsageData | null;
 }
 
 export interface CatalogMod {
@@ -631,6 +646,13 @@ export interface Commands {
   request_email_code: [{ email: string }, null];
   exchange_email_code: [{ email: string; code: string }, AppState];
   sign_out: [void, AppState];
+  /** The notice is on the screen, so the next run may send. */
+  usage_notice_shown: [void, null];
+  /**
+   * Also the answer to the notice. It rejects if the choice cannot be saved: switching on then
+   * changes nothing, but switching off still counts until SnowMan is closed.
+   */
+  set_usage_data: [{ enabled: boolean }, AppState];
   preview_deploy: [void, DeployPreview];
   launch_game: [{ modded: boolean }, AppState];
   /** Gives up on a session that cannot be restored. */

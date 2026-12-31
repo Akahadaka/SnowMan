@@ -25,6 +25,7 @@ import type {
   Session,
   SharedModStatus,
   TaskProgress,
+  UsageData,
 } from './backend.types';
 import type { DialogBridge } from './dialog.bridge';
 import { listInstalledMods } from './installed-mods';
@@ -40,6 +41,14 @@ const fileLabel = (path: string) =>
     .at(-1)
     ?.replace(/\.\w+$/, '') ?? 'Imported mod';
 const localKey = (name: string) => `local-${name.toLowerCase().replace(/\W+/g, '-')}`;
+
+const switchOff = ({ id, formerId }: UsageData): UsageData => ({
+  isOn: false,
+  isSending: false,
+  isNoticeDue: false,
+  id: '',
+  formerId: id || formerId,
+});
 
 const NEXUS_PAGES = 'https://www.nexusmods.com/snowrunner/mods/';
 const BAD_PAGE = `That is not the page of a SnowRunner mod on Nexus Mods. It looks like this: ${NEXUS_PAGES}53`;
@@ -75,8 +84,11 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
  * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored),
  * `recovering` (SnowMan was interrupted while it went back to a save), `stuck` (the same, but it
- * cannot finish that), `foreign` (as `two`, and the Epic game has a version.dll of its own), or
- * `reshade` (an add-on is on, and the ReShade in the game folder does not load it).
+ * cannot finish that), `foreign` (as `two`, and the Epic game has a version.dll of its own),
+ * `reshade` (an add-on is on, and the ReShade in the game folder does not load it),
+ * `notice` (usage data is on and the player sees the notice for the first time), `unanswered` (the
+ * same in a later run, when something was sent), or `unsaved` (the same, but no choice about it can
+ * be saved).
  */
 export function createFakeBridges(scenario: string): AppBridges {
   const backend = new FakeBackend(scenario);
@@ -523,6 +535,29 @@ class FakeBackend implements BackendBridge {
       return this.patch({ account: { ...this.state.account, signedIn: true, email } });
     },
     sign_out: () => this.patch({ account: { ...this.state.account, signedIn: false, email: '' } }),
+
+    usage_notice_shown: () => null,
+    set_usage_data: ({ enabled }) => {
+      const { usage } = this.state;
+      if (!usage) {
+        throw 'This SnowMan sends no usage data.';
+      }
+      const isUnsaved = this.scenario === 'unsaved';
+      if (!enabled) {
+        const state = this.patch({ usage: switchOff(usage) });
+        if (isUnsaved) {
+          throw 'Usage data is off, but your choice could not be saved. It lasts only until SnowMan is closed.';
+        }
+        return state;
+      }
+      if (isUnsaved) {
+        throw 'Your choice could not be saved, so nothing has changed. Try again in a moment.';
+      }
+      const isSending = this.scenario !== 'notice';
+      return this.patch({
+        usage: { isOn: true, isSending, isNoticeDue: false, id: usage.id, formerId: '' },
+      });
+    },
 
     preview_deploy: async () => {
       await wait(700);

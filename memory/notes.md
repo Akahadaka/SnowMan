@@ -26,6 +26,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 23 branch: feature/23-epic-starter (on top of 14; AC-08 and AC-09, by hand and with the real game, are open)
 - Iteration 24 branch: feature/24-website
 - Iteration 25 branch: feature/25-modio-catalogue-service (on top of 26 and 24)
+- Iteration 26 branch: feature/26-usage-analytics (on top of 24 and 25; AC-09, after the first deploy, is open)
 - Iteration 27 branch: feature/27-update-shared-profiles (holds feat/date-in-shared-file-name)
 
 ## Decision Log
@@ -74,6 +75,11 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 25: a scheduled function publishes the mod list as files, and nothing forwards requests to mod.io. Reason: the owner's key gets 60 requests a minute for everybody together, and one first refresh takes 50.
 - Iteration 25: a Firebase function rather than a GitHub Action. Reason: the owner's decision; it needs billing.
 - Iteration 25: everybody downloads the whole list, without deltas. Reason: it is 0.7 MB, and what mod.io removes must not live on in old deltas.
+- Iteration 26: usage data is on by default, with a notice, and nothing is sent in the run that shows it first. Reason: the owner's decision. It was made knowing that EU rules ask for consent first.
+- Iteration 26: the app sends to a relay of ours, not to Google. Reason: Google's secret must not be in a program whose code is public.
+- Iteration 26: the switch has a file and a command of its own. Reason: settings are locked during a session, and off always has to work.
+- Iteration 26: a damaged `usage.json` means off. Reason: it may have said so.
+- Iteration 26: WebView2 calls a page visible while its window is minimised, so the program and not the page decides when the notice counts as shown.
 - Iteration 27: importing a newer code updates the profile, and the player chooses between matching and merging. Matching is the default. Reason: co-op needs equal mods, and a merge is only equal once the others have it too.
 - Iteration 27: an unpinned version is never the player's own change. Reason: it moves whenever another profile is updated, so every import would ask about something that nobody decided.
 - Iteration 27: a profile of the same name is offered but not chosen. Reason: everybody's first profile is called "Default".

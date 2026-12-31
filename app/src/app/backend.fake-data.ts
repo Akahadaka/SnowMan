@@ -8,6 +8,7 @@ import type {
   Settings,
   StoreId,
   Strategy,
+  UsageData,
 } from './backend.types';
 
 const COLOURS = ['#355c7d', '#6c5b7b', '#8a5a44', '#4f7942', '#7a6a4f', '#46647a'];
@@ -280,6 +281,14 @@ export function createFakeGameSettings(
   };
 }
 
+function createFakeUsage(scenario: string): UsageData | null {
+  if (!['notice', 'unanswered', 'unsaved'].includes(scenario)) {
+    return null;
+  }
+  const id = scenario === 'notice' ? '' : '1234567890.987654321';
+  return { isOn: true, isSending: scenario !== 'notice', isNoticeDue: true, id, formerId: '' };
+}
+
 export function createFakeState(scenario: string): AppState {
   const library = scenario === 'empty' ? [] : createLibrary();
   const isBroken = scenario === 'broken';
@@ -357,6 +366,7 @@ export function createFakeState(scenario: string): AppState {
     needsRestore: scenario === 'unrestored' || scenario === 'untidy',
     onlyModsFolderLeft: scenario === 'untidy',
     revision: 0,
+    usage: createFakeUsage(scenario),
     appVersion: '0.2.0-dev',
   };
 }

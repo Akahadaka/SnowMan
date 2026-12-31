@@ -35,6 +35,8 @@ type StateCommand = {
   [N in keyof Commands]: Commands[N][1] extends AppState ? N : never;
 }[keyof Commands];
 
+const PRIVACY_PAGE = 'https://snowrunner-mod-manager.web.app/privacy/';
+
 /** Commands that change the state, but return a report about it instead. */
 type ReportCommand = {
   [N in keyof Commands]: Commands[N][1] extends ImportResult ? N : never;
@@ -149,6 +151,14 @@ export class AppStateStore {
       await this.takeOpenedProfile();
     } catch (error) {
       this.loadFailure.set(describeError(error));
+    }
+  }
+
+  /** For what the backend changes without an event about it. */
+  async refresh(): Promise<void> {
+    const state = await this.ask('get_state', 'get_state');
+    if (state) {
+      this.applyState(state);
     }
   }
 
@@ -438,6 +448,27 @@ export class AppStateStore {
     return this.change('sign_out', 'sign_out');
   }
 
+  // Usage data
+
+  /** Not in order with changes of the settings, because switching off must not wait for a search. */
+  async setUsageData(enabled: boolean): Promise<boolean> {
+    const isSaved = await this.change('set_usage_data', 'set_usage_data', { enabled });
+    if (!isSaved) {
+      // Switching off works for this run even so, and the event about it may still be on its way.
+      await this.refresh();
+    }
+    return isSaved;
+  }
+
+  /** Failing is no news for the player: nothing is sent, and the notice comes back. */
+  async reportUsageNotice(): Promise<void> {
+    await this.backend.invokeCommand('usage_notice_shown').catch(() => undefined);
+  }
+
+  openPrivacyPage(): Promise<void> {
+    return this.openUrl(PRIVACY_PAGE);
+  }
+
   // Opening things outside the app
 
   async openFolder(which: OpenFolderTarget, key?: string): Promise<void> {
@@ -507,10 +538,7 @@ export class AppStateStore {
     ...params: CommandParams<N>
   ): Promise<boolean> {
     const result = await this.run(name, name, ...params);
-    const state = await this.run('get_state', 'get_state');
-    if (state) {
-      this.applyState(state);
-    }
+    await this.refresh();
     if (!result) {
       return false;
     }

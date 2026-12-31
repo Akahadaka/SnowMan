@@ -73,6 +73,9 @@ jobs:
         run: npm ci
 
       - name: Build desktop bundles
+        env:
+          # Optional. Without it, this build has no usage data at all. See plan/spec-26-usage-analytics.md.
+          SNOWMAN_USAGE_URL: ${{ vars.SNOWMAN_USAGE_URL }}
         run: npm run tauri build
 
       - name: Pack the portable version

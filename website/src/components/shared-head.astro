@@ -1,6 +1,7 @@
 ---
 // In the head of every page, the landing page and the docs alike. Scripts for the whole site belong here.
-import { SITE_URL } from '../site-details.mjs';
+import { GOOGLE_TAG_ID, SITE_URL } from '../site-details.mjs';
+import CookieChoice from './cookie-choice.astro';
 
 const previewImage = new URL('/social-preview.png', SITE_URL).href;
 ---
@@ -11,3 +12,4 @@ const previewImage = new URL('/social-preview.png', SITE_URL).href;
 <meta property="og:image:alt" content="SnowMan, the mod manager for SnowRunner" />
 <meta name="theme-color" content="#1d232a" media="(prefers-color-scheme: dark)" />
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+{GOOGLE_TAG_ID && <CookieChoice />}

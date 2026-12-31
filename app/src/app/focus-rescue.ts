@@ -15,8 +15,23 @@ export function rescueFocus(
   );
 }
 
+/** Takes the player to a place that is there after the next change of the page. */
+export function moveFocus(
+  injector: Injector,
+  findPlace: () => HTMLElement | null | undefined,
+): void {
+  afterNextRender(
+    () => {
+      const place = findPlace();
+      place?.scrollIntoView({ block: 'start' });
+      place?.focus({ preventScroll: true });
+    },
+    { injector },
+  );
+}
+
 /**
- * Does the same whenever the signals change that `follow` reads, if `isAtRisk` finds the focus on
+ * Does the same as {@link rescueFocus} whenever the signals change that `follow` reads, if `isAtRisk` finds the focus on
  * an element that can go with them. A component's effect runs before its template is updated.
  */
 export function rescueFocusOnChange(

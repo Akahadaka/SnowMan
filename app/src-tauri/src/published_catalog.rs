@@ -25,7 +25,7 @@ const UNREACHABLE: &str =
 const UNAVAILABLE: &str = "SnowMan's list of mods is not available right now. Try again later, or use your own mod.io API key, see Settings.";
 const UNREADABLE: &str = "SnowMan's list of mods could not be read. Try again later.";
 const TOO_NEW: &str = "SnowMan's list of mods needs a newer SnowMan. Update SnowMan.";
-const NOT_LISTED: &str =
+pub const NOT_LISTED: &str =
     "SnowMan's list does not have this mod. It is new, or no longer on mod.io.";
 
 /// All mods, with the fields that `modio::parse_mod` reads.

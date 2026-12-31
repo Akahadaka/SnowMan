@@ -1,0 +1,19 @@
+/* Gives the cookie question the colours of the site (theme.css), which follow the light and the dark theme. */
+#cc-main {
+  --cc-font-family: inherit;
+  --cc-bg: var(--sl-color-gray-6);
+  --cc-primary-color: var(--sl-color-white);
+  --cc-secondary-color: var(--sl-color-gray-2);
+  --cc-link-color: var(--sl-color-accent-high);
+  --cc-separator-border-color: var(--sl-color-gray-5);
+  --cc-btn-primary-bg: var(--sl-color-white);
+  --cc-btn-primary-color: var(--sl-color-black);
+  --cc-btn-primary-border-color: var(--sl-color-white);
+  --cc-btn-primary-hover-bg: var(--sl-color-gray-2);
+  --cc-btn-primary-hover-color: var(--sl-color-black);
+  --cc-btn-primary-hover-border-color: var(--sl-color-gray-2);
+}
+
+#cc-main .cm {
+  border: 1px solid var(--sl-color-gray-4);
+}

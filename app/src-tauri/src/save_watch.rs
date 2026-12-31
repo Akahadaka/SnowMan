@@ -14,6 +14,7 @@ use crate::save_folder::{self, MapNames, Stamps};
 use crate::save_list::{describe, SlotNow};
 use crate::save_manager::{self, Failure, Journal, Recovered, Request};
 use crate::save_store::{hashes, Draft, PlayedMod, SaveStore, StoredCopy};
+use crate::telemetry;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -1009,6 +1010,7 @@ impl App {
         self.log(&format!(
             "Going back was given up, slot {slot} stays as it is"
         ));
+        self.note_restored(telemetry::Outcome::Failed);
         if let Some(problem) = given_up.problem {
             self.log(&format!("Slot {slot} was not copied: {problem}"));
         }
@@ -1093,6 +1095,12 @@ impl App {
         true
     }
 
+    /// Noted once going back has ended for good, however long that took.
+    fn note_restored(&self, outcome: telemetry::Outcome) {
+        self.telemetry
+            .note(telemetry::Event::SaveRestored { outcome });
+    }
+
     fn go_back_now(&self, work: &mut Work, place: &Place, id: &str) {
         let request = Request {
             saves: &place.saves,
@@ -1104,12 +1112,17 @@ impl App {
         let result = save_manager::go_back(&mut work.store, root, &request, &mut |_| true);
         lock(&self.saves.board).wish = None;
         match result {
-            Ok(()) => self.tell_done(&place.id, &work.store, id),
+            Ok(()) => {
+                self.note_restored(telemetry::Outcome::Ok);
+                self.tell_done(&place.id, &work.store, id);
+            }
             Err(failure) => {
                 self.log(failure.message());
                 self.tell_error(&place.id, failure.message());
                 if let Failure::Unfinished(_) = failure {
                     self.note_recovering(failure.message());
+                } else if failure.message() != save_manager::STARTED_AGAIN {
+                    self.note_restored(telemetry::Outcome::Failed);
                 }
             }
         }
@@ -1152,6 +1165,7 @@ impl App {
         let set_aside = save_manager::set_aside_damaged_journal(root);
         if set_aside == Ok(true) {
             self.log("going-back.json was damaged, and is called going-back.damaged.json now");
+            self.note_restored(telemetry::Outcome::Failed);
             work.failing_since = None;
             lock(&self.saves.board).recovering = None;
             self.tell_error("", "SnowMan was interrupted while it went back to an earlier save, and its record of that is damaged. A slot may hold parts of two saves. Look at your saves before you play, and go back to a good one if something is wrong.");
@@ -1188,8 +1202,12 @@ impl App {
         work.failing_since = None;
         lock(&self.saves.board).recovering = None;
         match result {
-            Ok(()) => self.tell_done(&journal.folder, &work.store, &journal.target),
+            Ok(()) => {
+                self.note_restored(telemetry::Outcome::Ok);
+                self.tell_done(&journal.folder, &work.store, &journal.target);
+            }
             Err(message) => {
+                self.note_restored(telemetry::Outcome::Failed);
                 self.log(&message);
                 self.tell_error(&journal.folder, &message);
             }

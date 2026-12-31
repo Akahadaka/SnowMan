@@ -33,6 +33,7 @@ change both together. The website is separate, see [website.md](website.md).
 | `unattended.rs` | When SnowMan without a window may quit; starting with the game or Windows |
 | `game_starter.rs`, `starter/starter.rs` | Has the game from Epic start SnowMan: puts the DLL in place, and the DLL itself |
 | `data_lock.rs` | Only one SnowMan uses the data folder |
+| `telemetry.rs` | Usage data: the switch, the notice, the events, and the thread that sends them |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 | `published_catalog.rs` | mod.io's answers as SnowMan's own service publishes them, for players without a key |
 
@@ -79,7 +80,8 @@ list from mod.io every hour and writes it to a public bucket as files: `v1/catal
 ### Setting the service up
 
 Once, by the owner. It needs billing on the project, and nobody else should do it without asking. The bucket must exist
-before a release names it, because bucket names are worldwide. In PowerShell:
+before a release names it, because bucket names are worldwide. Read [Before any deploy](../../functions/README.md#before-any-deploy)
+first: a deploy asks for the settings of all functions. In PowerShell:
 
 ```powershell
 $env:CLOUDSDK_ACTIVE_CONFIG_NAME = 'nashwalt'
@@ -90,13 +92,13 @@ gcloud storage buckets create $bucket --project=snowrunner-mod-manager --locatio
 gcloud storage buckets add-iam-policy-binding $bucket --member=allUsers --role=roles/storage.legacyObjectReader
 
 npm --prefix functions ci
-npx firebase-tools login
-npx firebase-tools functions:secrets:set MODIO_API_KEY    # asks for the key
-npx firebase-tools deploy --only functions:publishCatalogue
+npx firebase-tools@16.0.1 login
+npx firebase-tools@16.0.1 functions:secrets:set MODIO_API_KEY    # asks for the key
+npx firebase-tools@16.0.1 deploy --only functions:publishCatalogue
 ```
 
 The first fill takes six or seven runs, so as many hours. To go on at once, start the job by hand in Cloud Scheduler. Look at the
-result with `npx firebase-tools functions:log --only publishCatalogue`. If a run says that mod.io lists far fewer mods than before and
+result with `npx firebase-tools@16.0.1 functions:log --only publishCatalogue`. If a run says that mod.io lists far fewer mods than before and
 that is true, put an empty file called `accept-fewer-mods` into the bucket. The next run accepts the list and removes the file.
 
 To replace the key, set the secret again and deploy again.
@@ -257,6 +259,26 @@ in [spec 15](../../plan/spec-15-mod-versions.md). `Library::put_mod` adds an ins
 keep `mods/<key>`. A version that no profile uses is taken out of `state.json` and its folder listed in
 `discarded`. `App::clean_up` deletes only what is on that list, holds the `files` lock and does
 nothing during a session, because the game folder can hold hard links to these files.
+
+## Usage data
+
+The design and its reasons are in [spec 26](../../plan/spec-26-usage-analytics.md). In short:
+
+- `telemetry.rs` owns everything. The rest calls `Telemetry::note`, which never waits: it takes one short lock, never held
+  during a request or while a file is written. So it may be called while `files` or `saves.work` is held.
+- `usage.json` holds the switch, the numbers of the notice that was shown and answered, and the random id. A file that cannot
+  be read means **off**, and only the player's use of the switch replaces it. That is why switching off empties the file if it
+  cannot be replaced.
+- Whether the notice was shown in an earlier run is read once at the start. Until then events are dropped.
+- `isSending` in the state means that this run may send and the switch is on. The notice chooses its text by it.
+- An event is noted where the final result is known, never in a command, and a refusal is never noted. The error itself decides,
+  not what else goes on: `REFUSALS` in `app.rs`, `modio::is_gone`, `modio::NO_KEY`, `save_manager::STARTED_AGAIN` and
+  `NotDeployed`. A new kind of refusal belongs in one of them.
+- To send something new: add it to `Event`, to `functions/tests/events.json`, to the relay, to the list in Settings and to the
+  privacy page, and raise `NOTICE`.
+- The address comes from `SNOWMAN_USAGE_URL` at build time. With `SNOWMAN_DATA_DIR` set, that of the build does not count, and the
+  variable is read at the start instead. Tests use a pretend relay on 127.0.0.1 (`telemetry_tests.rs`).
+  They cannot reach mod.io either: a test that tries stops in `modio::reach`.
 
 ## Imported mods
 
