@@ -9,6 +9,10 @@ An update of `main` does two things:
 
 ## Making a release
 
+**Before the first release that reads SnowMan's own list of mods** (spec 25), the bucket must exist and be filled, and mod.io must
+have agreed. Otherwise players without a key see no mods, and somebody else could take the bucket's name. The commands are in
+[architecture.md](architecture.md#setting-the-service-up).
+
 1. On GitHub: **Actions** > **Prepare Release Branch** > **Run workflow**, and type the version. This makes
    `release/x.y.z` from `develop`, and gives both that version.
 2. The run's summary has a link. Open the pull request to `main` with it, and wait for the checks.

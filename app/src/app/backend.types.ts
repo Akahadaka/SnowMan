@@ -153,8 +153,6 @@ export interface AccountState {
   signedIn: boolean;
   email: string;
   hasApiKey: boolean;
-  /** An API key was compiled into this build, so email sign-in works without the user's own key. */
-  hasBuiltInKey: boolean;
 }
 
 /** Whether Steam has an update of the game waiting, or is installing one. */

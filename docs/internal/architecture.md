@@ -34,6 +34,7 @@ change both together. The website is separate, see [website.md](website.md).
 | `game_starter.rs`, `starter/starter.rs` | Has the game from Epic start SnowMan: puts the DLL in place, and the DLL itself |
 | `data_lock.rs` | Only one SnowMan uses the data folder |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
+| `published_catalog.rs` | mod.io's answers as SnowMan's own service publishes them, for players without a key |
 
 ## How a mod is installed
 
@@ -60,6 +61,45 @@ the ignored test `real_reshade`.
 
 Raise `PLAN_FORMAT` in `app.rs` when plans change. Installed mods are then analysed again at start-up,
 so nobody has to reinstall anything.
+
+## Where the mod list comes from
+
+A player needs no mod.io key. The scheduled function `publishCatalogue` (`functions/src/`) holds the owner's key, reads the
+list from mod.io every hour and writes it to a public bucket as files: `v1/catalogue.json.gz` to browse, and
+`v1/mods/{id}.json.gz` with a mod's record, versions and dependencies. The reasons are in
+[spec 25](../../plan/spec-25-modio-catalogue-service.md).
+
+- `Credentials::can_ask_modio` decides. With a sign-in or an own key, `modio.rs` asks mod.io. Without, it answers from
+  `published_catalog.rs`, in the same form. Mod files always come from mod.io itself.
+- **Never compile a key into SnowMan.** Anybody can read it there, and its 60 requests a minute would be shared by all players.
+- Never add a function that passes a player's request on to mod.io, or that sees an email address, a code or a token.
+- If the form of the files changes, raise `FORMAT` on both sides and publish it beside the old one, as `v2`: older
+  versions of SnowMan go on reading `v1`.
+
+### Setting the service up
+
+Once, by the owner. It needs billing on the project, and nobody else should do it without asking. The bucket must exist
+before a release names it, because bucket names are worldwide. In PowerShell:
+
+```powershell
+$env:CLOUDSDK_ACTIVE_CONFIG_NAME = 'nashwalt'
+$bucket = 'gs://snowrunner-mod-manager-catalogue'
+# us-central1 has free traffic. Without soft delete, a removed mod is gone at once.
+gcloud storage buckets create $bucket --project=snowrunner-mod-manager --location=us-central1 --uniform-bucket-level-access --soft-delete-duration=0
+# Everybody may read a file by its name, but not list them.
+gcloud storage buckets add-iam-policy-binding $bucket --member=allUsers --role=roles/storage.legacyObjectReader
+
+npm --prefix functions ci
+npx firebase-tools login
+npx firebase-tools functions:secrets:set MODIO_API_KEY    # asks for the key
+npx firebase-tools deploy --only functions:publishCatalogue
+```
+
+The first fill takes six or seven runs, so as many hours. To go on at once, start the job by hand in Cloud Scheduler. Look at the
+result with `npx firebase-tools functions:log --only publishCatalogue`. If a run says that mod.io lists far fewer mods than before and
+that is true, put an empty file called `accept-fewer-mods` into the bucket. The next run accepts the list and removes the file.
+
+To replace the key, set the secret again and deploy again.
 
 ## How a session stays reversible
 
@@ -289,5 +329,5 @@ cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
   manual test**, together with a copy of the game folder.
 - Score the analyser against a folder of real mods with the ignored test `corpus_score`
   (`analyse_tests.rs` explains the inputs).
-- Set `MODIO_API_KEY` at build time to include a key. The release workflow takes it from the
-  repository secret of the same name.
+- Development builds read the mod list from `SNOWMAN_CATALOGUE_URL` instead, if it is set: a folder with `catalogue.json.gz` and
+  `mods/`, served on this computer.

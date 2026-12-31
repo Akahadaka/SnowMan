@@ -28,10 +28,8 @@ Epic**, if you use them.
 
 1. SnowMan looks for the game on Steam and Epic (old and new launcher). If it finds nothing, choose the folder that
    holds `en_us` and `Sources`. If you have the game on both, SnowMan asks which one to use first.
-2. To browse mods online, open **Settings** and add a mod.io API key (free, from <https://mod.io/me/access>). Some builds
-   include a key. Then you can skip this, and click **browse without an account** the first time you open **Online**. The
-   list of mods takes about a minute to download. Signing in by email is optional. Without a key you can still import
-   files you downloaded yourself.
+2. Open **Online**. SnowMan gets the list of all SnowRunner mods on [mod.io](https://mod.io/g/snowrunner), which takes a few
+   seconds. You need no account and no key.
 
 ## Play with your first mod
 

@@ -521,7 +521,6 @@ impl App {
                 signed_in: credentials.token.is_some(),
                 email: library.email,
                 has_api_key: credentials.api_key.is_some(),
-                has_built_in_key: modio::built_in_key().is_some(),
             },
             game_ready: problem.is_none(),
             game_problem: problem.unwrap_or_default(),
@@ -1070,7 +1069,7 @@ impl App {
                 token: None,
                 api_key: Some(key.into()),
             };
-            modio::list_mods(0, None, &candidate)?;
+            modio::list_mods(0, None, &candidate, 0)?;
         }
         self.set_secret(Secret::ApiKey, Some(key).filter(|k| !k.is_empty()))?;
         Ok(self.changed())
@@ -1160,7 +1159,7 @@ impl App {
             .catalog
             .status()
             .is_ok_and(|s| s.count > 0 && chrono::Utc::now().timestamp() - s.synced_at > DAY);
-        if !credentials.can_read() || !is_old {
+        if !is_old {
             return;
         }
         let Ok(_busy) = self.start("catalog", "") else {
@@ -1177,18 +1176,6 @@ impl App {
 
     pub fn mod_details(&self, id: i64) -> Result<ModDetails> {
         let credentials = lock(&self.credentials).clone();
-        if !credentials.can_read() {
-            let known = self
-                .catalog
-                .get(id)
-                .ok_or("This mod is no longer on mod.io.")?;
-            return Ok(ModDetails {
-                modio_id: id,
-                description: known.summary,
-                images: Vec::new(),
-                dependencies: Vec::new(),
-            });
-        }
         let record = modio::fetch_mod(id, &credentials)?;
         let images = record["media"]["images"]
             .as_array()
@@ -1533,9 +1520,6 @@ impl App {
 
     fn add_dependencies(&self, id: i64, profile: &str, seen: &mut HashSet<i64>) -> Result<()> {
         let credentials = lock(&self.credentials).clone();
-        if !credentials.can_read() {
-            return Ok(());
-        }
         // The mod itself is installed; a missing extra is reported but does not undo that.
         let mut failed = Vec::new();
         let dependencies = modio::fetch_dependencies(id, &credentials).map_err(|error| {
@@ -1637,17 +1621,30 @@ impl App {
     /// What mod.io or the catalogue knows about a mod's newest file.
     fn look_up(&self, id: i64) -> Result<(CatalogMod, Option<Value>)> {
         let credentials = lock(&self.credentials).clone();
-        if credentials.can_read() {
-            let record = modio::fetch_mod(id, &credentials)?;
-            let entry = modio::parse_mod(&record).ok_or("mod.io sent an incomplete record.")?;
-            self.catalog.save(std::slice::from_ref(&entry))?;
-            Ok((entry, Some(record)))
-        } else {
-            let entry = self
-                .catalog
-                .get(id)
-                .ok_or("This mod is not in the catalogue.")?;
-            Ok((entry, None))
+        match modio::fetch_mod(id, &credentials) {
+            Ok(record) => {
+                let mut entry =
+                    modio::parse_mod(&record).ok_or("mod.io sent an incomplete record.")?;
+                let listed = self.catalog.get(id);
+                if let Some(listed) = listed.filter(|_| !credentials.can_ask_modio()) {
+                    // SnowMan's service may have listed a change that it has not looked up yet.
+                    if listed.date_updated > entry.date_updated {
+                        return Ok((listed, None));
+                    }
+                    // It keeps these numbers up to date in the list only.
+                    entry.downloads = listed.downloads;
+                    entry.subscribers = listed.subscribers;
+                }
+                self.catalog.save(std::slice::from_ref(&entry))?;
+                Ok((entry, Some(record)))
+            }
+            Err(error) if credentials.can_ask_modio() => Err(error),
+            Err(error) => {
+                // mod.io lets everybody download, so the catalogue is enough to install a mod.
+                let entry = self.catalog.get(id).ok_or_else(|| error.clone())?;
+                self.log(&format!("{}: {error}", entry.name));
+                Ok((entry, None))
+            }
         }
     }
 
@@ -1669,9 +1666,17 @@ impl App {
         if entry.file_id == wanted.file {
             return Ok((entry, record));
         }
-        if let Some(known) = &mut record {
+        if let Some(mut known) = record.take() {
             let credentials = lock(&self.credentials).clone();
-            known["modfile"] = modio::fetch_file(wanted.id, wanted.file, &credentials)?;
+            match modio::fetch_file(wanted.id, wanted.file, &credentials) {
+                Ok(file) => {
+                    known["modfile"] = file;
+                    record = Some(known);
+                }
+                Err(error) if credentials.can_ask_modio() => return Err(error),
+                // It may be newer than what is published. The download shows whether it exists.
+                Err(error) => self.log(&format!("{}: {error}", entry.name)),
+            }
         }
         entry.file_id = wanted.file;
         entry.version.clone_from(&wanted.version);
@@ -1715,9 +1720,7 @@ impl App {
             },
         };
         label.clone_from(&entry.name);
-        let has_dependencies = record
-            .as_ref()
-            .is_some_and(|r| r["dependencies"] == json!(true));
+        let has_dependencies = entry.has_dependencies;
 
         if self.use_installed(&key, entry.file_id, reach)? {
             return Ok(has_dependencies);

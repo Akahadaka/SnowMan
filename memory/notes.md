@@ -25,6 +25,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 18 branch: feature/18-log-reader
 - Iteration 23 branch: feature/23-epic-starter (on top of 14; AC-08 and AC-09, by hand and with the real game, are open)
 - Iteration 24 branch: feature/24-website
+- Iteration 25 branch: feature/25-modio-catalogue-service (on top of 26 and 24)
 - Iteration 27 branch: feature/27-update-shared-profiles (holds feat/date-in-shared-file-name)
 
 ## Decision Log
@@ -70,6 +71,9 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 24: the licence is GPL-3.0 (the owner's decision), with an extra permission for UnRAR in the README. Reason: UnRAR may not be used to make a RAR archiver, a restriction that the GPL does not allow. Without the permission nobody else could pass SnowMan on.
 - Iteration 24: releases have no `.msi`. Reason: its uninstaller does not run `installer-hooks.nsh`, which takes the Epic starter out of the game's folder.
 - Iteration 24: the release workflow does not open the pull request to `main` itself. Reason: GitHub runs no checks for a pull request that a workflow opened, and this repository does not allow it.
+- Iteration 25: a scheduled function publishes the mod list as files, and nothing forwards requests to mod.io. Reason: the owner's key gets 60 requests a minute for everybody together, and one first refresh takes 50.
+- Iteration 25: a Firebase function rather than a GitHub Action. Reason: the owner's decision; it needs billing.
+- Iteration 25: everybody downloads the whole list, without deltas. Reason: it is 0.7 MB, and what mod.io removes must not live on in old deltas.
 - Iteration 27: importing a newer code updates the profile, and the player chooses between matching and merging. Matching is the default. Reason: co-op needs equal mods, and a merge is only equal once the others have it too.
 - Iteration 27: an unpinned version is never the player's own change. Reason: it moves whenever another profile is updated, so every import would ask about something that nobody decided.
 - Iteration 27: a profile of the same name is offered but not chosen. Reason: everybody's first profile is called "Default".
@@ -88,4 +92,5 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 14: when the Steam launch option starts SnowMan, Steam may count it as part of the game and show the game as running until SnowMan is closed. Not checked yet. If so, SnowMan has to be started outside Steam's process tree.
 - Files that mods make in folders that SnowMan added go to `made-by-mods` in the data folder and come back at the next start. Found with Luma (Nexus 53), which compiles about 20 shaders. A folder with a library that is not SnowMan's is left alone, so a mod that unpacks a DLL of its own still leaves its files in the game.
 - mod.io lists only a mod's current file unless `platform_status=live_and_approved` is sent. Without the `X-Modio-Platform` header it lists console files too.
-- mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. Add the repository secret `MODIO_API_KEY` to include a key in releases.
+- mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. A user's own key passes the first check of the email sign-in (tested with an invalid address); a real code was not tried.
+- Iteration 25: mod.io's permission to republish its list is still to be asked (message in spec 25). Its terms allow it to end access without notice.

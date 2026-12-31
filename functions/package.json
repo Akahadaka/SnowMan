@@ -1,0 +1,25 @@
+{
+  "name": "snowman-functions",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "engines": {
+    "node": "24"
+  },
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit -p tsconfig.check.json && prettier --check .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "firebase-admin": "14.7.0",
+    "firebase-functions": "7.4.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

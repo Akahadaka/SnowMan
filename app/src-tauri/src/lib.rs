@@ -24,6 +24,7 @@ mod profile_config;
 mod profile_copies;
 mod profile_updates;
 mod proxy_loaders;
+mod published_catalog;
 mod reshade;
 mod save_folder;
 mod save_list;

@@ -29,6 +29,11 @@ export class SettingsPageComponent {
 
   protected readonly settings = computed(() => this.store.state()?.settings);
   /** The store of a detected game is known. */
+  /** Instead of reading SnowMan's own list. */
+  protected readonly isAskingModio = computed(() => {
+    const account = this.store.state()?.account;
+    return !!account && (account.signedIn || account.hasApiKey);
+  });
   protected readonly canChooseStore = computed(
     () => this.store.activeInstallation()?.isDetected === false,
   );

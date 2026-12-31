@@ -70,6 +70,7 @@ Build a safe, profile-based SnowRunner mod manager for Windows first, with archi
 - Iteration 19: Nexus Mods pages for imported mods, and ReShade add-ons
 - Iteration 23: SnowMan starts with the game from Epic
 - Iteration 24: Website with a landing page and the user guide
+- Iteration 25: Browse mods without a mod.io key
 - Iteration 27: updating a profile from a newer shared one, and earlier copies of profiles
 
 ## Planning File Conventions
