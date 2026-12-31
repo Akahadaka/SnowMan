@@ -4,6 +4,8 @@ This folder stores documentation updated after each iteration.
 
 ## Internal Docs
 - [Architecture, session safety and development](internal/architecture.md)
+- [Website: building, writing pages, deploying](internal/website.md)
+- [Releasing: installer, portable version, website](internal/releasing.md)
 - PR workflow and checklist template: `.github/pull_request_template.md`
 
 ## External Docs
@@ -18,4 +20,4 @@ After each completed iteration:
 
 ## Current Baseline
 - Active baseline branch pattern: `feature/<iter>-<slug>` from `develop`
-- Active spec: `plan/spec-25-modio-catalogue-service.md`
+- Active spec: `plan/spec-27-update-shared-profiles.md`

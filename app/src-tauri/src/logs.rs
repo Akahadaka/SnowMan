@@ -1,7 +1,7 @@
 //! Finds the logs of SnowMan, of mods and of the game, and reads them. Changes nothing.
 
 use crate::archive::decode_text;
-use crate::deploy::kept_reshade_log;
+use crate::deploy::{kept_reshade_log, made_by_mods};
 use crate::error::{Context, Result};
 use crate::game;
 use crate::model::{LogFile, LogSource, LogText};
@@ -40,8 +40,14 @@ pub fn list(places: &LogPlaces, mods: &[ModFiles]) -> Vec<LogFile> {
         .collect();
 
     if let Some(bin) = &places.bin {
-        for path in find_logs(bin, MAX_DEPTH, is_log) {
-            let place = normalise(&path.strip_prefix(bin).unwrap_or(&path).to_string_lossy());
+        // After a session, a log is where the folder of its mod went.
+        let made = made_by_mods(&places.data, bin);
+        let found = [bin, &made].into_iter().flat_map(|folder| {
+            let logs = find_logs(folder, MAX_DEPTH, is_log).into_iter();
+            logs.map(move |path| (folder, path))
+        });
+        for (folder, path) in found {
+            let place = normalise(&path.strip_prefix(folder).unwrap_or(&path).to_string_lossy());
             let owners = find_owners(&place, mods);
             // The game keeps a few logs of its own beside its program.
             let is_mods = !owners.is_empty() || place.contains('/') || place == "reshade.log";

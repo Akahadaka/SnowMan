@@ -155,9 +155,23 @@
         <app-icon class="size-3.5" name="external" /> View on mod.io
       </button>
     }
+    @if (item().mod.page; as page) {
+      <button type="button" class="btn btn-ghost btn-xs" (click)="store.openUrl(page)">
+        <app-icon class="size-3.5" name="external" /> View on Nexus Mods
+      </button>
+    }
+    @if (item().mod.modioId <= 0) {
+      <button type="button" class="btn btn-ghost btn-xs" (click)="isEditingPage.set(true)">
+        {{ item().mod.page ? 'Change page…' : 'Add page…' }}
+      </button>
+    }
     <span class="ml-auto text-xs text-base-content/70">{{ facts() }}</span>
   </div>
 </div>
+
+@if (isEditingPage()) {
+  <app-mod-page-dialog [mod]="item().mod" (closed)="isEditingPage.set(false)" />
+}
 
 @if (isChoosingVersion()) {
   <app-mod-versions-dialog [item]="item()" (closed)="isChoosingVersion.set(false)" />

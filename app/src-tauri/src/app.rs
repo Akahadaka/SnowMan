@@ -1,6 +1,8 @@
 //! Ties the parts together. Knows nothing about windows or Tauri, so it can be tested on its own.
 
-use crate::analyse::{ComponentKind, InstallPlan, Strategy, Target, GAME_EDITS};
+use crate::analyse::{
+    is_add_on, ComponentKind, InstallPlan, PlanFile, Strategy, Target, GAME_EDITS,
+};
 use crate::archive;
 use crate::catalog::Catalog;
 use crate::deploy::{self, DeployMod, InUse, JournalGame, Places, Prepared};
@@ -12,35 +14,39 @@ use crate::installations::{
     find_profile_file, is_inside, is_store_shared, name_of, phrase_of, store_name,
     SavedInstallation,
 };
-use crate::library::{read_profile_code, version_folder, Library, Reach, SharedMod, SharedOutcome};
+use crate::library::{version_folder, Library, Reach, SharedMod};
 use crate::logs::{self, LogPlaces, ModFiles};
 use crate::model::{
     AccountState, AppState, CatalogMod, DeployPreview, DetectedGame, EpicStarter, GameUpdate,
-    ImportFailure, ImportResult, Installation, LaunchMode, LibraryMod, LogFile, LogText,
-    ModDetails, ModVersion, ModVersions, Profile, SavesStatus, Session, SessionPhase, Settings,
-    SharedModPreview, SharedModStatus, SharedProfilePreview, StoreId, TaskPhase, TaskProgress,
+    ImportFailure, ImportInspection, ImportResult, Installation, LaunchMode, LibraryMod, LogFile,
+    LogText, ModDetails, ModVersion, ModVersions, Profile, ReshadeProblem, ReshadeProblemKind,
+    SavesStatus, Session, SessionPhase, Settings, StoreId, TaskPhase, TaskProgress,
 };
 use crate::modio::{self, Credentials};
+use crate::nexus_page;
+use crate::profile_copies::ProfileCopies;
+use crate::reshade::{self, Build};
 use crate::secrets::{self, Secret};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+#[path = "profile_sharing.rs"]
+mod profile_sharing;
 #[path = "save_watch.rs"]
 mod save_watch;
 use save_watch::Saves;
 
-/// Mod folders need a number. These lie far above any that mod.io has given out.
-const LOCAL_ID_BASE: i64 = 900_000_000;
 const SAVE_BACKUPS_KEPT: usize = 10;
 const MAX_LOG: u64 = 1 << 20;
-const MAX_PROFILE_FILE: u64 = 1 << 20;
 /// How often to look whether the game or an update of it runs.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 2000 });
 /// Pause between attempts to restore files that something still holds.
@@ -166,6 +172,9 @@ pub struct App {
     /// A profile file that the UI has not asked for yet.
     opened_profile: Mutex<Option<PathBuf>>,
     saves: Saves,
+    copies: ProfileCopies,
+    /// The profiles that are being filled with shared mods, and by which thread.
+    filling: Mutex<HashMap<String, ThreadId>>,
     emit: Emit,
 }
 
@@ -252,6 +261,9 @@ struct Origin {
     thumbnail_url: String,
     profile_url: String,
     tags: Vec<String>,
+    /// Page on Nexus Mods and checksum, for mods from this computer.
+    page: String,
+    sha256: String,
     /// The record mod.io returned, if any.
     record: Option<Value>,
 }
@@ -269,12 +281,14 @@ impl From<CatalogMod> for Origin {
             thumbnail_url: m.thumbnail_url,
             profile_url: m.profile_url,
             tags: m.tags,
+            page: String::new(),
+            sha256: String::new(),
             record: None,
         }
     }
 }
 
-fn modio_key(id: i64) -> String {
+pub fn modio_key(id: i64) -> String {
     format!("modio-{id}")
 }
 
@@ -317,6 +331,8 @@ impl App {
             revision: Mutex::default(),
             opened_profile: Mutex::default(),
             saves: Saves::open(&data),
+            copies: ProfileCopies::open(&data),
+            filling: Mutex::default(),
             data,
             documents,
             secret_service,
@@ -470,6 +486,13 @@ impl App {
         session.phrase = game.phrase;
         let credentials = lock(&self.credentials).clone();
         let problem = game::folders(&library.settings.install_path).err();
+        let reshade_problem = self.reshade_problem(&library);
+        let mut profiles = library.profiles.clone();
+        for profile in &mut profiles {
+            profile.received = None;
+            profile.sent.clear();
+            profile.received_before.clear();
+        }
         let mut mods = library.mods.clone();
         for item in &mut mods {
             item.update_available = item.modio_id > 0
@@ -486,10 +509,11 @@ impl App {
                 &library.settings.mods_path,
                 &self.documents,
             ),
+            reshade_problem,
             needs_restore,
             only_mods_folder_left: deploy::is_only_mods_folder_left(&self.data),
             settings: library.settings,
-            profiles: library.profiles,
+            profiles,
             active_profile_id: library.active_profile_id,
             library: mods,
             session,
@@ -503,6 +527,59 @@ impl App {
             data_path: self.data.to_string_lossy().into_owned(),
             app_version: env!("CARGO_PKG_VERSION").into(),
         }
+    }
+
+    /// Whether ReShade will load the add-ons of the active profile's enabled mods.
+    fn reshade_problem(&self, library: &Library) -> Option<ReshadeProblem> {
+        let folders = game::folders(&library.settings.install_path).ok()?;
+        let mut needed_by = Vec::new();
+        let mut mods = Vec::new();
+        for entry in library.active().mods.iter().filter(|m| m.enabled) {
+            let Some(item) = library.find(&entry.key, entry.file_id) else {
+                continue;
+            };
+            if item.plan.strategy != Strategy::GameDir {
+                continue;
+            }
+            // The library itself holds no file lists.
+            let folder = self.mod_folder(item);
+            let Some(saved) = read_plan(&folder) else {
+                continue;
+            };
+            let (files, base_files) = chosen_files(saved.plan, entry.selected.as_deref());
+            if files
+                .iter()
+                .any(|f| matches!(&f.target, Target::Game { path } if is_add_on(path)))
+            {
+                needed_by.push(item.name.clone());
+            }
+            mods.push(DeployMod {
+                folder: item.folder.clone(),
+                name: item.name.clone(),
+                pinned: entry.pinned,
+                root: folder.join("files"),
+                files,
+                base_files,
+                modio_id: item.modio_id,
+                modio_json: Vec::new(),
+            });
+        }
+        if needed_by.is_empty() {
+            return None;
+        }
+        let files = deploy::files_beside_the_game(&mods, &folders.bin);
+        let files = files
+            .iter()
+            .map(|(name, path)| (name.as_str(), path.as_path()));
+        let kind = match reshade::loaded_build(files) {
+            Some(Build::AddOn) => return None,
+            Some(Build::Normal) => ReshadeProblemKind::NormalBuild,
+            None => ReshadeProblemKind::Missing,
+        };
+        Some(ReshadeProblem {
+            kind,
+            mods: needed_by,
+        })
     }
 
     /// The version that updates lead to: mod.io's current file when it was last seen, or else the
@@ -528,7 +605,12 @@ impl App {
             let mut library = lock(&self.library);
             let mut next = library.clone();
             change(&mut next)?;
+            self.require_undisturbed(&library, &next)?;
             next.refresh_settings();
+            next.note_changes(&library);
+            if let Err(error) = self.copies.add_before(&library, &next) {
+                self.log(&error);
+            }
             next.save(&self.data)?;
             *library = next;
         }
@@ -916,17 +998,25 @@ impl App {
         Ok((settings, folders))
     }
 
-    /// Tells the UI when Steam announces, starts or finishes an update of the game, and analyses the
-    /// mods again when the game has changed. Never returns.
+    /// What changes without SnowMan and is shown to the player.
+    fn what_to_watch(&self) -> (GameUpdate, Option<ReshadeProblem>) {
+        let library = lock(&self.library).clone();
+        (self.game_update(), self.reshade_problem(&library))
+    }
+
+    /// Tells the UI when Steam announces, starts or finishes an update of the game, or when the player
+    /// installs ReShade, and analyses the mods again when the game has changed. Never returns.
     pub fn watch_game(&self) {
         let mut watch = GameWatch::default();
-        let mut known = self.game_update();
+        let mut known = self.what_to_watch();
         loop {
             std::thread::sleep(POLL * 2);
-            let now = self.game_update();
+            let now = self.what_to_watch();
             if now != known {
+                if now.0 != known.0 {
+                    self.log(&format!("Steam update of the game: {:?}", now.0));
+                }
                 known = now;
-                self.log(&format!("Steam update of the game: {now:?}"));
                 self.changed();
             }
             self.watch_game_version(&mut watch);
@@ -1176,6 +1266,7 @@ impl App {
             author: origin.author.clone(),
             modio_id: origin.modio_id,
             file_id: origin.file_id,
+            local_id: 0,
             folder: String::new(),
             version: origin.version.clone(),
             thumbnail_url: origin.thumbnail_url.clone(),
@@ -1185,10 +1276,34 @@ impl App {
             size_bytes: archive::folder_size(files),
             plan: plan.plan.summary(),
             update_available: false,
+            page: origin.page.clone(),
+            sha256: origin.sha256.clone(),
         };
 
         let _files = lock(&self.files);
         self.require_idle()?;
+        let old = lock(&self.library)
+            .newest(&origin.key)
+            .filter(|m| m.modio_id <= 0 && origin.modio_id <= 0)
+            .cloned();
+        if let Some(old) = old {
+            let is_usable = |plan: &InstallPlan| plan.strategy != Strategy::Unsupported;
+            // The player may no longer have the file of the old one.
+            if is_usable(&old.plan) && !is_usable(&plan.plan) {
+                if !plan.is_complete() {
+                    return Err(CANNOT_TELL.into());
+                }
+                let reason = plan.plan.warnings.first().map_or("", String::as_str);
+                return Err(format!(
+                    "This file cannot be installed, so “{}” stays as it is. {reason}",
+                    old.name
+                ));
+            }
+            let folder = self.mod_folder(&old);
+            if let Some(old) = read_plan(&folder) {
+                keep_add_on_settings(&old.plan, &folder.join("files"), &plan.plan, files)?;
+            }
+        }
         // Never on top of an older copy: whatever happens here, the library names a complete folder.
         item.folder = self.unused_folder(&version_folder(&origin.key, origin.file_id));
         let place = self.mod_folder(&item);
@@ -1199,6 +1314,12 @@ impl App {
         ));
         let result = self.edit(|l| {
             let before = Choice::all(l, &origin.key);
+            if item.modio_id <= 0 && item.page.is_empty() {
+                // Read only now, as the player may have changed it during the import.
+                item.page = l
+                    .newest(&origin.key)
+                    .map_or_else(String::new, |m| m.page.clone());
+            }
             l.put_mod(item);
             l.place(&origin.key, origin.file_id, reach)?;
             if !plan.is_complete() && !before.iter().all(|c| c.is_kept(l, &origin.key)) {
@@ -1321,6 +1442,8 @@ impl App {
             pinned: false,
             enabled: true,
             selected: None,
+            page: String::new(),
+            sha256: String::new(),
         };
         let has_dependencies = self.install_one_modio(id, reach, Some(&wanted))?;
         if matches!(reach, Reach::Only(_, Some(false))) {
@@ -1742,25 +1865,51 @@ impl App {
         Ok(result)
     }
 
-    /// The installed mod that importing this file or folder would replace.
-    pub fn find_local_mod(&self, path: &str) -> Option<String> {
-        let key = local_key(&local_name(Path::new(path)).ok()?);
-        lock(&self.library).newest(&key).map(|m| m.name.clone())
+    /// What importing this file or folder would mean. `page` can be empty.
+    pub fn inspect_import(&self, path: &str, page: &str) -> Result<ImportInspection> {
+        let name = local_name(Path::new(path))?;
+        let (page, page_error) = match read_page(page) {
+            Ok(page) => (page, String::new()),
+            Err(error) => (String::new(), error),
+        };
+        let library = lock(&self.library);
+        let keys_of = |is_wanted: &dyn Fn(&LibraryMod) -> bool| -> Vec<String> {
+            let imported = library.mods.iter().filter(|m| m.modio_id <= 0);
+            let wanted = imported.filter(|m| is_wanted(m));
+            wanted.map(|m| m.key.clone()).collect()
+        };
+        Ok(ImportInspection {
+            same_name: keys_of(&|m| m.name == name),
+            same_page: keys_of(&|m| !page.is_empty() && m.page == page),
+            name,
+            page_error,
+        })
     }
 
-    /// Imports an archive or folder. Without `replace`, a mod of the same name is kept beside it.
-    pub fn import_local(&self, path: &str, replace: bool) -> Result<AppState> {
+    /// Changes the page of an imported mod. An empty one removes it.
+    pub fn set_page(&self, key: &str, page: &str) -> Result<AppState> {
+        let page = read_page(page)?;
+        self.edit(|l| l.set_page(key, &page))
+    }
+
+    /// Imports an archive or folder, as a new mod or in the place of the one that it `replaces`.
+    pub fn import_local(&self, path: &str, replaces: Option<&str>, page: &str) -> Result<AppState> {
         self.game()?;
         let source = Path::new(path);
-        let wanted = local_name(source)?;
-        let mut name = wanted.clone();
-        let mut number = 2;
-        while !replace && lock(&self.library).newest(&local_key(&name)).is_some() {
-            name = format!("{wanted} ({number})");
-            number += 1;
+        let page = read_page(page)?;
+        let old = replaces
+            .map(|key| {
+                let library = lock(&self.library);
+                let old = library.newest(key).cloned();
+                old.ok_or("The mod to replace is no longer installed.")
+            })
+            .transpose()?;
+        if old.as_ref().is_some_and(|m| m.modio_id > 0) {
+            return Err("Only a mod that was imported can be replaced by a file.".into());
         }
-        let origin = Origin {
-            key: local_key(&name),
+        let name = free_name(&lock(&self.library), &local_name(source)?, replaces);
+        let mut origin = Origin {
+            key: replaces.map_or_else(|| local_key(&name), Into::into),
             name,
             summary: "Imported from this computer.".into(),
             author: String::new(),
@@ -1770,13 +1919,23 @@ impl App {
             thumbnail_url: String::new(),
             profile_url: String::new(),
             tags: Vec::new(),
+            page,
+            sha256: String::new(),
             record: None,
         };
         let _busy = self.start(&origin.key, "This mod is already being installed.")?;
+        if old.is_none() && lock(&self.library).newest(&origin.key).is_some() {
+            return Err(
+                "This mod has just been installed. Import the file again to add it twice.".into(),
+            );
+        }
         self.progress(&origin.key, &origin.name, TaskPhase::Extracting, 0, 0);
         let profile = self.active_profile();
-        let result = self.install(&origin, Reach::Update(Some(&profile)), |_, files| {
-            archive::import(source, files)
+        let result = checksum(source).and_then(|sha256| {
+            origin.sha256 = sha256;
+            self.install(&origin, Reach::Update(Some(&profile)), |_, files| {
+                archive::import(source, files)
+            })
         });
         self.finish(&origin.key, &origin.name, &result);
         result?;
@@ -1825,180 +1984,6 @@ impl App {
         Ok(result)
     }
 
-    pub fn export_profile(&self, id: &str) -> Result<String> {
-        lock(&self.library).export_profile(id)
-    }
-
-    pub fn save_profile_file(&self, id: &str, path: &str) -> Result<()> {
-        let code = self.export_profile(id)?;
-        deploy::write_atomic(Path::new(path), code.as_bytes())
-    }
-
-    /// Returns the code in a profile file.
-    pub fn read_profile_file(path: &Path) -> Result<String> {
-        let mut code = String::new();
-        fs::File::open(path)
-            .and_then(|f| f.take(MAX_PROFILE_FILE).read_to_string(&mut code))
-            .context(|| format!("Cannot read {}", path.display()))?;
-        read_profile_code(&code)?;
-        Ok(code.trim().into())
-    }
-
-    /// Remembers a profile file that the program was started with, and tells the UI.
-    pub fn open_profile_file(&self, arguments: impl Iterator<Item = PathBuf>) {
-        let is_profile = |p: &PathBuf| {
-            p.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("snowman"))
-        };
-        if let Some(path) = arguments.into_iter().find(is_profile) {
-            *lock(&self.opened_profile) = Some(path);
-            (self.emit)(Event::ProfileOpened);
-        }
-    }
-
-    pub fn take_opened_profile(&self) -> Result<Option<String>> {
-        let path = lock(&self.opened_profile).take();
-        path.map(|p| Self::read_profile_file(&p)).transpose()
-    }
-
-    /// Lists what a shared profile holds. Downloads nothing.
-    pub fn inspect_profile(&self, code: &str) -> Result<SharedProfilePreview> {
-        let shared = read_profile_code(code)?;
-        let library = lock(&self.library);
-        let status = |wanted: &SharedMod| {
-            if wanted.id <= 0 {
-                return SharedModStatus::Unavailable;
-            }
-            let key = modio_key(wanted.id);
-            // A code from an older SnowMan does not say which version, so any will do.
-            let own = if wanted.file == 0 {
-                library.newest(&key)
-            } else {
-                library.find(&key, wanted.file)
-            };
-            own.map_or(SharedModStatus::Download, |_| SharedModStatus::Installed)
-        };
-        Ok(SharedProfilePreview {
-            mods: shared
-                .mods
-                .iter()
-                .map(|wanted| SharedModPreview {
-                    status: status(wanted),
-                    name: wanted.name.clone(),
-                    version: wanted.version.clone(),
-                    pinned: wanted.pinned,
-                    enabled: wanted.enabled,
-                })
-                .collect(),
-            name: shared.name,
-        })
-    }
-
-    pub fn import_profile(&self, code: &str, name: &str) -> Result<ImportResult> {
-        self.game()?;
-        self.require_idle()?;
-        let shared = read_profile_code(code)?;
-        // The user can switch to another profile while this goes on.
-        let mut profile = String::new();
-        self.edit(|l| {
-            profile = l.add_profile(name, Vec::new())?;
-            Ok(())
-        })?;
-        let mut result = ImportResult::default();
-        for wanted in shared.mods {
-            let error = match self.fetch_shared(&wanted, &profile) {
-                Ok(note) => {
-                    result.notes.extend(note);
-                    None
-                }
-                Err(error) => Some(error),
-            };
-            let key = modio_key(wanted.id);
-            if lock(&self.library).is_in_profile(&profile, &key) {
-                let mut added = SharedOutcome::default();
-                self.edit(|l| {
-                    added = l.add_shared(&profile, &key, &wanted)?;
-                    Ok(())
-                })?;
-                if added.options_differ {
-                    result.notes.push(format!(
-                        "{}: some of the shared options do not exist here. Check its options.",
-                        wanted.name
-                    ));
-                }
-                if added.is_left_off {
-                    result.left_off.push(wanted.name.clone());
-                } else if error.is_none() {
-                    result.installed.push(wanted.name.clone());
-                }
-            }
-            if let Some(error) = error {
-                result.failed.push(ImportFailure {
-                    name: wanted.name,
-                    error,
-                });
-            }
-        }
-        Ok(result)
-    }
-
-    /// Adds a shared mod to a profile, in the same version if possible. Other profiles keep theirs.
-    /// Returns what is different, if anything.
-    fn fetch_shared(&self, wanted: &SharedMod, profile: &str) -> Result<Option<String>> {
-        if wanted.id <= 0 {
-            return Err(
-                "This mod is not from mod.io. Ask for the file and import it yourself.".into(),
-            );
-        }
-        if wanted.file == 0 {
-            // A code from an older SnowMan, which does not say more.
-            if !self.reuse(wanted.id, profile)?
-                && self.install_one_modio(wanted.id, Reach::Only(profile, None), None)?
-            {
-                self.add_dependencies(wanted.id, profile, &mut HashSet::from([wanted.id]))?;
-            }
-            return Ok(None);
-        }
-        let key = modio_key(wanted.id);
-        self.wait_until_free(&key);
-        // The list is complete as it is: what a mod needs is in it, unless the player removed it.
-        let exactly = Reach::Only(profile, Some(wanted.pinned));
-        let Err(error) = self.install_one_modio(wanted.id, exactly, Some(wanted)) else {
-            return Ok(None);
-        };
-        // Any other version is better than nothing. Authors delete old files, and then the newest one
-        // is what the others will move to.
-        let is_gone = modio::is_gone(&error);
-        let newest = if is_gone {
-            self.install_one_modio(wanted.id, Reach::Only(profile, None), None)
-                .map(|_| ())
-                .map_err(|e| format!("The shared version is no longer on mod.io. The newest: {e}"))
-        } else {
-            // Trying again can still give the right version.
-            Err(error)
-        };
-        if let Err(error) = newest {
-            if !self.reuse(wanted.id, profile)? {
-                return Err(error);
-            }
-        }
-        let version = lock(&self.library)
-            .used_by(profile, &key)
-            .map_or(String::new(), |m| m.version.clone());
-        Ok(Some(format!(
-            "{}: the shared version {} {}. You have {}{}, so playing together may not work.",
-            wanted.name,
-            name_version(&wanted.version),
-            if is_gone {
-                "is no longer on mod.io"
-            } else {
-                "could not be downloaded"
-            },
-            name_version(&version),
-            if wanted.pinned { ", not pinned" } else { "" }
-        )))
-    }
-
     /// Uninstalls a mod in every version, or only takes it out of the active profile. If no other
     /// profile has it, that is the same.
     pub fn remove_mod(&self, key: &str, everywhere: bool) -> Result<AppState> {
@@ -2016,13 +2001,6 @@ impl App {
             l.remove_mod(key);
             Ok(())
         })?;
-        self.clean_up();
-        Ok(self.state())
-    }
-
-    pub fn delete_profile(&self, id: &str) -> Result<AppState> {
-        self.edit(|l| l.delete_profile(id))?;
-        // Versions that only this profile used have gone with it.
         self.clean_up();
         Ok(self.state())
     }
@@ -2184,29 +2162,19 @@ impl App {
             if plan.strategy == Strategy::Unsupported {
                 continue;
             }
-            let selected = entry.selected.as_deref();
             let modio_id = if item.modio_id > 0 {
                 item.modio_id
             } else {
-                LOCAL_ID_BASE + i64::from(crc32fast::hash(item.key.as_bytes()) % 99_999_999)
+                item.local_id
             };
-            let (base, options): (Vec<_>, Vec<_>) = plan
-                .components
-                .into_iter()
-                .filter(|c| InstallPlan::is_on(c, selected))
-                // The edits beside a mod pak can be switched off, but are a base to their own options.
-                .partition(|c| c.kind == ComponentKind::Base || c.id == GAME_EDITS);
+            let (files, base_files) = chosen_files(plan, entry.selected.as_deref());
             mods.push(DeployMod {
                 folder: item.folder.clone(),
                 name: item.name.clone(),
                 pinned: entry.pinned,
                 root,
-                base_files: base.iter().map(|c| c.files.len()).sum(),
-                files: base
-                    .into_iter()
-                    .chain(options)
-                    .flat_map(|c| c.files)
-                    .collect(),
+                files,
+                base_files,
                 modio_id,
                 modio_json: fs::read(folder.join("modio.json"))
                     .unwrap_or_else(|_| game_record(item, modio_id).to_string().into_bytes()),
@@ -2926,12 +2894,110 @@ fn local_name(source: &Path) -> Result<String> {
         text(source.file_stem())
     }
     .ok_or("Choose a mod archive or folder.")?;
+    let name = nexus_page::tidy_file_name(&name);
     if GENERIC.contains(&name.to_lowercase().as_str()) {
         if let Some(parent) = text(source.parent().and_then(Path::file_name)) {
             return Ok(format!("{parent} - {name}"));
         }
     }
     Ok(name)
+}
+
+/// The stored form of a page that the player entered, or nothing if they left it out.
+fn read_page(page: &str) -> Result<String> {
+    if page.trim().is_empty() {
+        Ok(String::new())
+    } else {
+        nexus_page::read(page)
+    }
+}
+
+/// The name for an imported mod: that of its file, with a number if another imported mod has it.
+fn free_name(library: &Library, wanted: &str, replaces: Option<&str>) -> String {
+    let is_taken = |name: &str| {
+        let mut others = library
+            .mods
+            .iter()
+            .filter(|m| m.modio_id <= 0 && replaces != Some(&*m.key));
+        others.any(|m| {
+            // A mod keeps the key of its first name. A new one with that key would overwrite it.
+            m.name == name || (replaces.is_none() && m.key == local_key(name))
+        })
+    };
+    let mut name = wanted.to_string();
+    let mut number = 2;
+    while is_taken(&name) {
+        name = format!("{wanted} ({number})");
+        number += 1;
+    }
+    name
+}
+
+/// By which other players' SnowMan recognises a file. Empty for a folder.
+fn checksum(source: &Path) -> Result<String> {
+    if source.is_dir() {
+        return Ok(String::new());
+    }
+    let mut hash = Sha256::new();
+    fs::File::open(source)
+        .and_then(|mut file| std::io::copy(&mut file, &mut hash))
+        .context(|| format!("Cannot read {}", source.display()))?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Takes the settings of a ReShade add-on over to its new version. They are tuned in the game, and
+/// would be reset with every update otherwise. With shaders, such a file is a preset: the mod itself.
+fn keep_add_on_settings(
+    old: &InstallPlan,
+    old_files: &Path,
+    new: &InstallPlan,
+    new_files: &Path,
+) -> Result<()> {
+    let targets = |plan: &InstallPlan| -> Vec<(String, String, String)> {
+        let mut found = Vec::new();
+        for component in &plan.components {
+            for file in &component.files {
+                if let Target::Game { path } = &file.target {
+                    found.push((
+                        component.id.clone(),
+                        path.to_lowercase(),
+                        file.source.clone(),
+                    ));
+                }
+            }
+        }
+        found
+    };
+    let (old, new) = (targets(old), targets(new));
+    let is_add_on_alone = |files: &[(String, String, String)]| {
+        files.iter().any(|(_, path, _)| is_add_on(path))
+            && !files.iter().any(|(_, path, _)| {
+                archive::has_extension(Path::new(path), "fx")
+                    || archive::has_extension(Path::new(path), "fxh")
+            })
+    };
+    if !is_add_on_alone(&old) || !is_add_on_alone(&new) {
+        return Ok(());
+    }
+    let count = |files: &[(String, String, String)], wanted: &str| {
+        files.iter().filter(|(_, path, _)| path == wanted).count()
+    };
+    for (part, path, source) in new.iter().filter(|(_, path, _)| path.ends_with(".ini")) {
+        let is_only_one = count(&old, path) == 1 && count(&new, path) == 1;
+        let same = old
+            .iter()
+            .find(|(id, target, _)| target == path && (is_only_one || id == part));
+        if let Some((_, _, tuned)) = same {
+            let tuned = old_files.join(tuned);
+            // Whatever is wrong with the old file, the new one is complete.
+            if tuned.is_file() {
+                let place = new_files.join(source);
+                fs::copy(&tuned, &place)
+                    .context(|| format!("Cannot keep the settings in {}", tuned.display()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn local_key(name: &str) -> String {
@@ -2952,11 +3018,24 @@ fn local_key(name: &str) -> String {
 /// What plans are made for. `None` while a pak cannot be opened.
 fn game_version(folders: &GameFolders) -> Result<Option<String>> {
     /// Raise this when plans hold something new, so that installed mods get it too.
-    const PLAN_FORMAT: u32 = 3;
+    const PLAN_FORMAT: u32 = 4;
     let content = game_index::content_of(&folders.paks)?;
     // A new version of SnowMan may know better, too.
     let snowman = env!("CARGO_PKG_VERSION");
     Ok(content.map(|content| format!("{content}-{snowman}-{PLAN_FORMAT}")))
+}
+
+/// The files that a selection installs, those of the base first, and how many belong to it.
+fn chosen_files(plan: InstallPlan, selected: Option<&[String]>) -> (Vec<PlanFile>, usize) {
+    let (base, options): (Vec<_>, Vec<_>) = plan
+        .components
+        .into_iter()
+        .filter(|c| InstallPlan::is_on(c, selected))
+        // The edits beside a mod pak can be switched off, but are a base to their own options.
+        .partition(|c| c.kind == ComponentKind::Base || c.id == GAME_EDITS);
+    let base_files = base.iter().map(|c| c.files.len()).sum();
+    let files = base.into_iter().chain(options).flat_map(|c| c.files);
+    (files.collect(), base_files)
 }
 
 fn read_plan(folder: &Path) -> Option<SavedPlan> {

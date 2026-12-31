@@ -24,7 +24,9 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 16 branch: feature/16-two-installations (built; AC-14 with the real games is open)
 - Iteration 18 branch: feature/18-log-reader
 - Iteration 23 branch: feature/23-epic-starter (on top of 14; AC-08 and AC-09, by hand and with the real game, are open)
+- Iteration 24 branch: feature/24-website
 - Iteration 25 branch: feature/25-modio-catalogue-service (on top of 26 and 24)
+- Iteration 27 branch: feature/27-update-shared-profiles (holds feat/date-in-shared-file-name)
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -47,6 +49,10 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 
 - Iteration 13: shared profiles name the exact mod.io file. Reason: co-op needs equal versions. (Importing no longer replaces other versions, see iteration 15.)
 - Iteration 13: "SnowMan" stands for Snow[Runner] Mod Man[ager]. The icon is a gear with a snowflake, not a snowman.
+- Iteration 19: no Nexus Mods integration, only a link to the page of an imported mod. Reason: 45 mods, and only Premium members can download through the API. Study in the planning repo, `research/nexus-mods`.
+- Iteration 19: a page never identifies a mod, and only a checksum proves that two players have the same file. Reason: one page can offer several files, and Nexus lets authors rename them.
+- Iteration 19: a missing or wrong ReShade is a warning, not a refusal. Reason: the add-on then does nothing but breaks nothing, and the texts that tell the builds apart could change.
+- Iteration 19: the game loads a mod.io `.pak` without a subscription (GXO Car on Epic). Open: whether it also loads an imported one, whose folder number mod.io does not know.
 - Epic's new launcher: its games are found through the installed programs of Windows, not `installations.jsonl`. Reason: that file is undocumented and only ever appended to. Entries for the whole PC (HKLM) are read too, but were never seen.
 - Iteration 15: each profile has its own version of a mod. Updates reach every profile, except where the mod is pinned; sharing carries the version, and the pin only if the sharer pinned it. Reason: the owner's decision, with npm as the example.
 - Iteration 15: choosing the newest version in the picker ends a pin. Reason: "pinned at the newest" would silently go stale; whoever wants that can pin it with one more click.
@@ -59,9 +65,20 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 23: a `version.dll` in the game's folder starts SnowMan with the game from Epic. Reason: Epic has no launch options that can start another program, and a program that always runs is not wanted.
 - Iteration 23: SnowMan's starter leaves a folder that is no longer listed as a game from Epic (removed, other store, other folder), and the change is refused if the starter cannot go. Reason: otherwise it would stay for good, with no switch to turn it off.
 - Iteration 23: the starter holds no lock while it loads Windows' `version.dll`. Reason: a test showed that the game hangs if another library asks for a version while Windows loads it.
+- Iteration 24: the user guide lives in `website/src/content/docs/docs/`, not in `docs/`. Reason: Starlight expects its pages there, and a second copy would drift.
+- Iteration 24: deploying is a job of its own that runs no npm code of the website. Reason: building runs hundreds of packages, and none of them should have the right to deploy.
+- Iteration 24: the live site and the releases follow `main`. Reason: the owner's decision, so that the documentation matches the released version.
+- Iteration 24: the licence is GPL-3.0 (the owner's decision), with an extra permission for UnRAR in the README. Reason: UnRAR may not be used to make a RAR archiver, a restriction that the GPL does not allow. Without the permission nobody else could pass SnowMan on.
+- Iteration 24: releases have no `.msi`. Reason: its uninstaller does not run `installer-hooks.nsh`, which takes the Epic starter out of the game's folder.
+- Iteration 24: the release workflow does not open the pull request to `main` itself. Reason: GitHub runs no checks for a pull request that a workflow opened, and this repository does not allow it.
 - Iteration 25: a scheduled function publishes the mod list as files, and nothing forwards requests to mod.io. Reason: the owner's key gets 60 requests a minute for everybody together, and one first refresh takes 50.
 - Iteration 25: a Firebase function rather than a GitHub Action. Reason: the owner's decision; it needs billing.
 - Iteration 25: everybody downloads the whole list, without deltas. Reason: it is 0.7 MB, and what mod.io removes must not live on in old deltas.
+- Iteration 27: importing a newer code updates the profile, and the player chooses between matching and merging. Matching is the default. Reason: co-op needs equal mods, and a merge is only equal once the others have it too.
+- Iteration 27: an unpinned version is never the player's own change. Reason: it moves whenever another profile is updated, so every import would ask about something that nobody decided.
+- Iteration 27: a profile of the same name is offered but not chosen. Reason: everybody's first profile is called "Default".
+- Iteration 27: restoring a copy always makes a new profile. Reason: going back can then never destroy anything itself.
+- Iteration 27: codes carry the times of the versions they were made from (`history`). Reason: without a common version, a profile that goes back and forth between friends loses changes, and nobody is told.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.
@@ -73,6 +90,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 16: `e2e/run.sh` in the planning repo's `feature/16-two-installations` plays every case of two games against the real SnowMan, with a stand-in game. Needs no store and takes about 5 minutes.
 - Iteration 14: `sandbox-background.sh` in the planning repo's `feature/14-save-manager` runs the real program without a window against a stand-in game: it waits, copies, refuses a cut-off save and quits.
 - Iteration 14: when the Steam launch option starts SnowMan, Steam may count it as part of the game and show the game as running until SnowMan is closed. Not checked yet. If so, SnowMan has to be started outside Steam's process tree.
+- Files that mods make in folders that SnowMan added go to `made-by-mods` in the data folder and come back at the next start. Found with Luma (Nexus 53), which compiles about 20 shaders. A folder with a library that is not SnowMan's is left alone, so a mod that unpacks a DLL of its own still leaves its files in the game.
 - mod.io lists only a mod's current file unless `platform_status=live_and_approved` is sent. Without the `X-Modio-Platform` header it lists console files too.
 - mod.io's email sign-in needs an API key (401 error_ref 11000 without it), and so does the catalogue. Downloads do not. A user's own key passes the first check of the email sign-in (tested with an invalid address); a real code was not tried.
 - Iteration 25: mod.io's permission to republish its list is still to be asked (message in spec 25). Its terms allow it to end access without notice.

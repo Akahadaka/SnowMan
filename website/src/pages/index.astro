@@ -1,13 +1,494 @@
 ---
+import font from '@fontsource-variable/archivo/files/archivo-latin-standard-normal.woff2?url';
+import AppPicture from '../components/app-picture.astro';
+import DownloadCall from '../components/download-call.astro';
+import LandingHeader from '../components/landing-header.astro';
+import PakDiagram from '../components/pak-diagram.astro';
 import SharedHead from '../components/shared-head.astro';
+import SiteFooter from '../components/site-footer.astro';
+import TyreTracks from '../components/tyre-tracks.astro';
+import { REPOSITORY_URL } from '../site-details.mjs';
+import '../styles/theme.css';
+import '../styles/landing-page.css';
+
+const title = 'SnowMan, a mod manager for SnowRunner';
+const description =
+  'Play SnowRunner with mods. When you quit, the game’s files are back as they were. Free and unofficial, for Windows, with the game from Steam or Epic.';
+const address = new URL(Astro.url.pathname, Astro.site).href;
 ---
 
-<html lang="en-GB">
+<!doctype html>
+<html lang="en-GB" data-theme="dark">
   <head>
-    <title>SnowMan</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={address} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <link rel="preload" href={font} as="font" type="font/woff2" crossorigin />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={address} />
+    <meta name="twitter:card" content="summary_large_image" />
     <SharedHead />
+    <script is:inline>
+      // Before anything is painted. The docs choose their theme in the same way.
+      (() => {
+        let theme = null;
+        try {
+          theme = localStorage.getItem('starlight-theme');
+        } catch {
+          // Storage can be blocked. The theme of the system is then used.
+        }
+        const isLight = theme
+          ? theme === 'light'
+          : matchMedia('(prefers-color-scheme: light)').matches;
+        document.documentElement.dataset.theme = isLight ? 'light' : 'dark';
+      })();
+    </script>
   </head>
   <body>
-    <h1>SnowMan</h1>
+    <a class="skip" href="#content">
+      Skip to the content
+    </a>
+    <LandingHeader />
+
+    <main id="content">
+      <section class="hero">
+        <div class="wide-only hero-tracks">
+          <TyreTracks
+            id="tread-hero"
+            width={760}
+            height={1200}
+            tyreWidth={170}
+            gauge={350}
+            curve={[
+              [560, -120],
+              [500, 300],
+              [420, 680],
+              [260, 1040],
+            ]}
+          />
+        </div>
+        <div class="wrap">
+          <div class="opening">
+            <h1>The SnowRunner mod manager that puts your game back when you quit</h1>
+            <p class="lead">
+              Pick your mods, click <b>Start modded</b> and drive. When you quit, the game’s files
+              are back as they were.
+            </p>
+            <DownloadCall secondLink={{ href: '/docs/', label: 'Read the docs' }} />
+            <p class="small">
+              Free and open source, for Windows, with the game from Steam, Epic or both.
+            </p>
+          </div>
+          <div class="narrow-only strip-tracks">
+            <TyreTracks
+              id="tread-narrow"
+              width={390}
+              height={240}
+              tyreWidth={70}
+              gauge={138}
+              snowFrom={0.55}
+              curve={[
+                [760, -70],
+                [520, 40],
+                [250, 60],
+                [-30, 210],
+              ]}
+            />
+          </div>
+          <div class="app">
+            <AppPicture
+              name="mods"
+              alt="SnowMan’s list of installed mods. Each has a switch, a version, a pin and arrows for its place in the order."
+            />
+          </div>
+        </div>
+      </section>
+
+      <section class="safety">
+        <div class="wide-only safety-tracks">
+          <TyreTracks
+            id="tread-safety"
+            width={700}
+            height={1000}
+            tyreWidth={170}
+            gauge={350}
+            snowFrom={0.3}
+            curve={[
+              [560, -260],
+              [330, 60],
+              [220, 420],
+              [260, 960],
+            ]}
+          />
+        </div>
+        <div class="wrap">
+          <div class="explanation">
+            <h2>Mods go in when you start and come out when you quit</h2>
+            <p>
+              SnowRunner keeps its content in large <b>.pak</b> files. SnowMan adds the changed
+              files at the end of them. The original bytes stay as they are.
+            </p>
+            <PakDiagram />
+            <a class="more" href="/docs/how-the-game-stays-safe/">
+              How the game stays safe
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap">
+        <h2>If something goes wrong</h2>
+        <dl class="rows">
+          <div>
+            <dt>The power goes while you play</dt>
+            <dd>
+              Open SnowMan again and it puts the game back. It writes down every change before it
+              makes it.
+            </dd>
+          </div>
+          <div>
+            <dt>Two mods change the same file</dt>
+            <dd>
+              If they change different parts of it, you get both. Otherwise the lower mod in your
+              list wins. <b>Check conflicts</b> shows you where.
+            </dd>
+          </div>
+          <div>
+            <dt>A mod contains program code</dt>
+            <dd>
+              Mods with <b>.dll</b> or <b>.asi</b> files start switched off. Switch one on only if
+              you trust its author.
+            </dd>
+          </div>
+          <div>
+            <dt>An update breaks a mod</dt>
+            <dd>Go back to its older version and pin it. Your other profiles stay as they are.</dd>
+          </div>
+          <div>
+            <dt>You cannot tell what broke</dt>
+            <dd>
+              Read the logs of your mods, SnowMan and the game inside SnowMan, with the problems
+              marked. Or click <b>Start vanilla</b> and play without any mods.
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="wrap pair">
+        <div>
+          <h2>Truck in the sky? Go back a save or two</h2>
+          <p>
+            The game keeps only the latest save of each slot. SnowMan copies every save the game
+            makes while SnowMan runs.
+          </p>
+          <ol>
+            <li>
+              Open <b>Saves</b> and find the last good one.
+            </li>
+            <li>
+              Click <b>Go back to this save</b>.
+            </li>
+            <li>Quit the game if it is still running. SnowMan waits for that.</li>
+          </ol>
+          <a class="more" href="/docs/going-back-to-a-save/">
+            Going back to an earlier save
+          </a>
+        </div>
+        <AppPicture
+          name="saves"
+          alt="The Saves page: copies of a slot by time, with the map, rank and money of each, and a button to go back to it."
+        />
+      </section>
+
+      <section class="wrap pair picture-first">
+        <div>
+          <h2>The same mods for everyone in co-op</h2>
+          <p>
+            A profile has its own mods, versions, order and options. Share yours as a code or a{' '}
+            <b>.snowman</b> file. Your friends import it and get the same mods in the same versions.
+          </p>
+          <a class="more" href="/docs/playing-together/">
+            Playing together
+          </a>
+          <p>
+            Not sure which mods to start with? Take a <a href="/profiles/">ready-made profile</a>.
+          </p>
+        </div>
+        <AppPicture
+          name="profiles"
+          alt="The Profiles page with two profiles, Default and Co-op with friends. Each has a Share button."
+        />
+      </section>
+
+      <section class="start">
+        <div class="wrap pair">
+          <div>
+            <h2>Leave WinRAR closed</h2>
+            <p>
+              Install mods from mod.io, and the mods they need come with them. Or import a zip, rar,
+              7z or pak file. SnowMan works out where each file belongs.
+            </p>
+            <p class="small">
+              You need no mod.io account and no key.{' '}
+              <a href="/docs/getting-started/">Getting started</a> shows the first steps.
+            </p>
+          </div>
+          <div>
+            <DownloadCall
+              secondLink={{ href: '/docs/getting-started/', label: 'Getting started' }}
+            />
+            <p class="small">
+              SnowMan is open source, under the GPL-3.0 licence. You can{' '}
+              <a href={REPOSITORY_URL}>read the code on GitHub</a> before you run it.
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="wrap">
+      <SiteFooter />
+    </div>
   </body>
 </html>
+
+<style>
+  .skip {
+    position: absolute;
+    z-index: 3;
+    top: -5rem;
+    left: 1rem;
+    padding: 0.7rem 1rem;
+    background: var(--blue);
+    color: #fff;
+  }
+
+  .skip:focus {
+    top: 1rem;
+  }
+
+  main {
+    overflow: clip;
+  }
+
+  main > section {
+    position: relative;
+    margin-bottom: 7.5rem;
+  }
+
+  p,
+  li,
+  dd {
+    color: var(--soft);
+  }
+
+  b {
+    color: var(--ink);
+  }
+
+  .hero .wrap,
+  .safety .wrap {
+    position: relative;
+  }
+
+  .opening {
+    position: relative;
+    z-index: 1;
+    max-width: 42rem;
+    padding-block: 4rem 3.5rem;
+  }
+
+  .lead {
+    max-width: 31rem;
+    margin-block: 1.5rem 2rem;
+    font-size: 1.25rem;
+    line-height: 1.5;
+  }
+
+  .small {
+    margin-top: 1rem;
+    font-size: 0.9375rem;
+  }
+
+  .wide-only,
+  .narrow-only {
+    position: absolute;
+  }
+
+  .hero-tracks {
+    top: 0;
+    left: calc(50% + 40px);
+  }
+
+  /* The truck drives through once, when the page opens. */
+  @media (prefers-reduced-motion: no-preference) {
+    .hero-tracks {
+      animation: drive 1.4s ease-out;
+    }
+  }
+
+  @keyframes drive {
+    from {
+      clip-path: inset(0 -100% 100%);
+    }
+
+    to {
+      clip-path: inset(0 -100% -10%);
+    }
+  }
+
+  .safety-tracks {
+    top: 0;
+    left: calc(50% - 780px);
+  }
+
+  .strip-tracks {
+    left: 50%;
+    margin-top: 3rem;
+    margin-left: -195px;
+  }
+
+  .narrow-only {
+    display: none;
+  }
+
+  /* The picture of the app lies on top of the tracks that go on below it. */
+  main > .hero {
+    z-index: 1;
+    margin-bottom: 0;
+  }
+
+  .explanation {
+    width: min(100%, 37rem);
+    margin-left: auto;
+    padding-top: 6rem;
+  }
+
+  .more {
+    font-weight: 600;
+  }
+
+  .rows {
+    margin: 2.5rem 0 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .rows div {
+    display: grid;
+    grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+    gap: 0.3rem 4rem;
+    padding-block: 1.25rem;
+    border-top: 1px solid var(--rule);
+  }
+
+  dt {
+    font-weight: 700;
+  }
+
+  dd {
+    max-width: 42rem;
+    margin: 0;
+  }
+
+  .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 23rem) minmax(0, 1fr);
+    align-items: center;
+    gap: 4rem;
+  }
+
+  .picture-first {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 23rem);
+  }
+
+  .picture-first > :first-child {
+    order: 1;
+  }
+
+  ol {
+    display: grid;
+    gap: 0.5rem;
+    padding-left: 1.25rem;
+  }
+
+  li::marker {
+    color: var(--link);
+    font-weight: 700;
+  }
+
+  main > .start {
+    margin-bottom: 0;
+    padding-block: 4.5rem;
+    background: var(--deep);
+  }
+
+  .start .pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* In em, because larger text needs the narrow layout sooner. */
+  @media (max-width: 68.7em) {
+    .wide-only {
+      display: none;
+    }
+
+    .narrow-only {
+      display: block;
+    }
+
+    main > section {
+      margin-bottom: 5rem;
+    }
+
+    .opening {
+      padding-block: 2.5rem 0;
+    }
+
+    .lead {
+      font-size: 1.125rem;
+    }
+
+    .app {
+      position: relative;
+      padding-top: 11.5rem;
+    }
+
+    .explanation {
+      width: auto;
+      padding-top: 4.5rem;
+    }
+
+    .pair,
+    .start .pair {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2.25rem;
+    }
+
+    .picture-first > :first-child {
+      order: 0;
+    }
+
+    main > .start {
+      padding-block: 3.5rem;
+    }
+  }
+
+  /* The narrow drawing does not reach the edge of a wide window. */
+  @media (min-width: 1100px) {
+    .strip-tracks {
+      display: none;
+    }
+  }
+
+  @media (max-width: 700px) {
+    .rows div {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

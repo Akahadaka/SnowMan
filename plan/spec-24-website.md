@@ -19,7 +19,7 @@ what SnowMan does and whether to trust it with their game, and the documentation
 - **No analytics and nothing from other servers.** Spec 26 adds analytics with its consent. The footer has a place for its
   privacy page and cookie settings.
 - **The page weighs little.** Free transfer is 360 MB a day by one official page, and going over it takes the site offline.
-- Everything that depends on an open question (address, first release) is one value in `website/src/site-details.mjs`.
+- The address is one value in `website/src/site-details.mjs`.
 
 ## Acceptance criteria
 
@@ -35,15 +35,23 @@ what SnowMan does and whether to trust it with their game, and the documentation
   redirects once, and search finds a word from the guide.
 - **AC-09** Light, dark and phone widths look right. The landing page works by keyboard and meets WCAG AA contrast.
 - **AC-10** CI builds and tests the website on every pull request. Previews and the live deploy use no stored key.
+- **AC-11** `/profiles/` offers the six ready-made profiles. Its lists of mods come from the files that players download, with the
+  author and mod.io page of each mod. Mods with program code are marked. It says that the profiles have not been played yet.
+- **AC-12** An update of `main` puts the website live. If the app's version is new, it also releases an installer and a portable
+  version, after which the website offers the download by itself.
+- **AC-13** The repository has the licence, and the website names it.
 
 ## Tests
 
-`website/tests/built-site.test.mjs` covers AC-01 to AC-07 on `dist/`, with Node's own test runner. AC-08 and AC-09 are checked in a browser.
+`website/tests/built-site.test.mjs` covers AC-01 to AC-07 and AC-13 on `dist/`, `starter-profiles.test.mjs` covers AC-11, with Node's own test runner. AC-08 and AC-09 are checked in a browser.
 
-## Open questions for the owner
+## Decisions of the owner (2026-12-29)
 
-1. The address: `snowrunner-mod-manager.web.app`, or a custom domain.
-2. Whether the live site follows `develop` or `main`.
-3. What the download button does until the first release.
-4. The licence.
-5. Leave for the deploy identity in the Google project, and for the first live deploy.
+1. The address is `snowrunner-mod-manager.web.app`.
+2. The live site follows `main`, so that it matches the actual releases.
+3. Until the first release, the button says "See releases on GitHub".
+4. The licence is GPL-3.0. UnRAR, which unpacks mods, has a restriction that the GPL does not allow, so the README adds a
+   permission for it under section 7 of the GPL. **The owner still has to confirm that addition.**
+5. The deploy identity may be set up. It was, on 2026-12-29.
+6. The ready-made profiles go online before anybody played them. Corrections follow if something is wrong.
+7. Updates of `main` also build the releases, installable and portable. macOS may follow later.

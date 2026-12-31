@@ -15,6 +15,7 @@
   --sl-color-gray-5: #2f3842;
   --sl-color-gray-6: #191e24;
   --sl-color-black: #1d232a;
+  --sl-color-hairline-light: var(--sl-color-gray-5);
 }
 
 :root[data-theme='light'] {

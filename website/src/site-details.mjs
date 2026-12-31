@@ -6,5 +6,5 @@ export const REPOSITORY_URL = 'https://github.com/Akahadaka/SnowMan';
 /** GitHub sends this to the newest release, or to an empty list while there is none. */
 export const DOWNLOAD_URL = `${REPOSITORY_URL}/releases/latest`;
 
-/** Set this to true once the first release is on GitHub. Until then the site says there is none yet. */
-export const HAS_RELEASE = false;
+/** Whether there is a release to download. CI asks GitHub (website.yml). Until then the site says there is none yet. */
+export const HAS_RELEASE = process.env.HAS_RELEASE === 'true';

@@ -12,6 +12,7 @@
     "tauri": "tauri"
   },
   "private": true,
+  "license": "GPL-3.0-only",
   "dependencies": {
     "@angular/cdk": "^20.2.14",
     "@angular/common": "^20.1.4",

@@ -1,6 +1,7 @@
 //! Types shared with the UI. Keep in step with `src/app/backend.types.ts`.
 
 use crate::analyse::InstallPlan;
+use crate::library::SharedMod;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +67,10 @@ pub struct Installation {
     pub is_detected: bool,
 }
 
+fn is_zero(number: &i64) -> bool {
+    *number == 0
+}
+
 /// One installed version of a mod. Profiles can use different versions, so a key can occur twice.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +83,9 @@ pub struct LibraryMod {
     /// 0 for mods imported from disk.
     pub modio_id: i64,
     pub file_id: i64,
+    /// Names the folder in the game's Mods folder of a mod that has no number from mod.io. 0 if it has.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub local_id: i64,
     /// Its folder below `mods`. Empty in a library from before there were versions.
     #[serde(default)]
     pub folder: String,
@@ -91,6 +99,13 @@ pub struct LibraryMod {
     pub plan: InstallPlan,
     #[serde(default)]
     pub update_available: bool,
+    /// Where the player got an imported mod: its page on Nexus Mods, if they said so. Not the same as
+    /// `profile_url`, which the game gets to see.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page: String,
+    /// The checksum of the file that was imported. Folders have none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,8 +128,75 @@ pub struct Profile {
     pub id: String,
     pub name: String,
     pub created_at: String,
+    /// The id under which it is shared, if it came from another player. See [`Profile::share_id`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub share_id: String,
+    /// When its mods were last changed. Empty if that is not known.
+    #[serde(default)]
+    pub changed_at: String,
+    /// What it was when it came from another player. Left out of the copy sent to the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<Received>,
+    /// The ones before that, the newest last. Friends can still have them. Also left out for the UI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub received_before: Vec<Received>,
+    /// What was shared from here, the newest last. A profile that comes back is compared with it, and
+    /// one's own file is recognised. Only the newest have their mods. Also left out for the UI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<Received>,
     /// Load order: later mods win.
     pub mods: Vec<ProfileMod>,
+}
+
+impl Profile {
+    /// When everything was shared that went into this profile, or came out of it. The newest first.
+    pub fn history(&self) -> Vec<String> {
+        let received = self
+            .received
+            .iter()
+            .flat_map(|r| r.history.iter().chain([&r.at]));
+        let all = received.chain(self.sent.iter().map(|s| &s.at));
+        tidy_history(all.cloned().collect())
+    }
+
+    /// The id under which it is shared. A profile that was made here is shared under its own.
+    pub fn share_id(&self) -> &str {
+        if self.share_id.is_empty() {
+            &self.id
+        } else {
+            &self.share_id
+        }
+    }
+}
+
+/// The newest first, each once, and not without end.
+pub fn tidy_history(mut history: Vec<String>) -> Vec<String> {
+    history.retain(|at| !at.is_empty());
+    history.sort_unstable_by(|a, b| b.cmp(a));
+    history.dedup();
+    history.truncate(MAX_HISTORY);
+    history
+}
+
+const MAX_HISTORY: usize = 20;
+
+/// A shared profile as it was when it was imported last, or shared from here. It tells the player's
+/// changes from those of the other player.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Received {
+    /// When it was shared. Empty if that is not known.
+    pub at: String,
+    /// See [`Profile::history`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<String>,
+    pub mods: Vec<ReceivedMod>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReceivedMod {
+    pub shared: SharedMod,
+    /// What the profile here got for it, which can differ. None if it could not be had.
+    pub entry: Option<ProfileMod>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -161,6 +243,22 @@ pub enum GameUpdate {
     Running,
 }
 
+/// Why the ReShade add-ons that are switched on will do nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReshadeProblemKind {
+    Missing,
+    /// It is there, but the build of it that loads no add-ons.
+    NormalBuild,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReshadeProblem {
+    pub kind: ReshadeProblemKind,
+    /// The names of the mods that need it.
+    pub mods: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
@@ -181,6 +279,7 @@ pub struct AppState {
     pub game_update: GameUpdate,
     /// Why mods packed as `.pak` would not load, if so.
     pub mods_path_problem: String,
+    pub reshade_problem: Option<ReshadeProblem>,
     pub needs_restore: bool,
     /// The session's game is back to normal, and only the shared Mods folder is not.
     pub only_mods_folder_left: bool,
@@ -356,6 +455,38 @@ pub struct ImportResult {
     pub failed: Vec<ImportFailure>,
     /// What differs from the profile that was shared.
     pub notes: Vec<String>,
+    /// Mods of the shared profile that only the player can get.
+    pub to_fetch: Vec<FileByHand>,
+    /// Mods that are used because they come from the same page. They can be another file.
+    pub to_compare: Vec<FileByHand>,
+    /// Taken out of the profile, because the shared one no longer has them.
+    pub removed: Vec<String>,
+}
+
+/// An imported mod of another player.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileByHand {
+    /// What it is called there.
+    pub name: String,
+    /// Its page on Nexus Mods. Without one, only the other player has the file.
+    pub page: String,
+    /// Without one, it is only recognised by its page, and without that not at all.
+    pub has_checksum: bool,
+    /// The names of the mods here that come from the same page.
+    pub here: Vec<String>,
+}
+
+/// What importing a file would mean, before it is done.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportInspection {
+    pub name: String,
+    pub page_error: String,
+    /// The keys of the imported mods with the same name.
+    pub same_name: Vec<String>,
+    /// The keys of the imported mods from the same page.
+    pub same_page: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -364,17 +495,24 @@ pub enum SharedModStatus {
     /// In the same version.
     Installed,
     Download,
-    /// Comes from the other player's computer, so it cannot be downloaded.
-    Unavailable,
+    /// Another player imported it, and it is not here.
+    ByHand,
+    /// The same, but there is a mod here from the same page.
+    SamePage,
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SharedModPreview {
     pub name: String,
     pub version: String,
     pub pinned: bool,
     pub enabled: bool,
     pub status: SharedModStatus,
+    /// Its page on Nexus Mods, if it has one.
+    pub page: String,
+    /// Without one, it is only recognised by its page, and without that not at all.
+    pub has_checksum: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -406,10 +544,118 @@ pub struct LogText {
     pub is_truncated: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModChangeKind {
+    Added,
+    Removed,
+    Version,
+    SwitchedOn,
+    SwitchedOff,
+    Options,
+    Pinned,
+    Unpinned,
+    /// Another file of a mod that was imported by hand, which only the player can get.
+    File,
+    /// Of the load order. It belongs to no mod in particular.
+    Order,
+}
+
+/// What becoming the shared profile would change about a mod.
+#[derive(Clone, Debug, Serialize)]
+pub struct ModChange {
+    pub name: String,
+    pub kind: ModChangeKind,
+    /// The version here. Empty if it has none, or the mod is not in the profile.
+    pub from: String,
+    /// The shared version.
+    pub to: String,
+}
+
+impl ModChange {
+    pub fn order() -> Self {
+        Self {
+            name: String::new(),
+            kind: ModChangeKind::Order,
+            from: String::new(),
+            to: String::new(),
+        }
+    }
+}
+
+/// What the player has changed, and the shared profile has not.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnChange {
+    /// Of a mod that only the player has. Empty for the others.
+    pub key: String,
+    pub name: String,
+    pub kind: ModChangeKind,
+    /// Merging keeps it. Otherwise the other player has changed the same.
+    pub is_kept: bool,
+}
+
+/// The profile here that a shared one can update.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownProfile {
+    pub id: String,
+    pub name: String,
+    /// Otherwise it only has the same name.
+    pub is_certain: bool,
+    /// The shared one is from before `known_at`.
+    pub is_older: bool,
+    /// When the one that was imported last was shared, or when the profile was changed.
+    pub known_at: String,
+    /// `known_at` is when the profile was changed.
+    pub is_changed_since: bool,
+    /// It is known what was imported last, so also what the player has changed since.
+    pub has_base: bool,
+    pub can_merge: bool,
+    pub changes: Vec<ModChange>,
+    pub own_changes: Vec<OwnChange>,
+}
+
+/// How to update a profile from a shared one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateWay {
+    /// It becomes the shared one.
+    Match,
+    /// The player's changes stay where the other player has not changed the same.
+    Merge,
+}
+
+/// Why a profile was copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CopyReason {
+    Change,
+    Update,
+    Delete,
+}
+
+/// An earlier copy of a profile, as the UI lists it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileCopy {
+    pub id: String,
+    pub name: String,
+    /// Unix seconds.
+    pub made_at: i64,
+    pub reason: CopyReason,
+    pub mod_count: usize,
+}
+
 /// What a shared profile holds, before anything is downloaded.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SharedProfilePreview {
     pub name: String,
+    /// Empty in codes from before.
+    pub shared_at: String,
+    /// The profile here that it can update.
+    pub known: Option<KnownProfile>,
     pub mods: Vec<SharedModPreview>,
 }
 
