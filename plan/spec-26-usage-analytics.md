@@ -177,7 +177,7 @@ Google Analytics.
 
 ## What the owner has to do, in this order
 
-1. Choose the name and the email address for the privacy page.
+1. Done: the name and the email address are on the privacy page (`website/src/site-details.mjs`).
 2. In Google Analytics: a property of its own for the app, with one web stream, and a web stream for the website. In both: all data sharing settings,
    Google signals, ads links, granular location and device data, and "reset on new activity" off. Retention 2 months. Accept the data
    processing terms. For the app, event-scoped custom dimensions for `app_version` and each field of the table. Country and Windows version are built in.

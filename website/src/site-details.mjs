@@ -17,6 +17,6 @@ export const HAS_RELEASE = process.env.HAS_RELEASE === 'true';
 export const GOOGLE_TAG_ID = process.env.TEST_GOOGLE_TAG_ID ?? '';
 
 /** Who is responsible for the data, on the privacy page. While one is empty, the page says that they are missing. */
-export const PRIVACY_NAME = '';
+export const PRIVACY_NAME = 'Andrew Nash';
 /** The email address for questions about data and requests to delete it. */
-export const PRIVACY_CONTACT = '';
+export const PRIVACY_CONTACT = 'akahadaka+snowman@gmail.com';
