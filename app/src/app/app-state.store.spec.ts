@@ -219,6 +219,25 @@ describe('AppStateStore', () => {
     expect(store.isPending('modio-7')).toBe(false);
   });
 
+  it('updates a profile from a shared one, and restores a copy', async () => {
+    const { backend, store } = await setUp();
+    const result = { installed: ['a'], leftOff: [], failed: [] };
+    backend.on('update_profile', () => result).on('restore_profile', () => result);
+    backend.on('list_profile_copies', () => []);
+
+    expect(await store.updateProfile('SNOWMAN1:x', 'p1', 'merge', ['a'])).toBe(true);
+    expect(backend.callsTo('update_profile')).toEqual([
+      { code: 'SNOWMAN1:x', id: 'p1', way: 'merge', drop: ['a'] },
+    ]);
+    expect(await store.listProfileCopies()).toEqual([]);
+    expect(await store.restoreProfile('1-p1', 'Again')).toBe(true);
+    expect(backend.callsTo('restore_profile')).toEqual([{ copy: '1-p1', name: 'Again' }]);
+    expect(store.reports().map(({ title }) => title)).toEqual([
+      'Update profile',
+      'Restore profile',
+    ]);
+  });
+
   it('refreshes the state after a command that returns a report', async () => {
     const { backend, store } = await setUp();
     const updated = createTestState([createTestMod('new')]);

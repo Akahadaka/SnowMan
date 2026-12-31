@@ -108,6 +108,8 @@ interface SampleMod {
   name: string;
   author: string;
   strategy: Strategy;
+  /** Not from mod.io but from a file. */
+  isImported?: true;
   patch?: Partial<LibraryMod>;
 }
 
@@ -169,19 +171,34 @@ const SAMPLE_LIBRARY: SampleMod[] = [
       }),
     },
   },
+  {
+    name: 'Ultrawide HUD 1.0',
+    author: '',
+    strategy: 'gameDir',
+    isImported: true,
+    patch: {
+      page: 'https://www.nexusmods.com/snowrunner/mods/81',
+      plan: planFor('gameDir', {
+        optIn: true,
+        warnings: [
+          'This is an add-on for ReShade. It needs the ReShade version with full add-on support in the game folder.',
+        ],
+      }),
+    },
+  },
 ];
 
 function createLibrary(): LibraryMod[] {
-  return SAMPLE_LIBRARY.map(({ name, author, strategy, patch }, index) => ({
-    key: `modio-${1000 + index}`,
+  return SAMPLE_LIBRARY.map(({ name, author, strategy, isImported, patch }, index) => ({
+    key: isImported ? `local-${index}` : `modio-${1000 + index}`,
     name,
     summary: 'Sample mod for trying the interface.',
     author,
-    modioId: 1000 + index,
-    fileId: 5000 + index,
-    version: `1.${index}`,
-    thumbnailUrl: thumbnail(index),
-    profileUrl: 'https://mod.io/g/snowrunner',
+    modioId: isImported ? 0 : 1000 + index,
+    fileId: isImported ? 0 : 5000 + index,
+    version: isImported ? '' : `1.${index}`,
+    thumbnailUrl: isImported ? '' : thumbnail(index),
+    profileUrl: isImported ? '' : 'https://mod.io/g/snowrunner',
     tags: index % 2 ? ['Truck'] : ['Tweaks'],
     installedAt: '2026-01-04T10:00:00Z',
     sizeBytes: (index + 1) * 7_400_000,
@@ -341,6 +358,8 @@ export function createFakeState(scenario: string): AppState {
     },
     gameReady: !!active && !isBroken,
     modsPathProblem: '',
+    reshadeProblem:
+      scenario === 'reshade' ? { kind: 'normalBuild', mods: ['Ultrawide HUD 1.0'] } : null,
     gameUpdate: scenario === 'updating' ? 'running' : scenario === 'update' ? 'waiting' : 'none',
     gameProblem: isBroken ? 'initial.pak was not found in the game folder.' : '',
     dataPath: 'C:\\Users\\driver\\AppData\\Roaming\\SnowMan',

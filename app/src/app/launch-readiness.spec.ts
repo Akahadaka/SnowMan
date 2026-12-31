@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { AppState } from './backend.types';
 import {
   createTestMod,
   createTestState,
@@ -20,6 +21,7 @@ describe('describeLaunchReadiness', () => {
       canStartVanilla: true,
       message: '1 mod will be active in the Steam game.',
       needsSettings: false,
+      needsReshade: false,
     });
   });
 
@@ -112,6 +114,32 @@ describe('describeLaunchReadiness', () => {
       canStartVanilla: false,
       message: 'Restoring the Steam game',
       needsSettings: false,
+      needsReshade: false,
     });
+  });
+
+  it('starts without the ReShade that an add-on needs, but says so', () => {
+    const readinessFor = (reshadeProblem: AppState['reshadeProblem']) =>
+      describeLaunchReadiness(createTestState([createTestMod('a')], { reshadeProblem }));
+
+    const missing = readinessFor({ kind: 'missing', mods: ['Mud &amp; HUD'] });
+    expect(missing).toMatchObject({ canStartModded: true, needsReshade: true });
+    expect(missing.message).toBe(
+      '1 mod will be active in the Steam game. “Mud & HUD” will do nothing: there is no ReShade in the game folder. Install the version with full add-on support.',
+    );
+
+    const normal = readinessFor({ kind: 'normalBuild', mods: ['HUD', 'Luma'] });
+    expect(normal.message).toContain(
+      '“HUD” and “Luma” will do nothing: the ReShade in the game folder is the normal version, which loads no add-ons.',
+    );
+    expect(readinessFor({ kind: 'missing', mods: ['A', 'B', 'C'] }).message).toContain(
+      '“A” and 2 other mods will do nothing',
+    );
+  });
+
+  it('does not ask for ReShade while modded cannot be started', () => {
+    const reshadeProblem = { kind: 'missing', mods: ['HUD'] } as const;
+    const state = createTestState([createTestMod('a')], { reshadeProblem, gameUpdate: 'waiting' });
+    expect(describeLaunchReadiness(state).needsReshade).toBe(false);
   });
 });

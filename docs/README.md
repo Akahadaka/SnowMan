@@ -20,4 +20,4 @@ After each completed iteration:
 
 ## Current Baseline
 - Active baseline branch pattern: `feature/<iter>-<slug>` from `develop`
-- Active spec: `plan/spec-26-usage-analytics.md`
+- Active spec: `plan/spec-27-update-shared-profiles.md`

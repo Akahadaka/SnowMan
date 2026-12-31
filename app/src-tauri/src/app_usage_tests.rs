@@ -40,7 +40,7 @@ fn mod_archive(w: &World) -> String {
 /// Installs a mod and lets SnowMan send.
 fn world_with_a_mod() -> (World, Relay) {
     let mut w = world();
-    w.app.import_local(&mod_archive(&w), true).unwrap();
+    w.app.import_local(&mod_archive(&w), None, "").unwrap();
     let relay = watch(&mut w.app);
     (w, relay)
 }
@@ -66,10 +66,13 @@ fn an_import_is_noted_once_and_a_refusal_never() {
     let mut w = world();
     let relay = watch(&mut w.app);
     let zip = mod_archive(&w);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_local(&zip, None, "").unwrap();
     let broken = w.dir.path().join("Broken.zip");
     fs::write(&broken, "damaged").unwrap();
-    assert!(w.app.import_local(&broken.to_string_lossy(), true).is_err());
+    assert!(w
+        .app
+        .import_local(&broken.to_string_lossy(), None, "")
+        .is_err());
     w.app.import_game_mods().unwrap();
     // It is here already.
     w.app.import_game_mods().unwrap();
@@ -83,12 +86,12 @@ fn an_import_is_noted_once_and_a_refusal_never() {
     );
 
     w.app.begin_session(true).unwrap();
-    assert!(w.app.import_local(&zip, true).is_err());
+    assert!(w.app.import_local(&zip, None, "").is_err());
     assert!(w.app.install_modio(5).is_err());
     w.app.restore("").unwrap();
     let game = w.dir.path().join("game");
     fs::rename(&game, w.dir.path().join("away")).unwrap();
-    assert!(w.app.import_local(&zip, true).is_err());
+    assert!(w.app.import_local(&zip, None, "").is_err());
     assert!(noted(&w.app, &relay).is_empty());
 }
 
@@ -117,6 +120,8 @@ fn a_download_counts_only_if_it_was_tried() {
         pinned: false,
         enabled: true,
         selected: None,
+        page: String::new(),
+        sha256: String::new(),
     };
     let note = w.app.fetch_shared(&shared(2), &other).unwrap();
     assert!(note.unwrap().contains("could not be downloaded"));
@@ -138,6 +143,29 @@ fn a_download_counts_only_if_it_was_tried() {
 }
 
 #[test]
+fn a_shared_profile_counts_only_what_it_downloads() {
+    go_offline();
+    let mut w = world();
+    let first = w.app.state().active_profile_id;
+    w.install_version(1, Reach::Update(Some(&first)));
+    w.app.import_local(&mod_archive(&w), None, "").unwrap();
+    let code = w.app.export_profile(&first).unwrap();
+    let relay = watch(&mut w.app);
+    // Both are here already.
+    let result = w.app.import_profile(&code, "Again").unwrap();
+    assert_eq!(result.installed.len(), 2);
+    assert!(noted(&w.app, &relay).is_empty());
+
+    // The mod from mod.io cannot be downloaded. For the other one the player has to find the file.
+    let mut friend = world();
+    friend.publish(1);
+    let relay = watch(&mut friend.app);
+    let result = friend.app.import_profile(&code, "Crew").unwrap();
+    assert_eq!((result.failed.len(), result.to_fetch.len()), (1, 1));
+    assert_eq!(noted(&friend.app, &relay), ["mod_installed modio failed"]);
+}
+
+#[test]
 fn a_mod_that_is_not_there_is_no_failure() {
     let mut w = world();
     let relay = watch(&mut w.app);
@@ -154,7 +182,7 @@ fn a_mod_that_is_not_there_is_no_failure() {
     assert!(noted(&w.app, &relay).is_empty());
     let missing = w.dir.path().join("Missing.zip");
     let missing = missing.to_string_lossy();
-    assert!(w.app.import_local(&missing, true).is_err());
+    assert!(w.app.import_local(&missing, None, "").is_err());
     assert!(noted(&w.app, &relay).is_empty());
 
     // Without the list nobody can tell whether the mod is there.
@@ -271,7 +299,7 @@ fn a_start_that_fails_counts_once() {
 fn a_mod_that_no_longer_fits_is_no_failed_start() {
     let mut w = world();
     let zip = w.archive("T.zip", &[("b.xml", "<Truck x=\"1\"/>")]);
-    w.app.import_local(&zip, true).unwrap();
+    w.app.import_local(&zip, None, "").unwrap();
     let relay = watch(&mut w.app);
     let pak = w.dir.path().join("game/preload/paks/client/initial.pak");
     write_pak(&pak, &[("[media]\\classes\\trucks\\a.xml", b"<Truck/>")]);
@@ -397,7 +425,7 @@ fn the_window_reads_the_usage_data_in_camel_case() {
 #[test]
 fn a_relay_that_never_answers_does_not_slow_a_session_down() {
     let mut w = world();
-    w.app.import_local(&mod_archive(&w), true).unwrap();
+    w.app.import_local(&mod_archive(&w), None, "").unwrap();
     let relay = Relay::silent();
     w.app.telemetry = relay.telemetry(&w.app.data);
     w.app.note_opening(StartMode::Window);

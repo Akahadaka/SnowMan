@@ -35,6 +35,8 @@ export default defineConfig({
           label: 'Mods',
           items: [
             'docs/mod-versions',
+            'docs/mods-from-nexus-mods',
+            'docs/reshade-add-ons',
             'docs/mods-that-start-switched-off',
             'docs/playing-together',
           ],

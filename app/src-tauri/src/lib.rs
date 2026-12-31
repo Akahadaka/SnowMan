@@ -16,17 +16,22 @@ mod logs;
 mod merge;
 mod model;
 mod modio;
+mod nexus_page;
 mod option_notes;
 mod pak;
 mod pe;
 mod profile_config;
+mod profile_copies;
+mod profile_updates;
 mod proxy_loaders;
 mod published_catalog;
+mod reshade;
 mod save_folder;
 mod save_list;
 mod save_manager;
 mod save_store;
 mod secrets;
+mod shared_imports;
 mod telemetry;
 mod unattended;
 
@@ -35,9 +40,9 @@ use data_lock::DataLock;
 use error::{Context, Result};
 use game::{Computer, Start};
 use model::{
-    AppState, AutoStart, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportResult,
-    LogFile, LogText, ModDetails, ModVersions, SaveList, SavesStatus, Settings,
-    SharedProfilePreview, StoreId,
+    AppState, AutoStart, CatalogPage, CatalogQuery, CatalogStatus, DeployPreview, ImportInspection,
+    ImportResult, LogFile, LogText, ModDetails, ModVersions, ProfileCopy, SaveList, SavesStatus,
+    Settings, SharedProfilePreview, StoreId, UpdateWay,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -156,6 +161,29 @@ async fn save_profile_file(app: Shared<'_>, id: String, path: String) -> Result<
     background(&app, move |a| a.save_profile_file(&id, &path)).await
 }
 
+/// Updates a profile from a shared one. `drop` are the keys of own mods that a merge should not keep.
+#[tauri::command]
+async fn update_profile(
+    app: Shared<'_>,
+    code: String,
+    id: String,
+    way: UpdateWay,
+    drop: Vec<String>,
+) -> Result<ImportResult> {
+    background(&app, move |a| a.update_profile(&code, &id, way, &drop)).await
+}
+
+#[tauri::command]
+async fn list_profile_copies(app: Shared<'_>) -> Result<Vec<ProfileCopy>> {
+    background(&app, |a| Ok(a.list_profile_copies())).await
+}
+
+/// Makes a new profile from an earlier copy.
+#[tauri::command]
+async fn restore_profile(app: Shared<'_>, copy: String, name: String) -> Result<ImportResult> {
+    background(&app, move |a| a.restore_profile(&copy, &name)).await
+}
+
 /// Returns the code in a profile file.
 #[tauri::command]
 async fn read_profile_file(app: Shared<'_>, path: PathBuf) -> Result<String> {
@@ -243,14 +271,28 @@ async fn update_all(app: Shared<'_>) -> Result<ImportResult> {
 }
 
 #[tauri::command]
-async fn import_local(app: Shared<'_>, path: String, replace: bool) -> Result<AppState> {
-    background(&app, move |a| a.import_local(&path, replace)).await
+async fn import_local(
+    app: Shared<'_>,
+    path: String,
+    replaces: Option<String>,
+    page: String,
+) -> Result<AppState> {
+    background(&app, move |a| {
+        a.import_local(&path, replaces.as_deref(), &page)
+    })
+    .await
 }
 
-/// The name of the installed mod that importing this file would replace.
+/// What importing this file, which comes from this page, would mean. Imports nothing.
 #[tauri::command]
-async fn find_local_mod(app: Shared<'_>, path: String) -> Result<Option<String>> {
-    background(&app, move |a| Ok(a.find_local_mod(&path))).await
+async fn inspect_import(app: Shared<'_>, path: String, page: String) -> Result<ImportInspection> {
+    background(&app, move |a| a.inspect_import(&path, &page)).await
+}
+
+/// Changes the page of an imported mod, or removes it if `page` is empty.
+#[tauri::command]
+async fn set_mod_page(app: Shared<'_>, key: String, page: String) -> Result<AppState> {
+    background(&app, move |a| a.set_page(&key, &page)).await
 }
 
 #[tauri::command]
@@ -799,6 +841,9 @@ pub fn run() {
             select_profile,
             export_profile,
             import_profile,
+            update_profile,
+            list_profile_copies,
+            restore_profile,
             save_profile_file,
             read_profile_file,
             take_opened_profile,
@@ -814,7 +859,8 @@ pub fn run() {
             install_modio,
             update_all,
             import_local,
-            find_local_mod,
+            inspect_import,
+            set_mod_page,
             import_game_mods,
             search_catalog,
             catalog_status,

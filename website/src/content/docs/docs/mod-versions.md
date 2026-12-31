@@ -20,4 +20,5 @@ another profile, changes it in every profile that has it, except where it is pin
 - If you subscribed to a mod in the game itself, the game uses its own copy and keeps that up to date.
   If that is another version than the one you pinned, **Start modded** stops and says so. Unsubscribe in
   the game, or unpin the mod.
-- Mods that you imported from a file have no other versions.
+- Mods that you imported from a file have no other versions. To update one, import the newer file and
+  choose under **This is** which mod it is a new version of.

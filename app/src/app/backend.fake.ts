@@ -19,7 +19,9 @@ import type {
   Installation,
   LibraryMod,
   ModVersion,
+  KnownProfile,
   Profile,
+  ProfileCopy,
   Session,
   SharedModStatus,
   TaskProgress,
@@ -48,6 +50,26 @@ const switchOff = ({ id, formerId }: UsageData): UsageData => ({
   formerId: id || formerId,
 });
 
+const NEXUS_PAGES = 'https://www.nexusmods.com/snowrunner/mods/';
+const BAD_PAGE = `That is not the page of a SnowRunner mod on Nexus Mods. It looks like this: ${NEXUS_PAGES}53`;
+/** The stored form of a page, nothing for nothing, or `null`. The real backend is stricter. */
+const findNexusPage = (page: string): string | null => {
+  const number = /^https:\/\/(?:www\.)?nexusmods\.com\/snowrunner\/mods\/(\d+)/.exec(
+    page.trim(),
+  )?.[1];
+  return number ? NEXUS_PAGES + number : page.trim() && null;
+};
+
+const NOTHING_DONE: ImportResult = {
+  installed: [],
+  leftOff: [],
+  failed: [],
+  notes: [],
+  toFetch: [],
+  toCompare: [],
+  removed: [],
+};
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -57,11 +79,13 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * `setup` (game not found), `empty` (nothing installed, no catalogue, no credentials),
  * `broken` (the game folder is wrong), `running` (a modded session is open), `unrestored` (the last
  * session's files could not be put back), `update` or `updating` (Steam has or installs an update of
- * the game), `shared` (started by opening a shared profile), `two` (Steam and Epic, Steam in use),
+ * the game), `shared` (started by opening a newer version of the active profile, which was changed
+ * here), `back` (the same, but the profile is the player's own, shared back), `two` (Steam and Epic, Steam in use),
  * `choose` (both, none in use yet), `copies` (games with long names, one of them gone), `waiting`
  * (the Mods folder waits for the other game), `untidy` (only the Mods folder is not restored),
  * `recovering` (SnowMan was interrupted while it went back to a save), `stuck` (the same, but it
  * cannot finish that), `foreign` (as `two`, and the Epic game has a version.dll of its own),
+ * `reshade` (an add-on is on, and the ReShade in the game folder does not load it),
  * `notice` (usage data is on and the player sees the notice for the first time), `unanswered` (the
  * same in a later run, when something was sent), or `unsaved` (the same, but no choice about it can
  * be saved).
@@ -94,6 +118,8 @@ class FakeBackend implements BackendBridge {
   private readonly logs: FakeLogs;
   private readonly saves: FakeSaves;
   private readonly listeners = new Map<string, Set<(payload: never) => void>>();
+  /** Newest first. */
+  private readonly copies: { copy: ProfileCopy; mods: Profile['mods'] }[] = [];
 
   constructor(private readonly scenario: string) {
     this.state = createFakeState(scenario);
@@ -104,7 +130,7 @@ class FakeBackend implements BackendBridge {
       (status) => this.emit('saves-changed', status),
     );
     this.catalog = scenario === 'empty' ? [] : createFakeCatalog();
-    this.openedProfile = scenario === 'shared' ? SHARED_CODE : null;
+    this.openedProfile = scenario === 'shared' || scenario === 'back' ? SHARED_CODE : null;
     this.syncedAt = scenario === 'empty' ? 0 : Math.floor(Date.now() / 1000) - 7300;
   }
 
@@ -218,6 +244,7 @@ class FakeBackend implements BackendBridge {
       if (this.state.profiles.length === 1) {
         throw 'You need at least one profile.';
       }
+      this.copyProfile(this.findProfile(id), 'delete');
       const profiles = this.state.profiles.filter((profile) => profile.id !== id);
       this.patch({
         profiles,
@@ -239,15 +266,19 @@ class FakeBackend implements BackendBridge {
       if (!code.startsWith('SNOWMAN1:')) {
         throw 'That is not a SnowMan profile code.';
       }
-      const statuses: SharedModStatus[] = ['installed', 'download', 'download', 'unavailable'];
+      const statuses: SharedModStatus[] = ['installed', 'download', 'byHand', 'samePage'];
       return {
         name: 'Alaska crew',
+        sharedAt: new Date(Date.now() - 3_600_000).toISOString(),
+        known: this.findKnown(),
         mods: this.catalog.slice(0, 9).map((mod, index) => ({
           name: mod.name,
           version: mod.version,
           pinned: index % 4 === 1,
           enabled: index !== 5,
           status: statuses[index % statuses.length],
+          page: index % 4 === 3 || index === 2 ? `${NEXUS_PAGES}${index + 1}` : '',
+          hasChecksum: index !== 2 && index !== 6,
         })),
       };
     },
@@ -271,6 +302,53 @@ class FakeBackend implements BackendBridge {
         notes: [
           'Longer Winch: the shared version 1.0 is no longer on mod.io. You have 1.1, not pinned, so playing together may not work.',
         ],
+        toFetch: [
+          { name: 'Crew paint', page: '', hasChecksum: false, here: [] },
+          { name: 'Night Driving', page: `${NEXUS_PAGES}80`, hasChecksum: false, here: [] },
+        ],
+        toCompare: [
+          {
+            name: 'Ultrawide HUD 1.1',
+            page: `${NEXUS_PAGES}81`,
+            hasChecksum: true,
+            here: ['Ultrawide HUD 1.0'],
+          },
+        ],
+        removed: [],
+      };
+    },
+    update_profile: async ({ id, way, drop }): Promise<ImportResult> => {
+      const profile = this.findProfile(id);
+      this.copyProfile(profile, 'update');
+      await wait(900);
+      const [first, ...rest] = profile.mods;
+      const isGone = way === 'match' || drop.includes(first?.key);
+      this.patchProfile(id, { mods: isGone ? rest : profile.mods });
+      const name = this.state.library.find((mod) => mod.key === first?.key)?.name ?? '';
+      return {
+        ...NOTHING_DONE,
+        installed: this.state.library.slice(1, 3).map((mod) => mod.name),
+        removed: isGone && name ? [name] : [],
+        notes: isGone
+          ? []
+          : [
+              `Different from the shared profile, as you wanted: ${name}. Playing together needs the same mods, so share this profile with the others if you keep it like this.`,
+            ],
+      };
+    },
+    list_profile_copies: () => this.copies.map(({ copy }) => copy),
+    restore_profile: async ({ copy: id, name }): Promise<ImportResult> => {
+      const found = this.copies.find(({ copy }) => copy.id === id);
+      if (!found) {
+        throw 'This copy no longer exists.';
+      }
+      await wait(900);
+      this.addProfile(name, structuredClone(found.mods));
+      return {
+        ...NOTHING_DONE,
+        installed: this.state.library
+          .filter((mod) => found.mods.some((entry) => entry.key === mod.key))
+          .map((mod) => mod.name),
       };
     },
 
@@ -352,28 +430,47 @@ class FakeBackend implements BackendBridge {
           this.moveUnpinned(mod.key, fileId);
         }
       }
-      return { installed: outdated.map((mod) => mod.name), leftOff: [], failed: [], notes: [] };
+      return { ...NOTHING_DONE, installed: outdated.map((mod) => mod.name) };
     },
-    find_local_mod: ({ path }) => {
+    inspect_import: ({ path, page }) => {
       const name = fileLabel(path);
-      return this.state.library.some((mod) => mod.key === localKey(name)) ? name : null;
+      const wanted = findNexusPage(page);
+      const keysOf = (isWanted: (mod: LibraryMod) => boolean) =>
+        this.state.library.filter((mod) => mod.modioId <= 0 && isWanted(mod)).map((mod) => mod.key);
+      return {
+        name,
+        pageError: wanted === null ? BAD_PAGE : '',
+        sameName: keysOf((mod) => mod.name === name),
+        samePage: keysOf((mod) => !!wanted && mod.page === wanted),
+      };
     },
-    import_local: async ({ path, replace }) => {
+    import_local: async ({ path, replaces, page }) => {
+      const wanted = findNexusPage(page);
+      if (wanted === null) {
+        throw BAD_PAGE;
+      }
       await wait(800);
-      const taken = this.state.library.some((mod) => mod.key === localKey(fileLabel(path)));
-      const name = fileLabel(path) + (taken && !replace ? ' (2)' : '');
-      const key = localKey(name);
-      return this.install({ ...createFakeCatalog()[2], modioId: 0, name, author: '' }, key);
+      const old = this.state.library.find((mod) => mod.key === replaces);
+      const isTaken = this.state.library.some(
+        (mod) => mod !== old && mod.modioId <= 0 && mod.name === fileLabel(path),
+      );
+      const name = fileLabel(path) + (isTaken ? ' (2)' : '');
+      const key = old?.key ?? localKey(`${name} ${this.state.revision}`);
+      const source = { modioId: 0, fileId: 0, version: '', profileUrl: '', author: '' };
+      this.install({ ...createFakeCatalog()[2], ...source, name }, key);
+      return this.setPage(key, wanted || old?.page || '');
+    },
+    set_mod_page: ({ key, page }) => {
+      const wanted = findNexusPage(page);
+      if (wanted === null) {
+        throw BAD_PAGE;
+      }
+      return this.setPage(key, wanted);
     },
     import_game_mods: async () => {
       await wait(800);
       this.install(this.catalog[9] ?? createFakeCatalog()[9]);
-      return {
-        installed: [this.state.library.at(-1)?.name ?? ''],
-        leftOff: [],
-        failed: [],
-        notes: [],
-      };
+      return { ...NOTHING_DONE, installed: [this.state.library.at(-1)?.name ?? ''] };
     },
 
     search_catalog: async ({ query }) => {
@@ -605,6 +702,52 @@ class FakeBackend implements BackendBridge {
     });
   }
 
+  private copyProfile({ name, mods }: Profile, reason: ProfileCopy['reason']): void {
+    if (mods.length) {
+      const madeAt = Math.floor(Date.now() / 1000);
+      const copy = { id: crypto.randomUUID(), name, madeAt, reason, modCount: mods.length };
+      this.copies.unshift({ copy, mods: structuredClone(mods) });
+    }
+  }
+
+  /** The profile that the shared one belongs to, in the scenarios about that. */
+  private findKnown(): KnownProfile | null {
+    if (this.scenario !== 'shared' && this.scenario !== 'back') {
+      return null;
+    }
+    const { id, name, mods } = this.findProfile(this.state.activeProfileId);
+    const hasBase = this.scenario === 'shared';
+    const [own, updated, off] = mods.map(
+      ({ key }) => this.state.library.find((mod) => mod.key === key)?.name ?? key,
+    );
+    return {
+      id,
+      name,
+      isCertain: true,
+      isOlder: false,
+      knownAt: new Date(Date.now() - 5 * 86_400_000).toISOString(),
+      isChangedSince: !hasBase,
+      hasBase,
+      canMerge: true,
+      changes: [
+        { name: 'Frozen Trails', kind: 'added', from: '', to: '2.1' },
+        { name: updated, kind: 'version', from: '1.0', to: '1.1' },
+        { name: off, kind: 'switchedOn', from: '', to: '' },
+        { name: own, kind: 'removed', from: '1.0', to: '' },
+        { name: '', kind: 'order', from: '', to: '' },
+      ],
+      ownChanges: [
+        { key: mods[0]?.key ?? '', name: own, kind: 'added', isKept: true },
+        ...(hasBase
+          ? ([
+              { key: '', name: off, kind: 'switchedOff', isKept: true },
+              { key: '', name: updated, kind: 'options', isKept: false },
+            ] as const)
+          : []),
+      ],
+    };
+  }
+
   private findProfile(id: string): Profile {
     const profile = this.state.profiles.find((candidate) => candidate.id === id);
     if (!profile) {
@@ -665,6 +808,14 @@ class FakeBackend implements BackendBridge {
         : [...mods, { key, fileId, pinned: false, enabled: true, selected: null }],
     );
     return this.moveUnpinned(key, fileId);
+  }
+
+  private setPage(key: string, page: string): AppState {
+    return this.patch({
+      library: this.state.library.map((mod) =>
+        mod.key === key ? { ...mod, page: page || undefined } : mod,
+      ),
+    });
   }
 
   private addVersion(mod: LibraryMod): void {

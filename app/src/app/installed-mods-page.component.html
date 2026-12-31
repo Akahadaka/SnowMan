@@ -194,6 +194,10 @@
   </div>
 </ng-template>
 
+@if (importPath(); as path) {
+  <app-mod-import-dialog [path]="path" (closed)="importPath.set(null)" />
+}
+
 @if (isPreviewOpen()) {
   <app-deploy-preview-dialog (closed)="isPreviewOpen.set(false)" />
 }

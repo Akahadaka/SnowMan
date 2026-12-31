@@ -14,6 +14,12 @@ change both together. The website is separate, see [website.md](website.md).
 | `archive.rs` | Unpacks untrusted zip, RAR and 7z files |
 | `analyse.rs` | Chooses the install strategy from the files alone |
 | `proxy_loaders.rs`, `pe.rs` | Gives loaders of the same name different ones, from what the DLLs offer and the game needs |
+| `reshade.rs` | Tells the ReShade that loads add-ons from the one that does not |
+| `nexus_page.rs` | Checks the addresses of pages on Nexus Mods |
+| `profile_sharing.rs` | The part of `App` that shares, imports, updates and restores profiles |
+| `profile_updates.rs` | What a shared profile changes here, what the player changed, and merging the two |
+| `profile_copies.rs` | Earlier copies of profiles; decides which stay |
+| `shared_imports.rs` | Which imported mod here is the one of a shared profile |
 | `option_notes.rs` | Gives each option the readme of its own folder |
 | `merge.rs` | Three-way merge against the game's own file |
 | `deploy.rs`, `pak.rs` | Prepares, applies and restores a session |
@@ -46,6 +52,13 @@ up in no option is named in the plan's warnings, never dropped silently.
 
 `proxy_loaders.rs` settles loaders of the same name while a session is prepared, by the rules in
 [spec 22](../../plan/spec-22-loader-names.md). The plans keep the names that the authors chose.
+
+ReShade add-ons (`.addon`, `.addon64`) are only found by ReShade directly beside the program. Without
+shaders, the folder of the add-on is therefore the root. `App::reshade_problem` works out from the plans of
+the enabled mods and the game's folder whether the ReShade that the game will load takes add-ons;
+`watch_game` renews the answer. The marks in the DLL that tell the two builds apart are in
+[spec 19](../../plan/spec-19-nexus-pages-and-reshade-addons.md). Check them against new versions of ReShade with
+the ignored test `real_reshade`.
 
 Raise `PLAN_FORMAT` in `app.rs` when plans change. Installed mods are then analysed again at start-up,
 so nobody has to reinstall anything.
@@ -99,7 +112,17 @@ To replace the key, set the secret again and deploy again.
 4. Restoring cuts the pak to its original length and checks the tail hash. If the game was updated in
    the meantime, the file is left alone. The same goes for a `.dll`, `.asi` or `.exe` that is no longer
    the one SnowMan wrote. Other loose files are always put back, as the game may write to them.
-5. The journal is deleted last. If it exists at start-up, the session is restored first.
+5. What mods have made in folders that SnowMan added (settings, logs, compiled shaders) moves to `made-by-mods` in the
+   data folder, with a folder for each installation, and is copied back at the next start that adds the same folder. The
+   kept file is deleted only once the start is complete, so an interruption loses nothing. A file of a mod goes before one
+   that was made. A folder with a `.dll`, `.asi` or `.exe` that is not SnowMan's is left as it is, as mods do not make
+   those: an update or the player put it there. So is everything in a folder that was there before, and directly beside
+   `SnowRunner.exe`, where nobody can tell whose it is. ReShade's own files are the exception: SnowMan knows their
+   names, also the numbered ones (`ReShade.log1`, `ReShade2.ini`) that it makes when Epic's overlay loads it as well.
+6. The journal is deleted last. If it exists at start-up, the session is restored first.
+
+ReShade makes `ReShade.ini` and other files itself. They are taken out and kept for the next session if ReShade came with
+a mod, but stay if the game loads a ReShade of the player's own.
 
 ## Two installations
 
@@ -211,8 +234,8 @@ restoring leaves replaced paks alone.
 ## Logs
 
 `logs.rs` lists `snowman.log`, the logs at and below the folder of `SnowRunner.exe`, and the game's own in
-`Documents/My Games/SnowRunner/base/logs`. A mod's log stays in the game folder after a session, because
-the folder it is in is only removed when empty. `ReShade.log` is removed, so restoring first copies it to
+`Documents/My Games/SnowRunner/base/logs`. A mod's log in a folder that SnowMan has added goes to `made-by-mods` with that
+folder after a session, so the list looks there too. `ReShade.log` is removed, so restoring first copies it to
 `reshade-logs` in the data folder, with a folder for each installation. The list covers one installation: that of the
 open session, or else the active one.
 
@@ -257,12 +280,51 @@ The design and its reasons are in [spec 26](../../plan/spec-26-usage-analytics.m
   variable is read at the start instead. Tests use a pretend relay on 127.0.0.1 (`telemetry_tests.rs`).
   They cannot reach mod.io either: a test that tries stops in `modio::reach`.
 
+## Imported mods
+
+A mod from a file has `modio_id` 0. Its `key` comes from the name of its first file and never changes; its `name` is
+that of the newest file. `local_id` is the number of its folder in the game's Mods folder, given once and different for
+every mod. `page` is its page on Nexus Mods, a note for the player: it identifies nothing, SnowMan never opens it by
+itself, and the record for the game leaves it out. `sha256` is the checksum of the imported file.
+
+`App::import_local` adds a file as a new mod or in the place of another imported one. `finish_install` refuses a file that
+cannot be installed if the old one could: the player may no longer have that. It also takes over the `.ini` files of
+ReShade add-ons.
+
 ## Shared profiles
 
 A code is `SNOWMAN1:` and the compressed `SharedProfile`; a `.snowman` file holds the same text. Each
 mod carries its mod.io file id, and the options are written out. A file id of 0 comes from an older
 code and means the newest file. `pinned` is missing in older codes, which means not pinned. Downloads by file id are public, so neither key nor catalogue is
 needed. `inspect_profile` compares a code with the library without downloading anything.
+
+Imported mods have the `id` 0 in a code, with `page` and `sha256`. `shared_imports.rs` finds them here, for the whole code
+at once: first by checksum, then by page if that leaves no doubt. Codes come from strangers, so `SharedMod::clean`
+drops every page and checksum that is not valid. The page becomes a button.
+
+### Updating one
+
+The rules and their reasons are in [spec 27](../../plan/spec-27-update-shared-profiles.md). In short:
+
+- `share_id` in a code is the id of the profile that was shared first, and stays the same when others share it on. Use
+  `Profile::share_id()`, because the field is empty for a profile that was made here.
+- `Profile::received` is the list as it was imported last, with what this profile got for each mod. The difference between
+  the two is not the player's doing. `profile_updates.rs` compares by field, and has no side effects.
+- `App::fill_profile` does the work for a new profile, an update and a restored copy. It puts each mod at the end, so the
+  player's own come first after a merge. Mods to take out go last, in `Library::finish_import`.
+- Never ask `install_one_modio` for the version that the profile uses: that is how a repair is requested, and downloads
+  it again.
+- `App::edit` notes when a profile's mods were changed, and copies the profile before if it is time. Every change of the
+  library goes through it, so there is no other place to think of.
+- `Profile::sent` holds what was shared from here, which is how one's own file is recognised. `find_base` picks what a
+  code is compared with, from `sent` and `received`, by the code's `history`.
+- `App::begin_filling` marks a profile while its mods are fetched. `App::edit` then refuses changes to it from other
+  threads.
+- `inspect_profile` changes the library in one case: a newer code without news becomes the received list.
+- Code that changes a profile's mods without the player asking has to change `received`, `received_before` and
+  `sent` as well. See `follow` in
+  `library.rs` and `follow_restored` in `profile_sharing.rs`.
+- `state()` leaves `received` and `sent` out: the UI gets the outcome of the comparison from `inspect_profile`.
 
 ## Start
 
@@ -279,7 +341,7 @@ never white while WebView2 loads. Its colours must equal `base-100` in `tailwind
 
 ```sh
 cd app
-npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|two|choose|waiting|copies|untidy|recovering|stuck|foreign
+npm start                  # UI only, at :1420, with a pretend backend: ?fake=setup|empty|broken|running|unrestored|update|updating|shared|back|two|choose|waiting|copies|untidy|recovering|stuck|foreign|reshade
 npx tauri dev              # the real app
 npm test && npm run lint && npm run format:check
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings

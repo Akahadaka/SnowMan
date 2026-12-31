@@ -5,7 +5,7 @@ import { capitalise } from './display-format';
 import { GoingBackPanelComponent } from './going-back-panel.component';
 import { describeInstallation } from './installations';
 import { IconComponent, type IconName } from './icon.component';
-import type { LaunchReadiness } from './launch-readiness';
+import { RESHADE_PAGE, type LaunchReadiness } from './launch-readiness';
 import { PromptDialogService } from './prompt-dialog.service';
 import { SavesStore } from './saves.store';
 import { SessionPanelComponent } from './session-panel.component';
@@ -46,6 +46,7 @@ export class AppSidebarComponent {
   protected readonly profiles = computed(() => this.store.state()?.profiles ?? []);
   protected readonly activeProfileId = computed(() => this.store.state()?.activeProfileId ?? '');
   protected readonly describeInstallation = describeInstallation;
+  protected readonly reshadePage = RESHADE_PAGE;
   /** With one installation in use there is nothing to choose, so its name is enough. */
   protected readonly onlyGame = computed(() =>
     this.store.installations().length === 1 ? this.store.activeInstallation() : null,
@@ -76,8 +77,13 @@ export class AppSidebarComponent {
           canStartVanilla: false,
           message: 'SnowMan is going back to a save. Wait until that is done.',
           needsSettings: false,
+          needsReshade: false,
         }
       : readiness;
+  });
+  protected readonly needsAttention = computed(() => {
+    const readiness = this.readiness();
+    return this.hasUpdate() || !!readiness?.needsSettings || !!readiness?.needsReshade;
   });
 
   protected async selectProfile(select: HTMLSelectElement): Promise<void> {

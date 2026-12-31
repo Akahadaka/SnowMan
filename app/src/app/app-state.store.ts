@@ -4,14 +4,17 @@ import type {
   AppState,
   Commands,
   DeployPreview,
+  ImportInspection,
   ImportResult,
   LibraryMod,
   ModVersion,
   ModVersions,
+  ProfileCopy,
   Settings,
   SharedProfilePreview,
   StoreId,
   TaskProgress,
+  UpdateWay,
 } from './backend.types';
 import { hasOptions } from './component-selection';
 import { decodeHtmlEntities } from './html-entities';
@@ -33,6 +36,11 @@ type StateCommand = {
 }[keyof Commands];
 
 const PRIVACY_PAGE = 'https://snowrunner-mod-manager.web.app/privacy/';
+
+/** Commands that change the state, but return a report about it instead. */
+type ReportCommand = {
+  [N in keyof Commands]: Commands[N][1] extends ImportResult ? N : never;
+}[keyof Commands];
 
 export type OpenFolderTarget = Commands['open_folder'][0]['which'];
 
@@ -246,6 +254,26 @@ export class AppStateStore {
     return this.reportOn('Import profile', 'import_profile', { code, name });
   }
 
+  /** `drop` are the keys of own mods that a merge should not keep. */
+  updateProfile(
+    code: string,
+    id: string,
+    way: UpdateWay,
+    drop: readonly string[],
+  ): Promise<boolean> {
+    const params = { code, id, way, drop: [...drop] };
+    return this.reportOn('Update profile', 'update_profile', params);
+  }
+
+  listProfileCopies(): Promise<ProfileCopy[] | null> {
+    return this.ask('list_profile_copies', 'list_profile_copies');
+  }
+
+  /** Makes a new profile from an earlier copy. */
+  restoreProfile(copy: string, name: string): Promise<boolean> {
+    return this.reportOn('Restore profile', 'restore_profile', { copy, name });
+  }
+
   // Mods
 
   setModEnabled(key: string, enabled: boolean): Promise<boolean> {
@@ -331,12 +359,24 @@ export class AppStateStore {
     return this.reportOn('Update all mods', 'update_all');
   }
 
-  findLocalMod(path: string): Promise<string | null> {
-    return this.ask('find_local_mod', 'find_local_mod', { path });
+  /** What importing a file would mean. `page` is its page on Nexus Mods, or empty. */
+  inspectImport(path: string, page: string): Promise<ImportInspection | null> {
+    return this.ask('inspect_import', 'inspect_import', { path, page });
   }
 
-  importLocalMod(path: string, replace: boolean): Promise<boolean> {
-    return this.change('import_local', 'import_local', { path, replace });
+  /** `replaces` is the key of the mod whose place the file takes, or `null` for a new mod. */
+  importLocalMod(path: string, replaces: string | null, page: string): Promise<boolean> {
+    return this.change('import_local', 'import_local', { path, replaces, page });
+  }
+
+  /** Resolves to a sentence if the page was refused, for the dialog that asked for it. */
+  async setModPage(key: string, page: string): Promise<string> {
+    try {
+      this.applyState(await this.backend.invokeCommand('set_mod_page', { key, page }));
+      return '';
+    } catch (error) {
+      return describeError(error);
+    }
   }
 
   importGameMods(): Promise<boolean> {
@@ -492,8 +532,7 @@ export class AppStateStore {
     return (await this.run(name, pendingKey, ...params)) ?? null;
   }
 
-  /** For commands that change the state but return a report about it instead. */
-  private async reportOn<N extends 'import_profile' | 'update_all' | 'import_game_mods'>(
+  private async reportOn<N extends ReportCommand>(
     title: string,
     name: N,
     ...params: CommandParams<N>
@@ -503,7 +542,7 @@ export class AppStateStore {
     if (!result) {
       return false;
     }
-    this.openReports.update((reports) => [...reports, { title, result }]);
+    this.openReports.update((reports) => [...reports, { title, result: result as ImportResult }]);
     return true;
   }
 
