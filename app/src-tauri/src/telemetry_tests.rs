@@ -1,6 +1,7 @@
 use super::*;
+use crate::sending_choice::PAUSE;
 use serde_json::{json, Value};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::windows::fs::OpenOptionsExt;
@@ -9,7 +10,8 @@ use std::sync::mpsc::{self, Receiver};
 /// What the relay was sent.
 pub struct Received {
     /// The first line and the headers, in lower case.
-    head: String,
+    pub head: String,
+    /// The lines as a list, if there are several.
     pub body: Value,
 }
 
@@ -46,7 +48,12 @@ impl Relay {
                 let length = length.lines().next().unwrap().parse().unwrap();
                 let mut body = vec![0; length];
                 stream.read_exact(&mut body).unwrap();
-                let body = serde_json::from_slice(&body).unwrap();
+                let body = serde_json::from_slice(&body).unwrap_or_else(|_| {
+                    let lines = body.split(|byte| *byte == b'\n').filter(|l| !l.is_empty());
+                    lines
+                        .map(|l| serde_json::from_slice::<Value>(l).unwrap())
+                        .collect()
+                });
                 if sender.send(Received { head, body }).is_err() {
                     return;
                 }
@@ -61,12 +68,16 @@ impl Relay {
         Self { address, received }
     }
 
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
     pub fn next(&self) -> Received {
         let limit = Duration::from_secs(20);
         self.received.recv_timeout(limit).expect("a request")
     }
 
-    fn has_more(&self) -> bool {
+    pub fn has_more(&self) -> bool {
         self.received.try_recv().is_ok()
     }
 

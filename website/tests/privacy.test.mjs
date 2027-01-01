@@ -52,8 +52,22 @@ describe('privacy', () => {
 
     it('has separate parts for the app and the website', () => {
       const parts = page.querySelectorAll('h2').map((heading) => heading.text.trim());
-      assert.ok(parts.includes('The app'));
+      for (const part of ['usage data', 'crash reports', 'online mods']) {
+        assert.ok(parts.includes(`The app: ${part}`), part);
+      }
       assert.ok(parts.includes('The website'));
+    });
+
+    it('says who receives crash reports and what they leave out', () => {
+      const report = text.slice(text.indexOf('The app: crash reports'));
+      for (const words of [
+        'Sentry',
+        'European Union',
+        'IP address',
+        'not hold the text of the error',
+      ]) {
+        assert.ok(report.includes(words), words);
+      }
     });
 
     it('says where the list of mods comes from', () => {

@@ -72,11 +72,38 @@ jobs:
       - name: Install app dependencies
         run: npm ci
 
+      # The steps about Sentry make crash reports readable. A release does not fail because of them.
+      # See plan/spec-28-crash-reports.md.
+      - name: Build the window with source maps
+        run: npx ng build --configuration production,release
+
+      - name: Upload the source maps
+        if: vars.SNOWMAN_SENTRY_DSN != ''
+        continue-on-error: true
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        # Also gives each script the id that leads to its map, so this comes before they are packed.
+        run: npx --yes sentry@4.9.0 sourcemap upload nashwalt/snowman dist/app/browser
+
+      - name: Keep the source maps out of the program
+        shell: bash
+        run: find dist/app/browser -name '*.map' -delete
+
       - name: Build desktop bundles
         env:
+          # Optional. Without it, this build has no crash reports at all.
+          SNOWMAN_SENTRY_DSN: ${{ vars.SNOWMAN_SENTRY_DSN }}
           # Optional. Without it, this build has no usage data at all. See plan/spec-26-usage-analytics.md.
           SNOWMAN_USAGE_URL: ${{ vars.SNOWMAN_USAGE_URL }}
-        run: npm run tauri build
+        # The window is built already.
+        run: npx tauri build --config src-tauri/tauri.release.conf.json
+
+      - name: Upload the debug symbols
+        if: vars.SNOWMAN_SENTRY_DSN != ''
+        continue-on-error: true
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: npx --yes sentry@4.9.0 debug-file upload nashwalt/snowman src-tauri/target/release/SnowMan.pdb
 
       - name: Pack the portable version
         working-directory: .

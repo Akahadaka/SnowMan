@@ -225,8 +225,9 @@ describe('the notice', () => {
 
   it('says in every run that doing nothing means on, and who gets what', () => {
     const text = oneLine(noticeSource);
-    expect(text).toContain('Usage data is on</h2>');
-    expect(text).toContain('{{ timing() }} If you do nothing, it stays on');
+    expect(text).toContain(
+      "{{ timing() }} If you do nothing, {{ isBoth() ? 'both stay' : 'it stays' }} on",
+    );
     for (const part of ['Google Analytics', 'random id', 'country', 'Steam or Epic']) {
       expect(text).toContain(part);
     }

@@ -2,28 +2,23 @@
 //! switch, the notice, the events and the thread that sends them to the relay. The rules are in
 //! `plan/spec-26-usage-analytics.md`.
 
-use crate::deploy;
 use crate::error::{Context, Result};
 use crate::model::{StoreId, UsageData};
+use crate::sending_choice::Choice;
 use reqwest::blocking::Client;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::VecDeque;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-const FILE: &str = "usage.json";
+pub const FILE: &str = "usage.json";
 /// The number of the current notice. Raise it when something new is sent, or somebody new receives it.
 const NOTICE: u32 = 1;
 /// How many events can wait.
 const WAITING: usize = 50;
 /// How long a request may take.
 const LIMIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
-/// How often to try if something else, such as a virus scanner, has the file open.
-const ATTEMPTS: usize = 5;
-const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 100 });
 
 /// One thing that happened. It has no text, so neither a path nor a name can get in. The relay knows the
 /// same names and values, and refuses all others.
@@ -141,55 +136,6 @@ pub enum Area {
     SignIn,
 }
 
-/// What `usage.json` holds.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Saved {
-    is_on: bool,
-    /// The numbers of the last notice that was on screen, and of the last that was answered.
-    notice_shown: u32,
-    notice_answered: u32,
-    id: Option<String>,
-}
-
-impl Saved {
-    fn new(is_on: bool) -> Self {
-        Self {
-            is_on,
-            notice_shown: 0,
-            notice_answered: 0,
-            id: None,
-        }
-    }
-
-    /// Off if the file cannot be read or understood, because that may be what it said.
-    fn read(path: &Path) -> Self {
-        let bytes = patiently(|| match fs::read(path) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            other => other.map(Some),
-        });
-        match bytes {
-            // A new player.
-            Ok(None) => Self::new(true),
-            Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_else(|_| Self::new(false)),
-            Err(_) => Self::new(false),
-        }
-    }
-
-    /// Replaces the file.
-    fn write(&self, path: &Path) -> Result<()> {
-        let bytes = serde_json::to_vec(self).context(|| "Cannot save the choice")?;
-        patiently(|| deploy::write_atomic(path, &bytes))
-    }
-
-    /// Whoever has used the switch has seen the notice too.
-    fn answer(&mut self, is_on: bool) {
-        self.is_on = is_on;
-        self.notice_shown = self.notice_shown.max(NOTICE);
-        self.notice_answered = self.notice_answered.max(NOTICE);
-    }
-}
-
 /// An event that has not been sent yet.
 struct Waiting {
     /// What it was noted under. There is none before the first request.
@@ -200,7 +146,7 @@ struct Waiting {
 
 struct State {
     /// As in the file, unless that could not be written.
-    saved: Saved,
+    saved: Choice,
     /// The id that was deleted by switching off, for the player to copy.
     former_id: String,
     queue: VecDeque<Waiting>,
@@ -211,7 +157,7 @@ struct State {
 impl State {
     fn stop(&mut self) {
         self.queue.clear();
-        self.saved.answer(false);
+        self.saved.answer(false, NOTICE);
         if let Some(id) = self.saved.id.take() {
             self.former_id = id;
         }
@@ -241,7 +187,7 @@ impl Telemetry {
     pub fn new(data: &Path, address: Option<String>) -> Self {
         let shared = address.map(|address| {
             let path = data.join(FILE);
-            let saved = Saved::read(&path);
+            let saved = Choice::read(&path, || true);
             let shared = Arc::new(Shared {
                 path,
                 may_send: saved.notice_shown >= NOTICE,
@@ -317,11 +263,8 @@ impl Shared {
     fn switch_on(&self) -> Result<()> {
         let _file = lock(&self.file);
         let mut next = lock(&self.state).saved.clone();
-        next.answer(true);
-        // Not before it is saved: the next start would not know of it.
-        next.write(&self.path).map_err(|_| {
-            "Your choice could not be saved, so nothing has changed. Try again in a moment."
-        })?;
+        next.answer(true, NOTICE);
+        next.write_on(&self.path)?;
         let mut state = lock(&self.state);
         state.saved = next;
         state.former_id.clear();
@@ -338,17 +281,12 @@ impl Shared {
             state.stop();
             state.saved.clone()
         };
-        next.write(&self.path)
-            // An empty file means off as well.
-            .or_else(|_| patiently(|| fs::File::create(&self.path)?.sync_all()))
-            .map_err(|_| {
-                "Usage data is off, but your choice could not be saved. It lasts only until SnowMan is closed.".into()
-            })
+        next.write_off(&self.path, "Usage data is")
     }
 
     /// Changes something that is not the player's choice. That never happens while the data is off, or a
     /// file that cannot be read would be replaced.
-    fn change(&self, change: impl FnOnce(&mut Saved)) -> Result<()> {
+    fn change(&self, change: impl FnOnce(&mut Choice)) -> Result<()> {
         let _file = lock(&self.file);
         let mut next = lock(&self.state).saved.clone();
         if !next.is_on {
@@ -449,19 +387,6 @@ fn random_number() -> Result<u32> {
     }
 }
 
-/// Tries again for a moment after an error.
-fn patiently<T, E>(
-    mut work: impl FnMut() -> std::result::Result<T, E>,
-) -> std::result::Result<T, E> {
-    for _ in 1..ATTEMPTS {
-        if let Ok(done) = work() {
-            return Ok(done);
-        }
-        std::thread::sleep(PAUSE);
-    }
-    work()
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Usage data must never be the reason for a crash.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -500,7 +425,7 @@ fn windows_name(build: &str) -> &'static str {
 }
 
 #[cfg(windows)]
-fn windows_version() -> &'static str {
+pub fn windows_version() -> &'static str {
     let build = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
         .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
         .and_then(|key| key.get_value::<String, _>("CurrentBuildNumber"));
@@ -508,7 +433,7 @@ fn windows_version() -> &'static str {
 }
 
 #[cfg(not(windows))]
-fn windows_version() -> &'static str {
+pub fn windows_version() -> &'static str {
     windows_name("")
 }
 

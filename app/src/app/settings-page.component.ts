@@ -9,6 +9,7 @@ import { NotificationStore } from './notification.store';
 import { PathFieldComponent } from './path-field.component';
 import { SaveAutoStartComponent } from './save-auto-start.component';
 import { UsageDataPanelComponent } from './usage-data-panel.component';
+import { CrashReportPanelComponent } from './crash-report-panel.component';
 
 @Component({
   selector: 'app-settings-page',
@@ -19,6 +20,7 @@ import { UsageDataPanelComponent } from './usage-data-panel.component';
     PathFieldComponent,
     SaveAutoStartComponent,
     UsageDataPanelComponent,
+    CrashReportPanelComponent,
   ],
   templateUrl: './settings-page.component.html',
   host: { class: 'flex h-full flex-col' },

@@ -9,6 +9,7 @@ import type {
   StoreId,
   Strategy,
   UsageData,
+  CrashReportState,
 } from './backend.types';
 
 const COLOURS = ['#355c7d', '#6c5b7b', '#8a5a44', '#4f7942', '#7a6a4f', '#46647a'];
@@ -289,6 +290,11 @@ function createFakeUsage(scenario: string): UsageData | null {
   return { isOn: true, isSending: scenario !== 'notice', isNoticeDue: true, id, formerId: '' };
 }
 
+function createFakeCrashReports(scenario: string): CrashReportState | null {
+  const usage = createFakeUsage(scenario);
+  return usage && { isOn: true, isSending: usage.isSending, isNoticeDue: true };
+}
+
 export function createFakeState(scenario: string): AppState {
   const library = scenario === 'empty' ? [] : createLibrary();
   const isBroken = scenario === 'broken';
@@ -367,6 +373,7 @@ export function createFakeState(scenario: string): AppState {
     onlyModsFolderLeft: scenario === 'untidy',
     revision: 0,
     usage: createFakeUsage(scenario),
+    crashReports: createFakeCrashReports(scenario),
     appVersion: '0.2.0-dev',
   };
 }

@@ -1,0 +1,47 @@
+@if (crashReports(); as reports) {
+  <label class="flex cursor-pointer items-start gap-3">
+    <input
+      #sending
+      type="checkbox"
+      role="switch"
+      class="toggle toggle-primary toggle-sm mt-0.5 shrink-0"
+      [checked]="reports.isOn"
+      (change)="toggle(sending)"
+    />
+    <span>
+      <span class="font-semibold">Send crash reports</span>
+      <span class="block text-sm text-base-content/80">
+        Tells us where SnowMan itself failed, so that it can be repaired.
+      </span>
+    </span>
+  </label>
+
+  @if (reports.isOn && !reports.isSending) {
+    <p class="text-sm">Nothing is sent before the next start of SnowMan.</p>
+  }
+
+  <div class="grid gap-3 text-sm">
+    <div>
+      <h3 class="font-semibold">What a report holds</h3>
+      <ul class="ml-5 list-disc">
+        <li>The place in SnowMan’s program where it failed, and the steps that led there</li>
+        <li>The kind of error, such as “TypeError”</li>
+        <li>The version of SnowMan, and whether you have Windows 10 or 11</li>
+        <li>The time, and a random number for this one report</li>
+      </ul>
+    </div>
+    <div>
+      <h3 class="font-semibold">Never sent</h3>
+      <p>
+        The text of the error, folders, the names of your PC and Windows user, profiles, saves,
+        logs, which mods you have, and the id of your usage data.
+      </p>
+    </div>
+    <p>
+      Reports go to Sentry, a service for such reports, which keeps them in the EU. It receives your
+      IP address, as any server does, and is set not to store it. Nothing in a report says whose it
+      is, so we cannot find yours to delete them.
+      <button type="button" class="link" (click)="store.openPrivacyPage()">Privacy page</button>
+    </p>
+  </div>
+}

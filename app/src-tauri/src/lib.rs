@@ -4,6 +4,7 @@ mod analyse;
 mod app;
 mod archive;
 mod catalog;
+mod crash_reports;
 mod data_lock;
 mod deploy;
 mod error;
@@ -31,11 +32,13 @@ mod save_list;
 mod save_manager;
 mod save_store;
 mod secrets;
+mod sending_choice;
 mod shared_imports;
 mod telemetry;
 mod unattended;
 
 use app::{App, Event, SessionGame};
+use crash_reports::{CrashReports, Report, UiError};
 use data_lock::DataLock;
 use error::{Context, Result};
 use game::{Computer, Start};
@@ -500,7 +503,7 @@ async fn dismiss_save_notice(app: Shared<'_>) -> Result<SavesStatus> {
     background(&app, |a| Ok(a.dismiss_save_notice())).await
 }
 
-/// The notice about usage data is on the page. It counts once the window is not minimised, which
+/// The notice about usage data and crash reports is on the page. It counts once the window is not minimised, which
 /// the page cannot tell: WebView2 calls it visible all the same.
 #[tauri::command]
 async fn usage_notice_shown(app: Shared<'_>, window: tauri::WebviewWindow) -> Result<()> {
@@ -508,6 +511,7 @@ async fn usage_notice_shown(app: Shared<'_>, window: tauri::WebviewWindow) -> Re
         while let Ok(is_minimised) = window.is_minimized() {
             if !is_minimised {
                 a.telemetry.notice_shown();
+                a.crash_reports.notice_shown();
                 break;
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -521,6 +525,19 @@ async fn usage_notice_shown(app: Shared<'_>, window: tauri::WebviewWindow) -> Re
 #[tauri::command]
 async fn set_usage_data(app: Shared<'_>, enabled: bool) -> Result<AppState> {
     background(&app, move |a| a.set_usage_data(enabled)).await
+}
+
+#[tauri::command]
+async fn set_crash_reports(app: Shared<'_>, enabled: bool) -> Result<AppState> {
+    background(&app, move |a| a.set_crash_reports(enabled)).await
+}
+
+/// An error that nothing in the window has caught.
+#[tauri::command]
+fn report_ui_error(app: Shared<'_>, error: UiError) {
+    if let Some(report) = Report::of_ui(error) {
+        app.crash_reports.report(report);
+    }
 }
 
 fn own_program() -> Result<PathBuf> {
@@ -657,9 +674,9 @@ fn sandbox() -> Option<PathBuf> {
     std::env::var_os("SNOWMAN_DATA_DIR").map(PathBuf::from)
 }
 
-/// Where usage data goes. The address of a release is not for a sandbox, whose data would be counted as
-/// another player.
-fn usage_address(
+/// Where usage data or crash reports go. The address of a release is not for a sandbox, whose data would be
+/// counted as another player.
+fn sending_address(
     is_sandbox: bool,
     of_build: Option<&str>,
     of_start: Option<String>,
@@ -696,14 +713,31 @@ fn say_that_snowman_runs(handle: &tauri::AppHandle) {
         .show(move |_| owner.exit(0));
 }
 
-fn create_app(handle: &tauri::AppHandle, data: PathBuf) -> Result<Arc<App>> {
+/// Made as early as possible, to hear of what fails during the start as well.
+fn create_crash_reports(data: &Path) -> CrashReports {
+    let address = sending_address(
+        sandbox().is_some(),
+        // Only the release workflow sets it.
+        option_env!("SNOWMAN_SENTRY_DSN"),
+        std::env::var("SNOWMAN_SENTRY_DSN").ok(),
+    );
+    let reports = CrashReports::new(data, address);
+    reports.listen_for_panics();
+    reports
+}
+
+fn create_app(
+    handle: &tauri::AppHandle,
+    data: PathBuf,
+    crash_reports: CrashReports,
+) -> Result<Arc<App>> {
     let service = match sandbox() {
         Some(folder) => format!("SnowMan ({})", folder.display()),
         None => "SnowMan".into(),
     };
     let documents = handle.path().document_dir().unwrap_or_default();
     let events = handle.clone();
-    let address = usage_address(
+    let address = sending_address(
         sandbox().is_some(),
         // Only the release workflow sets it.
         option_env!("SNOWMAN_USAGE_URL"),
@@ -716,6 +750,7 @@ fn create_app(handle: &tauri::AppHandle, data: PathBuf) -> Result<Arc<App>> {
         service,
         Computer::default(),
         telemetry,
+        crash_reports,
         Box::new(move |event| {
             // Fails only while the window is closing, when nobody is listening any more.
             let _ = match event {
@@ -788,10 +823,11 @@ pub fn run() {
                 return Ok(());
             };
             tauri.manage(lock);
+            let crash_reports = create_crash_reports(&data);
             if !arguments.is_background {
                 create_main_window(tauri.handle())?;
             }
-            let app = create_app(tauri.handle(), data)?;
+            let app = create_app(tauri.handle(), data, crash_reports)?;
             tauri.manage(Arc::clone(&app));
             tauri.manage(Mutex::new(Unattended::new(&arguments, Instant::now())));
             // Before the threads below, which can note something too.
@@ -893,7 +929,9 @@ pub fn run() {
             start_with_windows,
             start_with_game,
             usage_notice_shown,
-            set_usage_data
+            set_usage_data,
+            set_crash_reports,
+            report_ui_error
         ])
         .build(context)
         .expect("SnowMan could not be started")
@@ -918,12 +956,12 @@ mod tests {
     fn a_sandbox_never_sends_to_the_address_of_the_release() {
         let release = Some("https://release.invalid");
         let own = || Some("http://127.0.0.1:1".to_string());
-        assert_eq!(usage_address(true, release, None), None);
-        assert_eq!(usage_address(true, release, own()), own());
-        assert_eq!(usage_address(true, release, Some(String::new())), None);
-        assert_eq!(usage_address(false, release, own()).as_deref(), release);
+        assert_eq!(sending_address(true, release, None), None);
+        assert_eq!(sending_address(true, release, own()), own());
+        assert_eq!(sending_address(true, release, Some(String::new())), None);
+        assert_eq!(sending_address(false, release, own()).as_deref(), release);
         // A build without an address, which a secret that is not set makes an empty one.
-        assert_eq!(usage_address(false, None, own()), None);
-        assert_eq!(usage_address(false, Some(""), own()), None);
+        assert_eq!(sending_address(false, None, own()), None);
+        assert_eq!(sending_address(false, Some(""), own()), None);
     }
 }

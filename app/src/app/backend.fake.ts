@@ -537,6 +537,15 @@ class FakeBackend implements BackendBridge {
     sign_out: () => this.patch({ account: { ...this.state.account, signedIn: false, email: '' } }),
 
     usage_notice_shown: () => null,
+    report_ui_error: () => null,
+    set_crash_reports: ({ enabled }) => {
+      const { crashReports } = this.state;
+      if (!crashReports) {
+        throw 'This SnowMan sends no crash reports.';
+      }
+      const isSending = enabled && this.scenario !== 'notice';
+      return this.patch({ crashReports: { isOn: enabled, isSending, isNoticeDue: false } });
+    },
     set_usage_data: ({ enabled }) => {
       const { usage } = this.state;
       if (!usage) {
