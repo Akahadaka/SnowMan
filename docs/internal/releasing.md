@@ -33,6 +33,15 @@ If a build fails, nothing is published. Repeat it with **Re-run failed jobs**, o
 Releases report crashes to the Sentry project `nashwalt/snowman` (EU region), by [spec 28](../../plan/spec-28-crash-reports.md).
 The workflow needs the variable `SNOWMAN_SENTRY_DSN` and the secret `SENTRY_AUTH_TOKEN` (an organisation token, scope `org:ci`).
 
+The project has three settings that a new one would need too. Without the second, Sentry adds the player's city to each report,
+which it works out from the IP address, and nothing in a report can prevent that.
+
+- `scrubIPAddresses` is on.
+- `relayPiiConfig` removes `$user.geo` and `$user.geo.**`.
+- `groupingEnhancements` marks `snowman_lib::**` as the app's own code, except `snowman_lib::crash_reports::**` and `backtrace::**`.
+
+`sentry api projects/nashwalt/snowman/` shows them.
+
 - Without the variable, a release has no crash reports, notice or switch for them.
 - Without the secret, or if Sentry is down, the release goes on, but its reports have no names of functions. Upload later with
   `sentry debug-file upload` only if you still have that build's `.pdb`.

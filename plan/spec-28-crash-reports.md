@@ -1,6 +1,6 @@
 # Spec 28: Crash reports
 
-Status: **being built**. Builds on spec [26](spec-26-usage-analytics.md), whose rules for the notice and the switch apply here too.
+Status: **built, not released**. Builds on spec [26](spec-26-usage-analytics.md), whose rules for the notice and the switch apply here too.
 
 ## Goal
 
@@ -39,7 +39,7 @@ A report is built from this list, not cleaned up afterwards, so nothing gets in 
 
 **Never:** the text of the error, paths on the player's PC, names of PC or user, other loaded DLLs, and any id of the player or of the copy
 of SnowMan. Two reports of one player cannot be told to belong together, so the reports of one player can also not be found and deleted.
-Sentry receives the IP address, as any server does, and is set not to store it.
+Sentry receives the IP address, as any server does, and is set to store neither it nor the place that it works out from it.
 
 The `sentry` crate is used only to find the build id of `SnowMan.exe`. Its own client would send the path of every loaded DLL, which can
 hold the user's name, and its events cannot describe source maps.
@@ -76,7 +76,8 @@ is part of a download. If an upload fails, the release goes on and its reports a
   or if it is no `Error`, nothing is sent.
 - **AC-08** The same place counts once per run, and 10 reports are the most.
 - **AC-09** The notice and Settings name exactly what can be sent. The privacy page and the guide say the same.
-- **AC-10** By hand: a panic and an error of the window of the real program arrive in Sentry, readable, without an IP address.
+- **AC-10** By hand: a panic and an error of the window of the real program arrive in Sentry, readable, without an IP address or a place.
+  Done on 2027-01-01 with a release build. Open: the uploads of the release workflow itself.
 
 ## What the owner has to do
 
