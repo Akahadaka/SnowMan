@@ -104,6 +104,7 @@ fn start(data: &Path, documents: &Path, pretend: &Arc<Mutex<Pretend>>) -> App {
         "SnowMan test".into(),
         computer(pretend),
         Telemetry::new(data, None),
+        CrashReports::new(data, None),
         Box::new(|_| {}),
     )
     .unwrap()

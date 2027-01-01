@@ -5,6 +5,7 @@ use crate::analyse::{
 };
 use crate::archive;
 use crate::catalog::Catalog;
+use crate::crash_reports::CrashReports;
 use crate::deploy::{self, DeployMod, InUse, JournalGame, Places, Prepared};
 use crate::error::{Context, Result};
 use crate::game::{self, Computer, GameFolders};
@@ -192,6 +193,7 @@ pub struct App {
     opened_profile: Mutex<Option<PathBuf>>,
     saves: Saves,
     pub telemetry: Telemetry,
+    pub crash_reports: CrashReports,
     copies: ProfileCopies,
     /// The profiles that are being filled with shared mods, and by which thread.
     filling: Mutex<HashMap<String, ThreadId>>,
@@ -347,6 +349,7 @@ impl App {
         secret_service: String,
         computer: Computer,
         telemetry: Telemetry,
+        crash_reports: CrashReports,
         emit: Emit,
     ) -> Result<Self> {
         fs::create_dir_all(data.join("mods")).context(|| "Cannot create SnowMan's data folder")?;
@@ -373,6 +376,7 @@ impl App {
             secret_service,
             catalog,
             telemetry,
+            crash_reports,
             emit,
         };
         app.log("SnowMan started");
@@ -563,6 +567,7 @@ impl App {
             data_path: self.data.to_string_lossy().into_owned(),
             app_version: env!("CARGO_PKG_VERSION").into(),
             usage: self.telemetry.state(),
+            crash_reports: self.crash_reports.state(),
         }
     }
 
@@ -763,12 +768,19 @@ impl App {
         .map(|_| ())
     }
 
-    // ----- usage data
+    // ----- usage data and crash reports
 
     /// The player's choice. It has nothing to do with the settings, so it also works during a session.
     pub fn set_usage_data(&self, is_on: bool) -> Result<AppState> {
         let result = self.telemetry.set_on(is_on);
         // Also after an error: switching off works even if it cannot be saved.
+        let state = self.changed();
+        result.map(|()| state)
+    }
+
+    /// As `set_usage_data`, for crash reports.
+    pub fn set_crash_reports(&self, is_on: bool) -> Result<AppState> {
+        let result = self.crash_reports.set_on(is_on);
         let state = self.changed();
         result.map(|()| state)
     }

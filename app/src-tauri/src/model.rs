@@ -287,6 +287,8 @@ pub struct AppState {
     pub app_version: String,
     /// `None` in a SnowMan that has no relay to send usage data to.
     pub usage: Option<UsageData>,
+    /// `None` in a SnowMan that has no address to send crash reports to.
+    pub crash_reports: Option<CrashReportState>,
 }
 
 /// The switch for usage data, and what the player has to know about it.
@@ -302,6 +304,17 @@ pub struct UsageData {
     pub id: String,
     /// The one that was deleted by switching off, for as long as this SnowMan runs.
     pub former_id: String,
+}
+
+/// The switch for crash reports, and what the player has to know about it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashReportState {
+    pub is_on: bool,
+    /// The switch is on, and this run may send: the notice was on screen in an earlier one.
+    pub is_sending: bool,
+    /// The player has not answered the notice yet.
+    pub is_notice_due: bool,
 }
 
 /// A game that SnowMan found by itself. Not for the UI, which gets an [`Installation`].

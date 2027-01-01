@@ -11,7 +11,7 @@ import { AppStateStore } from './app-state.store';
 import { moveFocus, rescueFocus } from './focus-rescue';
 import { reportOnScreen } from './on-screen';
 
-/** Tells the player about usage data until there is an answer. */
+/** Tells the player about usage data and crash reports until there is an answer. */
 @Component({
   selector: 'app-usage-notice',
   template: `
@@ -22,14 +22,23 @@ import { reportOnScreen } from './on-screen';
         aria-labelledby="usage-notice-title"
       >
         <div class="grid min-w-0 flex-1 gap-1">
-          <h2 id="usage-notice-title" class="text-base font-bold">Usage data is on</h2>
+          <h2 id="usage-notice-title" class="text-base font-bold">{{ title() }}</h2>
+          @if (isUsageDue()) {
+            <p>
+              Usage data shows what to improve in SnowMan: which parts of it you use, whether they
+              work, whether your game is from Steam or Epic, and your country. Google Analytics gets
+              it with a random id.
+            </p>
+          }
+          @if (areCrashesDue()) {
+            <p>
+              A crash report says where SnowMan’s own program failed, and your versions of SnowMan
+              and Windows, but not the text of the error. Sentry gets it without an id of yours.
+            </p>
+          }
           <p>
-            It shows what to improve in SnowMan: which parts of it you use, whether they work,
-            whether your game is from Steam or Epic, and your country. Google Analytics gets it with
-            a random id.
-          </p>
-          <p>
-            {{ timing() }} If you do nothing, it stays on. You can change this in Settings.
+            {{ timing() }} If you do nothing, {{ isBoth() ? 'both stay' : 'it stays' }} on. You can
+            change this in Settings.
             <button type="button" class="link" (click)="store.openPrivacyPage()">
               Privacy page
             </button>
@@ -55,20 +64,40 @@ export class UsageNoticeComponent {
   private readonly router = inject(Router);
   private readonly injector = inject(Injector);
 
-  protected readonly isDue = computed(() => !!this.store.state()?.usage?.isNoticeDue);
+  private readonly usage = computed(() => this.store.state()?.usage);
+  private readonly crashReports = computed(() => this.store.state()?.crashReports);
+  protected readonly isUsageDue = computed(() => !!this.usage()?.isNoticeDue);
+  protected readonly areCrashesDue = computed(() => !!this.crashReports()?.isNoticeDue);
+  protected readonly isBoth = computed(() => this.isUsageDue() && this.areCrashesDue());
+  protected readonly isDue = computed(() => this.isUsageDue() || this.areCrashesDue());
+
+  protected readonly title = computed(() => {
+    if (this.isBoth()) {
+      return 'Usage data and crash reports are on';
+    }
+    return this.areCrashesDue() ? 'Crash reports are on' : 'Usage data is on';
+  });
 
   /** In the run that shows this first, nothing is sent. */
-  protected readonly timing = computed(() =>
-    this.store.state()?.usage?.isSending
+  protected readonly timing = computed(() => {
+    const isUsageSent = !!this.usage()?.isSending;
+    const areCrashesSent = !!this.crashReports()?.isSending;
+    if (this.isBoth() && isUsageSent !== areCrashesSent) {
+      const [now, later] = isUsageSent
+        ? ['usage data', 'crash reports']
+        : ['crash reports', 'usage data'];
+      return `SnowMan already sends ${now}. It begins to send ${later} at its next start, unless you turn this off.`;
+    }
+    return (this.isUsageDue() ? isUsageSent : areCrashesSent)
       ? 'SnowMan sends it now. Turn it off to stop.'
-      : 'Nothing is sent now. SnowMan begins to send it at its next start, unless you turn it off.',
-  );
+      : 'Nothing is sent now. SnowMan begins to send it at its next start, unless you turn it off.';
+  });
 
   private readonly isSeen = signal(false);
   /** Screen readers only read out what changes, so this is empty at first. */
   protected readonly announcement = computed(() =>
     this.isDue() && this.isSeen()
-      ? 'Usage data is on. The notice at the end of the page has the choices.'
+      ? `${this.title()}. The notice at the end of the page has the choices.`
       : '',
   );
 
@@ -81,12 +110,17 @@ export class UsageNoticeComponent {
   }
 
   protected async answer(isWanted: boolean): Promise<void> {
-    if (this.store.isPending('set_usage_data')) {
+    if (this.store.isPending('set_usage_data') || this.store.isPending('set_crash_reports')) {
       return;
     }
-    await this.store.setUsageData(isWanted);
+    // Together, so that one that cannot be saved does not keep the other from being switched.
+    const isUsageMeant = this.isUsageDue();
+    await Promise.all([
+      isUsageMeant && this.store.setUsageData(isWanted),
+      this.areCrashesDue() && this.store.setCrashReports(isWanted),
+    ]);
     // Even if Turn off could not be saved, it is off now and the old id is only in Settings.
-    if (!isWanted && this.store.state()?.usage?.formerId) {
+    if (isUsageMeant && !isWanted && this.store.state()?.usage?.formerId) {
       await this.router.navigateByUrl('/settings');
       moveFocus(this.injector, () => document.getElementById('usage-data'));
     } else {

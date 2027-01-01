@@ -448,13 +448,22 @@ export class AppStateStore {
     return this.change('sign_out', 'sign_out');
   }
 
-  // Usage data
+  // Usage data and crash reports
 
   /** Not in order with changes of the settings, because switching off must not wait for a search. */
   async setUsageData(enabled: boolean): Promise<boolean> {
     const isSaved = await this.change('set_usage_data', 'set_usage_data', { enabled });
     if (!isSaved) {
       // Switching off works for this run even so, and the event about it may still be on its way.
+      await this.refresh();
+    }
+    return isSaved;
+  }
+
+  /** As `setUsageData`. */
+  async setCrashReports(enabled: boolean): Promise<boolean> {
+    const isSaved = await this.change('set_crash_reports', 'set_crash_reports', { enabled });
+    if (!isSaved) {
       await this.refresh();
     }
     return isSaved;

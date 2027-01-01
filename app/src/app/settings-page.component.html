@@ -212,6 +212,17 @@
         </section>
       }
 
+      @if (store.state()?.crashReports) {
+        <section
+          id="crash-reports"
+          class="grid scroll-mt-4 grid-cols-[minmax(0,1fr)] gap-3"
+          aria-labelledby="settings-crash-reports"
+        >
+          <h2 id="settings-crash-reports" class="text-lg font-bold">Crash reports</h2>
+          <app-crash-report-panel />
+        </section>
+      }
+
       <section class="grid gap-3" aria-labelledby="settings-data">
         <div>
           <h2 id="settings-data" class="text-lg font-bold">Files</h2>

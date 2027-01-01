@@ -158,6 +158,25 @@ export interface AccountState {
 /** Whether Steam has an update of the game waiting, or is installing one. */
 export type GameUpdate = 'none' | 'waiting' | 'running';
 
+/** The player's choice about crash reports. */
+export interface CrashReportState {
+  isOn: boolean;
+  /** On, and this run may send: the notice was on screen in an earlier one. */
+  isSending: boolean;
+  isNoticeDue: boolean;
+}
+
+/** An error in the window that nobody has caught, without its text. */
+export interface UiErrorReport {
+  name: string;
+  /** Angular's number for it. */
+  code: number | null;
+  /** Only the calls. */
+  stack: string;
+  /** The ids of the source maps, by the name of the script. */
+  debugIds: Record<string, string>;
+}
+
 /** The player's choice about usage data. Texts are empty if there is no such id. */
 export interface UsageData {
   isOn: boolean;
@@ -206,6 +225,8 @@ export interface AppState {
   appVersion: string;
   /** `null` if this build has nowhere to send usage data to. */
   usage: UsageData | null;
+  /** `null` if this build has nowhere to send crash reports to. */
+  crashReports: CrashReportState | null;
 }
 
 export interface CatalogMod {
@@ -653,6 +674,10 @@ export interface Commands {
    * changes nothing, but switching off still counts until SnowMan is closed.
    */
   set_usage_data: [{ enabled: boolean }, AppState];
+  /** As `set_usage_data`. */
+  set_crash_reports: [{ enabled: boolean }, AppState];
+  /** Sends it, if the player allows that. */
+  report_ui_error: [{ error: UiErrorReport }, null];
   preview_deploy: [void, DeployPreview];
   launch_game: [{ modded: boolean }, AppState];
   /** Gives up on a session that cannot be restored. */

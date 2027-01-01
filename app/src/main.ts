@@ -3,6 +3,7 @@ import { AppComponent } from './app/app.component';
 import { createAppConfig, type AppBridges } from './app/app.config';
 import { tauriDialogs } from './app/dialog.bridge';
 import { tauriBridge } from './app/tauri.bridge';
+import { reportUiError } from './app/ui-error-report';
 
 async function chooseBridges(): Promise<AppBridges> {
   // Production builds define ngDevMode as false, which removes this branch and the fake with it.
@@ -14,5 +15,12 @@ async function chooseBridges(): Promise<AppBridges> {
 }
 
 chooseBridges()
-  .then((bridges) => bootstrapApplication(AppComponent, createAppConfig(bridges)))
+  .then(async (bridges) => {
+    try {
+      await bootstrapApplication(AppComponent, createAppConfig(bridges));
+    } catch (error) {
+      await reportUiError(bridges.backend, error);
+      throw error;
+    }
+  })
   .catch((error: unknown) => console.error(error));

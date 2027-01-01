@@ -54,6 +54,9 @@
               },
               "outputHashing": "all"
             },
+            "release": {
+              "sourceMap": { "scripts": true, "styles": false, "hidden": true }
+            },
             "development": {
               "optimization": false,
               "extractLicenses": false,

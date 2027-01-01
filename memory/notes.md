@@ -28,6 +28,7 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 25 branch: feature/25-modio-catalogue-service (on top of 26 and 24)
 - Iteration 26 branch: feature/26-usage-analytics (on top of 24 and 25; AC-09, after the first deploy, is open)
 - Iteration 27 branch: feature/27-update-shared-profiles (holds feat/date-in-shared-file-name)
+- Iteration 28 branch: feature/28-crash-reports
 
 ## Decision Log
 - Use `npm` as frontend package manager for V1 baseline.
@@ -85,6 +86,10 @@ Use this file for short-lived planning notes, reminders, and decisions that are 
 - Iteration 27: a profile of the same name is offered but not chosen. Reason: everybody's first profile is called "Default".
 - Iteration 27: restoring a copy always makes a new profile. Reason: going back can then never destroy anything itself.
 - Iteration 27: codes carry the times of the versions they were made from (`history`). Reason: without a common version, a profile that goes back and forth between friends loses changes, and nobody is told.
+- Iteration 28: crash reports have a switch of their own, on by default, with the notice first. Reason: the owner's decision.
+- Iteration 28: whoever turned usage data off starts with crash reports off. Reason: the privacy page promised that off stays off.
+- Iteration 28: SnowMan builds the report itself and does not use Sentry's client. Reason: the client sends the path of every loaded library, which can hold the user's name, and cannot describe source maps.
+- Iteration 28: the text of an error is never sent. Reason: SnowMan's errors name files and mods. The place in the code is enough to find most faults.
 
 ## Backlog
 - Out-of-scope ideas are tracked in `plan/todo.md`. Add to it as they arise; review and prioritise at the end of the initial development phase.

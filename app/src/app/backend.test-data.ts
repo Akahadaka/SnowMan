@@ -100,6 +100,7 @@ export function createTestState(
     dataPath: '',
     appVersion: '0.0.0',
     usage: null,
+    crashReports: null,
     ...patch,
   };
 }

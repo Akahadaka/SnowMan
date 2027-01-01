@@ -6,7 +6,8 @@ description: What the SnowMan app and this website send, who receives it, and ho
 import PrivacyContact from '../../components/privacy-contact.astro';
 import PrivacyWebsiteCookies from '../../components/privacy-website-cookies.astro';
 
-- **The app** sends usage data to Google Analytics unless you turn it off.
+- **The app** sends usage data to Google Analytics, and crash reports to Sentry, unless you turn them off. Each has its
+  own switch.
 - **The website** uses Google Analytics only if you accept it.
 - We do not sell data, show no advertising, and do not try to find out who you are.
 
@@ -18,13 +19,14 @@ Last changed: 31 December 2026.
 
 Please do not put your id in a GitHub issue. Everybody can read it there, next to your name.
 
-## The app
+## The app: usage data
 
 ### When it sends
 
 SnowMan shows a notice first. It sends nothing for as long as it runs the first time you see that notice. From the next
 start on, it sends usage data unless you have turned it off, also when it runs without a window. If we ever want to send
-something new, or to somebody new, the notice comes back first. If you turned usage data off, it stays off.
+something new, or to somebody new, the notice comes back first. If you turned usage data off, it stays off, and crash
+reports start switched off too.
 
 ### What it sends, and why
 
@@ -86,9 +88,44 @@ Uninstalling SnowMan, or deleting its portable version, stops the sending. The i
 data. That also deletes the mods, profiles and copies of saves in the same folder. You can also delete just the file
 yourself, which is the only way with the portable version. Data that was already sent is not deleted.
 
-### The list of mods, and mod.io
+## The app: crash reports
 
-The switch for usage data does not change what follows. SnowMan needs it to show and install online mods.
+### When it sends
+
+SnowMan sends a report when its own program fails in a way that it was not made for. An error that SnowMan explains to you,
+such as a mod that could not be downloaded, is not reported. The same notice tells you about crash reports, with the same
+rule: nothing is sent for as long as SnowMan runs the first time you see it.
+
+### What a report holds, and why
+
+We want to find the mistake in SnowMan and repair it. A report holds:
+
+- the place in SnowMan's program where it failed, and the steps of the program that led there,
+- the kind of error, such as "TypeError",
+- the version of SnowMan, and whether you have Windows 10 or 11,
+- the time, and a random number for this one report.
+
+It does **not** hold the text of the error, because that could name a folder or a mod. Nor does it hold the names of your PC
+and Windows user, profiles, saves, logs, which mods you have, or the id of your usage data. SnowMan sends at most 10
+reports each time it runs.
+
+### Who receives it, and how long it is kept
+
+Reports go to [Sentry](https://sentry.io/privacy/), a service of the company Functional Software in the United States. It
+keeps our reports in the European Union. Sentry receives your IP address, as any server does. We have set it to store
+neither the address nor the place that it could work out from it. Sentry deletes reports after at most 90 days.
+
+Nothing in a report says whose it is, or which reports come from the same PC. So we cannot find yours to show or delete
+them.
+
+### Turn it off
+
+Turn it off in the notice, or at any time under **Settings** > **Crash reports**. SnowMan then starts no new message. Your
+choice is in the file `crash-reports.json`, in the same folder as `usage.json`.
+
+## The app: online mods
+
+The switches for usage data and crash reports do not change what follows. SnowMan needs it to show and install online mods.
 
 - **The list of online mods**, and the details of a mod, come from files that we keep in Google Cloud Storage. Google
   receives your IP address and which file SnowMan asks for. We do not collect that.

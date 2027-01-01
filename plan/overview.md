@@ -73,6 +73,7 @@ Build a safe, profile-based SnowRunner mod manager for Windows first, with archi
 - Iteration 25: Browse mods without a mod.io key
 - Iteration 26: Usage data, with a notice and a switch
 - Iteration 27: updating a profile from a newer shared one, and earlier copies of profiles
+- Iteration 28: Crash reports, with a switch of their own
 
 ## Planning File Conventions
 - `plan/overview.md`: master direction and governance

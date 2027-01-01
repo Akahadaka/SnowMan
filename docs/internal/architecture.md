@@ -34,6 +34,8 @@ change both together. The website is separate, see [website.md](website.md).
 | `game_starter.rs`, `starter/starter.rs` | Has the game from Epic start SnowMan: puts the DLL in place, and the DLL itself |
 | `data_lock.rs` | Only one SnowMan uses the data folder |
 | `telemetry.rs` | Usage data: the switch, the notice, the events, and the thread that sends them |
+| `crash_reports.rs` | Crash reports: the panic hook, what a report holds, and the thread that sends it to Sentry |
+| `sending_choice.rs` | The file behind each of these two switches |
 | `modio.rs`, `catalog.rs`, `secrets.rs` | mod.io, the local catalogue, Windows Credential Manager |
 | `published_catalog.rs` | mod.io's answers as SnowMan's own service publishes them, for players without a key |
 
